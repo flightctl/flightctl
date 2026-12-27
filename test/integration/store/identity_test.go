@@ -12,6 +12,7 @@ import (
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
+	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
@@ -40,6 +41,7 @@ var identifiedByUID = []struct{ table, uid, names string }{
 	{"catalog_items", "uid", "org_id, catalog_name, app_name"},
 	{"enrollment_approval_policies", "uid", "org_id, name"},
 	{"enrollment_hook_policies", "uid", "org_id, name"},
+	{"enrollment_requests", "uid", "org_id, name"},
 	{"auth_providers", "uid", "org_id, name"},
 	{"label_sync_mappings", "id", "org_id, name"},
 	{"image_builds", "uid", "org_id, name"},
@@ -389,6 +391,33 @@ var _ = Describe("Identity of resources", func() {
 			for _, dependent := range deviceDependents {
 				Expect(queryStrings(`SELECT device_uid::text FROM `+dependent.table)).To(HaveLen(1), dependent.table)
 			}
+		})
+
+		It("When an enrollment request of one is changed or deleted it should leave the other unchanged", func() {
+			create(func(org uuid.UUID) any {
+				return &model.EnrollmentRequest{
+					Resource: resource(org),
+					Spec:     model.MakeJSONField(domain.EnrollmentRequestSpec{Csr: "csr"}),
+					Status:   model.MakeJSONField(domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential")}),
+				}
+			})
+			requests := enrollmentrequeststore.NewEnrollmentRequestStore(db, log)
+			expectOnlyFirstChanges("enrollment_requests", func() error {
+				updated, _, _, err := requests.Mutate(ctx, orgA, "same", nil, func(mutation *enrollmentrequeststore.EnrollmentRequestMutation) error {
+					mutation.EnrollmentRequest.Metadata.Labels = &map[string]string{"site": "a"}
+					return nil
+				})
+				Expect(lo.FromPtr(updated.Metadata.Uid)).NotTo(BeEmpty())
+				return err
+			})
+			expectOnlyFirstChanges("enrollment_requests", func() error {
+				_, err := requests.DenyEnrollmentRequestsForRevokedCredential(ctx, orgA, "credential", 10)
+				return err
+			})
+			expectOnlyFirstChanges("enrollment_requests", func() error {
+				_, err := requests.Delete(ctx, orgA, "same")
+				return err
+			})
 		})
 
 		It("When a repository of one is changed or deleted it should leave the other unchanged", func() {

@@ -195,6 +195,7 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 	enrollmentCertificateName := enrollmentRequest.Status.EnrollmentCertificateName
 	rejection := enrollmentRequest.Status.Rejection
 	policyName := enrollmentRequest.Status.EnrollmentPolicyName
+	policyUID := enrollmentRequest.Status.EnrollmentPolicyUid
 	policyResourceVersion := enrollmentRequest.Status.EnrollmentPolicyResourceVersion
 	enrollmentRequest.Status = &domain.EnrollmentRequestStatus{
 		Certificate:                     lo.ToPtr(string(certData)),
@@ -203,6 +204,7 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 		Rejection:                       rejection,
 		EnrollmentCertificateName:       enrollmentCertificateName,
 		EnrollmentPolicyName:            policyName,
+		EnrollmentPolicyUid:             policyUID,
 		EnrollmentPolicyResourceVersion: policyResourceVersion,
 	}
 

@@ -67,6 +67,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			`INSERT INTO device_endpoints (org_id, device_name, type, endpoint) VALUES (@org, '@changed', 'oci', 'quay.io') ON CONFLICT DO NOTHING`,
 			`INSERT INTO updater_policy_targets (org_id, device_name, revision) VALUES (@org, '@created', 1), (@org, '@changed', 1) ON CONFLICT (org_id, device_name) DO UPDATE SET revision = GREATEST(updater_policy_targets.revision, EXCLUDED.revision)`,
 			`DELETE FROM devices WHERE org_id = @org AND name = '@deleted'`,
+			`INSERT INTO enrollment_requests (org_id, name, spec, status, generation, resource_version) VALUES (@org, '@created', '{}', '{"conditions":[]}', 1, 1)`,
+			`UPDATE enrollment_requests SET status = '{"conditions":[],"enrollmentPolicyName":"berlin"}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
 			`INSERT INTO fleets (org_id, name, spec, status, generation, resource_version) VALUES (@org, 'fleet-@created', '{}', '{}', 1, 1), (@org, 'gone-@created', '{}', '{}', 1, 1)`,
 			`UPDATE devices SET owner = 'Fleet/gone-@created', resource_version = resource_version + 1 WHERE org_id = @org AND name = '@changed'`,
 			`DELETE FROM fleets WHERE org_id = @org AND name = 'gone-@created'`,
@@ -94,6 +96,9 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 	}
 	expectLinked := func() {
 		GinkgoHelper()
+		Expect(count("enrollment_requests WHERE uid IS NULL")).To(BeZero())
+		Expect(count("enrollment_requests WHERE enrollment_policy_uid IS NOT NULL")).NotTo(BeZero())
+		Expect(count("enrollment_requests r WHERE r.enrollment_policy_uid IS DISTINCT FROM (SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')")).To(BeZero())
 		Expect(count("devices WHERE uid IS NULL")).To(BeZero())
 		for _, rows := range deviceRows {
 			Expect(count(rows.table)).NotTo(BeZero(), rows.table)
@@ -140,7 +145,9 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Entry("before the first device has a UID", "devices", "uid"),
 		Entry("before the first device is linked to its fleet", "devices", "owner_uid"),
 		Entry("before the first label has a UID", "device_labels", "device_uid"),
-		Entry("before the last table has UIDs", "updater_policy_targets", "device_uid"),
+		Entry("before the last table of devices has UIDs", "updater_policy_targets", "device_uid"),
+		Entry("before the first enrollment request has a UID", "enrollment_requests", "uid"),
+		Entry("before the first enrollment request is linked to its policy", "enrollment_requests", "enrollment_policy_uid"),
 	)
 
 	It("When release-1.5 writes during step 2 it should lose no write", func() {

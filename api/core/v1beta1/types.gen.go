@@ -2547,6 +2547,9 @@ type EnrollmentRequestStatus struct {
 	// EnrollmentPolicyResourceVersion The resource version of the enrollment approval policy used for automatic approval.
 	EnrollmentPolicyResourceVersion *string `json:"enrollmentPolicyResourceVersion,omitempty"`
 
+	// EnrollmentPolicyUid The unique identifier of the enrollment approval policy that approved this request.
+	EnrollmentPolicyUid *string `json:"enrollmentPolicyUid,omitempty"`
+
 	// Rejection EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
 	Rejection *EnrollmentRequestRejectionStatus `json:"rejection,omitempty"`
 }

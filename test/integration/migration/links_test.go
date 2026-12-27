@@ -48,6 +48,7 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 	// Each link gives the UID that a row must have.
 	links := []struct{ table, column, uid string }{
 		{"dependency_refs", "fleet_uid", "(SELECT f.uid FROM fleets f WHERE f.org_id = r.org_id AND f.name = r.fleet_name)"},
+		{"enrollment_requests", "enrollment_policy_uid", "(SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')"},
 		{"delta_prepares", "object_uid", `CASE r.kind
 			WHEN 'Fleet' THEN (SELECT f.uid FROM fleets f WHERE f.org_id = r.org_id AND f.name = r.name)
 			WHEN 'Device' THEN (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND d.name = r.name) END`},
