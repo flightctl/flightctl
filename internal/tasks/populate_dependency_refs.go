@@ -123,7 +123,7 @@ func linkToFleet(refs []model.DependencyRef, fleet domain.OwnerRef) error {
 }
 
 func isFleetOwned(device *domain.Device) bool {
-	if device.Metadata.Owner == nil {
+	if !hasFleetOwner(device) {
 		return false
 	}
 	ownerType, _, err := util.GetResourceOwner(device.Metadata.Owner)

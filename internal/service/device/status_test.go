@@ -55,7 +55,7 @@ func TestRollbackExplanationChangeUpdatesManagedStatus(t *testing.T) {
 				Reason: string(domain.UpdateStateError), Message: "old rollback explanation"}},
 		},
 	}
-	fleetData := &domain.Fleet{Metadata: domain.ObjectMeta{Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v2"}}}
+	fleetData := &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr("test-fleet"), Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v2"}}}
 	fleets := fleet.NewMockService(gomock.NewController(t))
 	fleets.EXPECT().GetFleet(gomock.Any(), gomock.Any(), "test-fleet", domain.GetFleetParams{}).Return(fleetData, domain.Status{Code: http.StatusOK})
 	changed := updateServerSideDeviceUpdatedStatus(device, context.Background(), fleets, logrus.New(), uuid.New())
@@ -914,4 +914,34 @@ func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {
 			require.Contains(t, status.Message, "reportSequence")
 		})
 	}
+}
+
+func TestStaleOwnerIsNotManagedByRecreatedFleet(t *testing.T) {
+	fleetUID := uuid.NewString()
+	annotations := map[string]string{domain.DeviceAnnotationRenderedTemplateVersion: "v2"}
+	device := &domain.Device{
+		Metadata: domain.ObjectMeta{
+			Name:        lo.ToPtr("device"),
+			Owner:       lo.ToPtr("Fleet/test-fleet"),
+			Annotations: &annotations,
+		},
+		Spec: &domain.DeviceSpec{},
+		Status: &domain.DeviceStatus{
+			LastSeen: lo.ToPtr(time.Now()),
+			Updated:  domain.DeviceUpdatedStatus{Status: domain.DeviceUpdatedStatusOutOfDate},
+		},
+	}
+	fleetData := &domain.Fleet{Metadata: domain.ObjectMeta{
+		Name:        lo.ToPtr("test-fleet"),
+		Uid:         &fleetUID,
+		Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v2"},
+	}}
+	fleets := fleet.NewMockService(gomock.NewController(t))
+	fleets.EXPECT().GetFleet(gomock.Any(), gomock.Any(), "test-fleet", domain.GetFleetParams{}).Return(fleetData, domain.Status{Code: http.StatusOK})
+
+	changed := updateServerSideDeviceUpdatedStatus(device, context.Background(), fleets, logrus.New(), uuid.New())
+
+	assert.True(t, changed)
+	assert.Equal(t, domain.DeviceUpdatedStatusUpToDate, device.Status.Updated.Status)
+	assert.Equal(t, "Device was updated to the latest device spec.", lo.FromPtr(device.Status.Updated.Info))
 }

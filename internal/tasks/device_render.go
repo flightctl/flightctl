@@ -387,7 +387,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 
-	if device.Metadata.Owner != nil {
+	if hasFleetOwner(device) {
 		_, owner, err := util.GetResourceOwner(device.Metadata.Owner)
 		if err != nil {
 			return fmt.Errorf("failed getting device owner %s/%s: %w", t.orgId, t.event.InvolvedObject.Name, err)
@@ -439,7 +439,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
 	}
-	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
+	if !hasFleetOwner(device) {
 		var outcome firmware.RepositoryRefsOutcome
 		outcome, status = t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
 		if status.Code != http.StatusOK {
@@ -500,7 +500,7 @@ func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool
 	}
 
 	if event.Reason == domain.EventReasonDeviceDecommissioned &&
-		device.Metadata.Owner == nil && device.Spec != nil && device.Spec.Decommissioning != nil {
+		!hasFleetOwner(device) && device.Spec != nil && device.Spec.Decommissioning != nil {
 		return true
 	}
 
@@ -512,7 +512,7 @@ func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool
 		return false
 	}
 	details, err := event.Details.AsFleetRolloutDeviceSelectedDetails()
-	if err != nil || details.FleetName == "" || details.TemplateVersion == "" || device.Metadata.Owner == nil {
+	if err != nil || details.FleetName == "" || details.TemplateVersion == "" || !hasFleetOwner(device) {
 		return false
 	}
 

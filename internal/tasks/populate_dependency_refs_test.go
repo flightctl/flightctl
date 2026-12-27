@@ -505,8 +505,9 @@ func TestPopulateDependencyRefs_StandaloneDevice(t *testing.T) {
 		owner := "Fleet/my-fleet"
 		device := &domain.Device{
 			Metadata: domain.ObjectMeta{
-				Name:  &deviceName,
-				Owner: &owner,
+				Name:     &deviceName,
+				Owner:    &owner,
+				OwnerUid: lo.ToPtr(uuid.NewString()),
 			},
 			Spec: &domain.DeviceSpec{
 				Config: &[]domain.ConfigProviderSpec{

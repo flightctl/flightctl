@@ -1270,3 +1270,30 @@ func TestUpdateServerSideApplicationStatus_BackupRestoreSummariesKeepMainBehavio
 		})
 	}
 }
+
+func TestUpdateServerSideDeviceUpdatedStatus_StaleOwnerIsNotManagedByRecreatedFleet(t *testing.T) {
+	fleetUID := uuid.NewString()
+	fleet := &domain.Fleet{Metadata: domain.ObjectMeta{
+		Name:        lo.ToPtr("edge"),
+		Uid:         &fleetUID,
+		Annotations: lo.ToPtr(map[string]string{domain.FleetAnnotationTemplateVersion: "v2"}),
+	}}
+	device := &domain.Device{
+		Metadata: domain.ObjectMeta{
+			Name:        lo.ToPtr("device"),
+			Owner:       lo.ToPtr("Fleet/edge"),
+			Annotations: lo.ToPtr(map[string]string{domain.DeviceAnnotationRenderedTemplateVersion: "v2"}),
+		},
+		Spec: &domain.DeviceSpec{},
+		Status: &domain.DeviceStatus{
+			LastSeen: lo.ToPtr(time.Now()),
+			Updated:  domain.DeviceUpdatedStatus{Status: domain.DeviceUpdatedStatusOutOfDate},
+		},
+	}
+
+	changed := updateServerSideDeviceUpdatedStatus(device, context.Background(), &stubFleetStore{fleet: fleet}, logrus.New(), uuid.New())
+
+	assert.True(t, changed)
+	assert.Equal(t, domain.DeviceUpdatedStatusUpToDate, device.Status.Updated.Status)
+	assert.Equal(t, "Device was updated to the latest device spec.", lo.FromPtr(device.Status.Updated.Info))
+}
