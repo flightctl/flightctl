@@ -72,6 +72,34 @@ func TestStaticAuthZ_CheckPermission(t *testing.T) {
 			expected: true,
 		},
 		{
+			name:     "When an admin reads parentconnection it should be allowed",
+			roles:    []string{v1beta1.RoleAdmin},
+			resource: "parentconnection",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an org admin reads parentconnection it should be allowed",
+			roles:    []string{v1beta1.RoleOrgAdmin},
+			resource: "parentconnection",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an operator reads parentconnection it should be denied",
+			roles:    []string{v1beta1.RoleOperator},
+			resource: "parentconnection",
+			op:       "get",
+			expected: false,
+		},
+		{
+			name:     "When a viewer reads parentconnection it should be denied",
+			roles:    []string{v1beta1.RoleViewer},
+			resource: "parentconnection",
+			op:       "get",
+			expected: false,
+		},
+		{
 			name:     "admin user can create catalog",
 			roles:    []string{v1beta1.RoleAdmin},
 			resource: "catalogs",
@@ -543,6 +571,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 					Resource:   "resourcesyncs",
 					Operations: []string{"create", "delete", "get", "list", "patch", "update"},
 				},
+				{
+					Resource:   "parentconnection",
+					Operations: []string{}, // Explicitly denied
+				},
 			},
 		},
 		{
@@ -571,6 +603,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 				},
 				{
 					Resource:   "imageexports/download",
+					Operations: []string{}, // Explicitly denied
+				},
+				{
+					Resource:   "parentconnection",
 					Operations: []string{}, // Explicitly denied
 				},
 			},
@@ -660,6 +696,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 				{
 					Resource:   "organizations",
 					Operations: []string{"get", "list"},
+				},
+				{
+					Resource:   "parentconnection",
+					Operations: []string{}, // Explicitly denied by viewer, installer does not grant it
 				},
 			},
 		},
@@ -1227,8 +1267,8 @@ func TestExpandPermissions_PrecedenceRules(t *testing.T) {
 }
 
 // TestResourcePermissions_ExplicitDenials pins down the resources the viewer
-// role denies with an empty verb list, and confirms no other role expresses a
-// denial that way.
+// and operator roles deny with an empty verb list, and confirms no other role
+// expresses a denial that way.
 func TestResourcePermissions_ExplicitDenials(t *testing.T) {
 	permissions := GetResourcePermissions()
 
@@ -1237,11 +1277,14 @@ func TestResourcePermissions_ExplicitDenials(t *testing.T) {
 		"devices/applications/console",
 		"imageexports/download",
 		"devices/enrollmenthooks/override",
+		"parentconnection",
+	}
+	deniedForOperator := []string{
+		"parentconnection",
 	}
 
 	viewerPerms := permissions[v1beta1.RoleViewer]
 	require.NotNil(t, viewerPerms)
-
 	for _, resource := range deniedForViewer {
 		t.Run("When viewer permissions cover "+resource+" it should be an explicit denial with no verbs", func(t *testing.T) {
 			ops, exists := viewerPerms[resource]
@@ -1250,13 +1293,32 @@ func TestResourcePermissions_ExplicitDenials(t *testing.T) {
 		})
 	}
 
-	for _, role := range []string{v1beta1.RoleOrgAdmin, v1beta1.RoleAdmin, v1beta1.RoleOperator, v1beta1.RoleInstaller} {
+	operatorPerms := permissions[v1beta1.RoleOperator]
+	require.NotNil(t, operatorPerms)
+	for _, resource := range deniedForOperator {
+		t.Run("When operator permissions cover "+resource+" it should be an explicit denial with no verbs", func(t *testing.T) {
+			ops, exists := operatorPerms[resource]
+			require.True(t, exists, "expected an explicit entry for %q in the operator role", resource)
+			assert.Empty(t, ops, "expected %q to be denied with an empty verb list", resource)
+		})
+	}
+
+	for _, role := range []string{v1beta1.RoleOrgAdmin, v1beta1.RoleAdmin, v1beta1.RoleInstaller} {
 		t.Run("When "+role+" permissions are inspected it should contain no empty verb lists", func(t *testing.T) {
 			for resource, ops := range permissions[role] {
 				assert.NotEmpty(t, ops, "role %q unexpectedly denies %q with an empty verb list", role, resource)
 			}
 		})
 	}
+
+	t.Run("When operator permissions are inspected it should only deny parentconnection with an empty verb list", func(t *testing.T) {
+		for resource, ops := range operatorPerms {
+			if resource == "parentconnection" {
+				continue
+			}
+			assert.NotEmpty(t, ops, "role %q unexpectedly denies %q with an empty verb list", v1beta1.RoleOperator, resource)
+		}
+	})
 }
 
 // TestResourcePermissions_AllRolesDefined verifies every internal role that an
