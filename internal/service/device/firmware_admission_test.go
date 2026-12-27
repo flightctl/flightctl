@@ -189,9 +189,13 @@ func newAdmissionFixture(t *testing.T, opts ...func(*admissionFixture)) *admissi
 func (f *admissionFixture) storeDevice(t *testing.T, name string, spec *domain.DeviceSpec, owner *string, refs ...string) *domain.Device {
 	t.Helper()
 	status := domain.NewDeviceStatus()
+	metadata := domain.ObjectMeta{Name: lo.ToPtr(name), Owner: owner, Labels: &map[string]string{"site": "lab"}}
+	if owner != nil {
+		metadata.OwnerUid = lo.ToPtr(uuid.NewString())
+	}
 	device := &domain.Device{
 		ApiVersion: domain.DeviceAPIVersion, Kind: domain.DeviceKind,
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Owner: owner, Labels: &map[string]string{"site": "lab"}},
+		Metadata: metadata,
 		Spec:     spec, Status: &status,
 	}
 	_, err := f.store.device.Create(context.Background(), f.orgId, device, nil)

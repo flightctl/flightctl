@@ -247,13 +247,14 @@ func TestReplaceDevice(t *testing.T) {
 // internal/ResourceSync caller (enforceOwnership=false) must still be allowed through.
 func TestReplaceDeviceOwnership(t *testing.T) {
 	owner := "Fleet/f1"
+	ownerUID := uuid.NewString()
 
 	t.Run("When replacing an owned device with a changed spec it should return conflict", func(t *testing.T) {
 		st, _, svc := newTestHandler()
 		ctx := context.Background()
 		orgId := uuid.New()
 		existing := domain.Device{
-			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner)},
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner), OwnerUid: &ownerUID},
 			Spec:     &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "img"}},
 		}
 		_, err := st.device.Create(ctx, orgId, &existing, nil)
@@ -274,7 +275,7 @@ func TestReplaceDeviceOwnership(t *testing.T) {
 		ctx := context.Background()
 		orgId := uuid.New()
 		existing := domain.Device{
-			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner)},
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner), OwnerUid: &ownerUID},
 			Spec:     &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "img"}},
 		}
 		_, err := st.device.Create(ctx, orgId, &existing, nil)
@@ -502,13 +503,14 @@ func TestPatchDevice(t *testing.T) {
 // internal/ResourceSync caller (enforceOwnership=false) must still be allowed through.
 func TestPatchDeviceOwnership(t *testing.T) {
 	owner := "Fleet/f1"
+	ownerUID := uuid.NewString()
 
 	setup := func(t *testing.T) (*fakeStore, Service, uuid.UUID) {
 		st, _, svc := newTestHandler()
 		ctx := context.Background()
 		orgId := uuid.New()
 		device := domain.Device{
-			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner)},
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("owned-device"), Owner: lo.ToPtr(owner), OwnerUid: &ownerUID},
 			Spec:     &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "img"}},
 		}
 		_, err := st.device.Create(ctx, orgId, &device, nil)
@@ -2471,8 +2473,12 @@ func TestReplaceDevicePackageModeOsReject(t *testing.T) {
 			seedCatalogItemsForOs(st, tt.existingOs)
 			seedCatalogItemsForOs(st, tt.incomingOs)
 
+			metadata := domain.ObjectMeta{Name: lo.ToPtr("pkg-dev"), Owner: tt.owner}
+			if tt.owner != nil {
+				metadata.OwnerUid = lo.ToPtr(uuid.NewString())
+			}
 			existing := domain.Device{
-				Metadata: domain.ObjectMeta{Name: lo.ToPtr("pkg-dev"), Owner: tt.owner},
+				Metadata: metadata,
 				Spec:     &domain.DeviceSpec{Os: tt.existingOs},
 				Status:   &domain.DeviceStatus{Capabilities: tt.capabilities},
 			}
@@ -2607,14 +2613,18 @@ func TestPatchDevicePackageModeOsReject(t *testing.T) {
 
 			status := domain.NewDeviceStatus()
 			status.Capabilities = tt.capabilities
+			metadata := domain.ObjectMeta{
+				Name:   lo.ToPtr("pkg-dev"),
+				Owner:  tt.owner,
+				Labels: &map[string]string{"env": "staging"},
+			}
+			if tt.owner != nil {
+				metadata.OwnerUid = lo.ToPtr(uuid.NewString())
+			}
 			existing := domain.Device{
-				Metadata: domain.ObjectMeta{
-					Name:   lo.ToPtr("pkg-dev"),
-					Owner:  tt.owner,
-					Labels: &map[string]string{"env": "staging"},
-				},
-				Spec:   &domain.DeviceSpec{Os: tt.existingOs},
-				Status: &status,
+				Metadata: metadata,
+				Spec:     &domain.DeviceSpec{Os: tt.existingOs},
+				Status:   &status,
 			}
 			_, err := st.device.Create(ctx, orgId, &existing, nil)
 			require.NoError(t, err)

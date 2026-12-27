@@ -114,7 +114,7 @@ func acquisitionReadinessChanged(before, after *domain.FirmwareStatus) bool {
 }
 
 func hasFleetOwner(device *domain.Device) bool {
-	if device == nil {
+	if device == nil || device.Metadata.OwnerUid == nil {
 		return false
 	}
 	kind, _, err := util.GetResourceOwner(device.Metadata.Owner)
