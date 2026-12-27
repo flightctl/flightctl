@@ -1993,7 +1993,7 @@ func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, 
 	var rowsAffected int64
 	err := s.getDB(ctx).Transaction(func(innerTx *gorm.DB) error {
 		// Delete the device
-		result := innerTx.Unscoped().Delete(&model.Device{Resource: model.Resource{OrgID: orgId, Name: name}})
+		result := innerTx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.Device{})
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -2441,10 +2441,8 @@ func (s *DeviceStore) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner s
 }
 
 func (s *DeviceStore) GetRendered(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string, consoleGrpcEndpoint string) (*domain.Device, error) {
-	deviceModel := model.Device{
-		Resource: model.Resource{OrgID: orgId, Name: name},
-	}
-	result := s.getDB(ctx).Take(&deviceModel)
+	var deviceModel model.Device
+	result := s.getDB(ctx).Where("org_id = ? AND name = ?", orgId, name).Take(&deviceModel)
 	if result.Error != nil {
 		return nil, store.ErrorFromGormError(result.Error)
 	}
@@ -2453,10 +2451,8 @@ func (s *DeviceStore) GetRendered(ctx context.Context, orgId uuid.UUID, name str
 }
 
 func (s *DeviceStore) GetLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*time.Time, error) {
-	deviceModel := model.DeviceTimestamp{
-		OrgID: orgId, Name: name,
-	}
-	result := s.getDB(ctx).Take(&deviceModel)
+	var deviceModel model.DeviceTimestamp
+	result := s.getDB(ctx).Where("org_id = ? AND name = ?", orgId, name).Take(&deviceModel)
 	if result.Error != nil {
 		return nil, store.ErrorFromGormError(result.Error)
 	}

@@ -204,8 +204,7 @@ var _ = Describe("RepositoryStore create", func() {
 
 		It("List with paging", func() {
 			// Delete the repo with nilspec so it doesn't interfere with the counts
-			nilrepo := model.Repository{Resource: model.Resource{OrgID: orgId, Name: "nilspec"}}
-			result := db.WithContext(ctx).Delete(&nilrepo)
+			result := db.WithContext(ctx).Where("org_id = ? AND name = ?", orgId, "nilspec").Delete(&model.Repository{})
 			Expect(result.Error).ToNot(HaveOccurred())
 
 			listParams := store.ListParams{Limit: 1000}

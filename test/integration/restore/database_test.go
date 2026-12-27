@@ -169,7 +169,7 @@ var _ = Describe("RestoreDatabase", func() {
 				}
 				Expect(s.DB.Create(&record).Error).To(Succeed())
 				if name == "retained-policy" {
-					Expect(s.DB.Delete(&record).Error).To(Succeed())
+					Expect(s.DB.Where("org_id = ? AND name = ?", s.OrgID, name).Delete(&model.EnrollmentApprovalPolicy{}).Error).To(Succeed())
 				}
 			}
 			if legacySchema {
