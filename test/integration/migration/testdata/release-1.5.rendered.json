@@ -4,11 +4,11 @@
     "kind": "Device",
     "metadata": {
       "annotations": {
-        "device-controller/renderedTemplateVersion": "v2",
         "device-controller/renderedVersion": "3",
-        "device-controller/templateVersion": "v2"
+        "fleet-controller/renderedTemplateVersion": "v2",
+        "fleet-controller/templateVersion": "v2"
       },
-      "creationTimestamp": "2026-12-27T15:52:53.932146Z",
+      "creationTimestamp": "2026-12-27T16:16:24.153553Z",
       "generation": 1,
       "labels": {
         "alias": "Member",
@@ -95,7 +95,7 @@
       "annotations": {
         "device-controller/renderedVersion": "1"
       },
-      "creationTimestamp": "2026-12-27T15:52:53.944259Z",
+      "creationTimestamp": "2026-12-27T16:16:24.165969Z",
       "generation": 1,
       "labels": {
         "site": "rome"
@@ -235,11 +235,11 @@
     "kind": "Device",
     "metadata": {
       "annotations": {
-        "device-controller/renderedTemplateVersion": "v2",
         "device-controller/renderedVersion": "3",
-        "device-controller/templateVersion": "v2"
+        "fleet-controller/renderedTemplateVersion": "v2",
+        "fleet-controller/templateVersion": "v2"
       },
-      "creationTimestamp": "2026-12-27T15:52:54.260095Z",
+      "creationTimestamp": "2026-12-27T16:16:24.483294Z",
       "generation": 1,
       "labels": {
         "alias": "Member",
@@ -326,7 +326,7 @@
       "annotations": {
         "device-controller/renderedVersion": "1"
       },
-      "creationTimestamp": "2026-12-27T15:52:54.26775Z",
+      "creationTimestamp": "2026-12-27T16:16:24.489955Z",
       "generation": 1,
       "labels": {
         "site": "rome"

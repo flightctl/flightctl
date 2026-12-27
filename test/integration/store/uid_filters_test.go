@@ -7,6 +7,7 @@ import (
 
 	imagebuilderstore "github.com/flightctl/flightctl/internal/imagebuilder_api/store"
 	"github.com/flightctl/flightctl/internal/store"
+	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -34,14 +35,14 @@ var _ = Describe("Filters by UID", func() {
 	objects := []string{
 		`INSERT INTO repositories (org_id, name, spec) VALUES (@org, 'repo', '{}')`,
 		`INSERT INTO resource_syncs (org_id, name, spec) VALUES (@org, 'sync', '{"repository": "repo"}')`,
-		`INSERT INTO fleets (org_id, name, owner, spec) VALUES (@org, 'fleet', 'ResourceSync/sync', '{"template": {"spec": {"os": {"catalogItemRef": {"catalog": "catalog", "item": "item"}}}}}')`,
+		`INSERT INTO fleets (org_id, name, owner, status, spec) VALUES (@org, 'fleet', 'ResourceSync/sync', '{}', '{"template": {"spec": {"os": {"catalogItemRef": {"catalog": "catalog", "item": "item"}}}}}')`,
 		`INSERT INTO devices (org_id, name, owner, spec, labels, annotations) VALUES (@org, 'device', 'Fleet/fleet', '{}', '{"site": "a"}', '{"device-controller/conflictPaused": "true"}')`,
 		`INSERT INTO template_versions (org_id, name, fleet_name) VALUES (@org, 'v1', 'fleet')`,
 		`INSERT INTO catalogs (org_id, name, spec) VALUES (@org, 'catalog', '{}')`,
 		`INSERT INTO catalog_items (org_id, catalog_name, app_name, owner, spec) VALUES (@org, 'catalog', 'item', 'ResourceSync/sync', '{}')`,
 		`INSERT INTO certificate_signing_requests (org_id, name, spec) VALUES (@org, 'credential', '{}')`,
 		`INSERT INTO enrollment_requests (org_id, name, spec, status) VALUES (@org, 'device', '{}', '{"enrollmentCertificateName": "credential"}')`,
-		`INSERT INTO enrollment_approval_policies (org_id, name, certificate_name, spec) VALUES (@org, 'policy', 'credential', '{}')`,
+		`INSERT INTO enrollment_approval_policies (org_id, name, certificate_name, spec) VALUES (@org, 'policy', 'credential', '{"certificateName": "credential"}')`,
 		`INSERT INTO enrollment_hook_policies (org_id, name, spec) VALUES (@org, 'hooks', '{}')`,
 		`INSERT INTO auth_providers (org_id, name, spec) VALUES (@org, 'provider', '{}')`,
 		`INSERT INTO label_sync_mappings (org_id, name, spec) VALUES (@org, 'mapping', '{}')`,
@@ -83,10 +84,10 @@ var _ = Describe("Filters by UID", func() {
 		return store.ListParams{FieldSelector: fieldSelector}
 	}
 
-	DescribeTable("When objects are selected by UID it should return only those of the organization", func(filter, column string, list func(org uuid.UUID) any) {
+	DescribeTable("When objects are selected by UID it should return only those of the organization", func(filter, column string, object any) {
 		count := func(uid string) int64 {
 			GinkgoHelper()
-			query, err := store.ListQuery(list(orgA)).BuildNoOrder(ctx, db, orgA, selecting(filter, uid))
+			query, err := store.ListQuery(object).BuildNoOrder(ctx, db, orgA, selecting(filter, uid))
 			Expect(err).NotTo(HaveOccurred())
 			var number int64
 			Expect(query.Count(&number).Error).To(Succeed())
@@ -96,36 +97,49 @@ var _ = Describe("Filters by UID", func() {
 		Expect(count(uidIn(column, orgB))).To(BeZero(), "the object belongs to another organization")
 		Expect(count(uuid.NewString())).To(BeZero())
 	},
-		Entry("fleets", "metadata.uid=%s", "fleets.uid", func(uuid.UUID) any { return &model.Fleet{} }),
-		Entry("devices", "metadata.uid=%s", "devices.uid", func(uuid.UUID) any { return &model.Device{} }),
-		Entry("repositories", "metadata.uid=%s", "repositories.uid", func(uuid.UUID) any { return &model.Repository{} }),
-		Entry("resource syncs", "metadata.uid=%s", "resource_syncs.uid", func(uuid.UUID) any { return &model.ResourceSync{} }),
-		Entry("template versions", "metadata.uid=%s", "template_versions.uid", func(uuid.UUID) any { return &model.TemplateVersion{} }),
-		Entry("catalogs", "metadata.uid=%s", "catalogs.uid", func(uuid.UUID) any { return &model.Catalog{} }),
-		Entry("catalog items", "metadata.uid=%s", "catalog_items.uid", func(org uuid.UUID) any { return &model.CatalogItem{OrgID: org} }),
-		Entry("certificate signing requests", "metadata.uid=%s", "certificate_signing_requests.uid", func(uuid.UUID) any { return &model.CertificateSigningRequest{} }),
-		Entry("enrollment requests", "metadata.uid=%s", "enrollment_requests.uid", func(uuid.UUID) any { return &model.EnrollmentRequest{} }),
-		Entry("enrollment approval policies", "metadata.uid=%s", "enrollment_approval_policies.uid", func(uuid.UUID) any { return &model.EnrollmentApprovalPolicy{} }),
-		Entry("enrollment hook policies", "metadata.uid=%s", "enrollment_hook_policies.uid", func(uuid.UUID) any { return &model.EnrollmentHookPolicy{} }),
-		Entry("authentication providers", "metadata.uid=%s", "auth_providers.uid", func(uuid.UUID) any { return &model.AuthProvider{} }),
-		Entry("label sync mappings", "metadata.uid=%s", "label_sync_mappings.id", func(uuid.UUID) any { return &model.LabelSyncMapping{} }),
-		Entry("image builds", "metadata.uid=%s", "image_builds.uid", func(uuid.UUID) any { return &imagebuilderstore.ImageBuild{} }),
-		Entry("image exports", "metadata.uid=%s", "image_exports.uid", func(uuid.UUID) any { return &imagebuilderstore.ImageExport{} }),
-		Entry("image promotions", "metadata.uid=%s", "image_promotions.uid", func(uuid.UUID) any { return &imagebuilderstore.ImagePromotion{} }),
-		Entry("events", "metadata.uid=%s", "events.name", func(uuid.UUID) any { return &model.Event{} }),
-		Entry("fleets of a resource sync", "metadata.ownerUid=%s", "resource_syncs.uid", func(uuid.UUID) any { return &model.Fleet{} }),
-		Entry("devices of a fleet", "metadata.ownerUid=%s", "fleets.uid", func(uuid.UUID) any { return &model.Device{} }),
-		Entry("template versions of a fleet", "metadata.ownerUid=%s", "fleets.uid", func(uuid.UUID) any { return &model.TemplateVersion{} }),
-		Entry("catalog items of a resource sync", "metadata.ownerUid=%s", "resource_syncs.uid", func(org uuid.UUID) any { return &model.CatalogItem{OrgID: org} }),
-		Entry("catalog items of a catalog", "metadata.catalogUid=%s", "catalogs.uid", func(org uuid.UUID) any { return &model.CatalogItem{OrgID: org} }),
-		Entry("catalog items of a fleet", "fleetUid in (%s)", "fleets.uid", func(org uuid.UUID) any { return &model.CatalogItem{OrgID: org} }),
-		Entry("resource syncs of a repository", "repositoryUid=%s", "repositories.uid", func(uuid.UUID) any { return &model.ResourceSync{} }),
-		Entry("devices of a credential", "enrollmentCertificateUid=%s", "certificate_signing_requests.uid", func(uuid.UUID) any { return &model.Device{} }),
-		Entry("enrollment requests of a credential", "status.enrollmentCertificateUid=%s", "certificate_signing_requests.uid", func(uuid.UUID) any { return &model.EnrollmentRequest{} }),
-		Entry("enrollment approval policies of a credential", "status.certificateUid=%s", "certificate_signing_requests.uid", func(uuid.UUID) any { return &model.EnrollmentApprovalPolicy{} }),
-		Entry("image exports of a build", "imageBuildUid=%s", "image_builds.uid", func(uuid.UUID) any { return &imagebuilderstore.ImageExport{} }),
-		Entry("image promotions of a build", "imageBuildUid=%s", "image_builds.uid", func(uuid.UUID) any { return &imagebuilderstore.ImagePromotion{} }),
-		Entry("events of a device", "involvedObject.uid=%s", "devices.uid", func(uuid.UUID) any { return &model.Event{} }),
+		Entry("fleets", "metadata.uid=%s", "fleets.uid", &model.Fleet{}),
+		Entry("devices", "metadata.uid=%s", "devices.uid", &model.Device{}),
+		Entry("repositories", "metadata.uid=%s", "repositories.uid", &model.Repository{}),
+		Entry("resource syncs", "metadata.uid=%s", "resource_syncs.uid", &model.ResourceSync{}),
+		Entry("template versions", "metadata.uid=%s", "template_versions.uid", &model.TemplateVersion{}),
+		Entry("catalogs", "metadata.uid=%s", "catalogs.uid", &model.Catalog{}),
+		Entry("certificate signing requests", "metadata.uid=%s", "certificate_signing_requests.uid", &model.CertificateSigningRequest{}),
+		Entry("enrollment requests", "metadata.uid=%s", "enrollment_requests.uid", &model.EnrollmentRequest{}),
+		Entry("enrollment approval policies", "metadata.uid=%s", "enrollment_approval_policies.uid", &model.EnrollmentApprovalPolicy{}),
+		Entry("enrollment hook policies", "metadata.uid=%s", "enrollment_hook_policies.uid", &model.EnrollmentHookPolicy{}),
+		Entry("authentication providers", "metadata.uid=%s", "auth_providers.uid", &model.AuthProvider{}),
+		Entry("label sync mappings", "metadata.uid=%s", "label_sync_mappings.id", &model.LabelSyncMapping{}),
+		Entry("image builds", "metadata.uid=%s", "image_builds.uid", &imagebuilderstore.ImageBuild{}),
+		Entry("image exports", "metadata.uid=%s", "image_exports.uid", &imagebuilderstore.ImageExport{}),
+		Entry("image promotions", "metadata.uid=%s", "image_promotions.uid", &imagebuilderstore.ImagePromotion{}),
+		Entry("events", "metadata.uid=%s", "events.name", &model.Event{}),
+		Entry("fleets of a resource sync", "metadata.ownerUid=%s", "resource_syncs.uid", &model.Fleet{}),
+		Entry("devices of a fleet", "metadata.ownerUid=%s", "fleets.uid", &model.Device{}),
+		Entry("template versions of a fleet", "metadata.ownerUid=%s", "fleets.uid", &model.TemplateVersion{}),
+		Entry("resource syncs of a repository", "repositoryUid=%s", "repositories.uid", &model.ResourceSync{}),
+		Entry("devices of a credential", "enrollmentCertificateUid=%s", "certificate_signing_requests.uid", &model.Device{}),
+		Entry("enrollment requests of a credential", "status.enrollmentCertificateUid=%s", "certificate_signing_requests.uid", &model.EnrollmentRequest{}),
+		Entry("enrollment approval policies of a credential", "status.certificateUid=%s", "certificate_signing_requests.uid", &model.EnrollmentApprovalPolicy{}),
+		Entry("image exports of a build", "imageBuildUid=%s", "image_builds.uid", &imagebuilderstore.ImageExport{}),
+		Entry("image promotions of a build", "imageBuildUid=%s", "image_builds.uid", &imagebuilderstore.ImagePromotion{}),
+		Entry("events of a device", "involvedObject.uid=%s", "devices.uid", &model.Event{}),
+	)
+
+	DescribeTable("When catalog items are selected by UID it should return only those of the organization", func(filter, column string) {
+		count := func(uid string) int {
+			GinkgoHelper()
+			list, err := catalogstore.NewCatalogStore(db, log).ListAllItems(ctx, orgA, selecting(filter, uid))
+			Expect(err).NotTo(HaveOccurred())
+			return len(list.Items)
+		}
+		Expect(count(uidIn(column, orgA))).To(Equal(1))
+		Expect(count(uidIn(column, orgB))).To(BeZero(), "the object belongs to another organization")
+		Expect(count(uuid.NewString())).To(BeZero())
+	},
+		Entry("of an item", "metadata.uid=%s", "catalog_items.uid"),
+		Entry("of a resource sync", "metadata.ownerUid=%s", "resource_syncs.uid"),
+		Entry("of a catalog", "metadata.catalogUid=%s", "catalogs.uid"),
+		Entry("of a fleet", "fleetUid in (%s)", "fleets.uid"),
 	)
 
 	DescribeTable("When devices are selected by UID it should also work for labels, resuming, and lists", func(filter, column string) {

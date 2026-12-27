@@ -67,7 +67,7 @@ metadata:
   name: member
   owner: Fleet/edge
   labels: {site: berlin, alias: Member, region: eu}
-  annotations: {device-controller/templateVersion: v2, device-controller/renderedTemplateVersion: v2, device-controller/renderedVersion: "3"}
+  annotations: {fleet-controller/templateVersion: v2, fleet-controller/renderedTemplateVersion: v2, device-controller/renderedVersion: "3"}
 spec:
   os: {image: "registry.example.com/os:2"}
   config:

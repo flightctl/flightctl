@@ -307,7 +307,7 @@ var _ = Describe("Device label reconciliation worker", func() {
 
 	DescribeTable("When label reconciliation is requested it should persist audit metadata before publication", func(publishErr error) {
 		const name = "audited-request"
-		createDevice(name, "amd64", map[string]string{"site": "east"}, nil)
+		created := createDevice(name, "amd64", map[string]string{"site": "east"}, nil)
 		ctx = context.WithValue(ctx, middleware.RequestIDKey, "label-sync-audit-request")
 		mainProducer := queues.NewMockQueueProducer(ctrl)
 		labelSyncProducer := queues.NewMockQueueProducer(ctrl)
@@ -318,7 +318,7 @@ var _ = Describe("Device label reconciliation worker", func() {
 				Expect(queued.OrgId).To(Equal(orgID))
 				Expect(queued.Event.Reason).To(Equal(domain.EventReasonDeviceLabelReconciliationRequested))
 				Expect(queued.Event.Message).To(Equal("Device label reconciliation was requested."))
-				Expect(queued.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.DeviceKind, Name: name}))
+				Expect(queued.Event.InvolvedObject).To(Equal(domain.ReferenceTo(domain.DeviceKind, &created.Metadata)))
 				persisted, err := eventStore.List(publishCtx, orgID, store.ListParams{Limit: 100})
 				Expect(err).NotTo(HaveOccurred())
 				var auditEvent *domain.Event
