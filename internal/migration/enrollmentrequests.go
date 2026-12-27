@@ -1,0 +1,28 @@
+package migration
+
+import (
+	"github.com/flightctl/flightctl/internal/store/schema"
+	"gorm.io/gorm"
+)
+
+var enrollmentRequests = largeTable{
+	name:       "enrollment_requests",
+	names:      &schema.Index{Name: "idx_enrollment_requests_org_name_uq", Table: "enrollment_requests", Columns: []string{"org_id", "name"}, Unique: true},
+	references: []schema.Reference{enrollmentRequestPolicy},
+	change:     identifyEnrollmentRequests,
+}
+
+// enrollmentRequestPolicy has no foreign key: a request keeps the UID of a deleted policy.
+var enrollmentRequestPolicy = schema.Reference{
+	Table: "enrollment_requests", Column: "enrollment_policy_uid", NameColumn: "status",
+	Targets: []schema.Target{{Table: "enrollment_approval_policies", Name: schema.JSONField("status", "enrollmentPolicyName")}},
+}
+
+func identifyEnrollmentRequests(change *schema.Change) error {
+	if err := identifyByUID(change, "enrollment_requests", func(tx *gorm.DB) error {
+		return schema.IdentifyByUID(tx, "enrollment_requests", "uid", "idx_enrollment_requests_org_name")
+	}); err != nil {
+		return err
+	}
+	return change.FillReference(enrollmentRequestPolicy)
+}

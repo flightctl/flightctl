@@ -125,6 +125,7 @@ func (h *ServiceHandler) tryAutoApprove(ctx context.Context, orgID uuid.UUID, sn
 		return err
 	}
 	request.Status.EnrollmentPolicyName = policy.Metadata.Name
+	request.Status.EnrollmentPolicyUid = policy.Metadata.Uid
 	request.Status.EnrollmentPolicyResourceVersion = policy.Metadata.ResourceVersion
 	domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue,

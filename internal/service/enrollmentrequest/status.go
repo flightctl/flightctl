@@ -46,7 +46,7 @@ func (h *ServiceHandler) completeTPMChallenge(ctx context.Context, orgID uuid.UU
 			// An automatic policy may use this proof only for the CSR that
 			// was challenged. Unrelated edits can leave the proof intact.
 			if expected.Status == nil || current.Status == nil || current.Spec.Csr != expected.Spec.Csr ||
-				!lo.FromPtr(current.Metadata.CreationTimestamp).Equal(lo.FromPtr(expected.Metadata.CreationTimestamp)) ||
+				lo.FromPtr(current.Metadata.Uid) != lo.FromPtr(expected.Metadata.Uid) ||
 				lo.FromPtr(current.Status.EnrollmentCertificateName) != lo.FromPtr(expected.Status.EnrollmentCertificateName) {
 				return flterrors.ErrResourceVersionConflict
 			}
@@ -96,6 +96,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.Approval = nil
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil
+		status.EnrollmentPolicyUid = nil
 		status.EnrollmentPolicyResourceVersion = nil
 		status.Rejection = nil
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
@@ -106,6 +107,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 			status.Approval = current.Status.Approval
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
+			status.EnrollmentPolicyUid = current.Status.EnrollmentPolicyUid
 			status.EnrollmentPolicyResourceVersion = current.Status.EnrollmentPolicyResourceVersion
 			status.Rejection = current.Status.Rejection
 			if approved := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved); approved != nil {

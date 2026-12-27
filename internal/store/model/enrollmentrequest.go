@@ -9,18 +9,22 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
 
 type EnrollmentRequest struct {
-	NamedResource
+	Resource
 	// TPMCredentialDigest binds a verified TPM result to the authenticated issuing leaf.
 	TPMCredentialDigest string
+
+	// The policy that approved the request, whose name is in the status.
+	EnrollmentPolicyUID *uuid.UUID `gorm:"type:uuid"`
 
 	// The desired state of the enrollment request, stored as opaque JSON object.
 	Spec *JSONField[domain.EnrollmentRequestSpec] `gorm:"type:jsonb"`
 
-	// The last reported state of the enrollment request, stored as opaque JSON object.
+	// The last reported state of the enrollment request without UIDs, stored as opaque JSON object.
 	Status *JSONField[domain.EnrollmentRequestStatus] `gorm:"type:jsonb"`
 }
 
@@ -38,6 +42,11 @@ func NewEnrollmentRequestFromApiResource(resource *domain.EnrollmentRequest) (*E
 	if resource.Status != nil {
 		status = *resource.Status
 	}
+	policyUID, err := UIDFromAPI(status.EnrollmentPolicyUid)
+	if err != nil {
+		return nil, fmt.Errorf("invalid UID of the enrollment policy: %w", err)
+	}
+	status.EnrollmentPolicyUid = nil
 	var resourceVersion *int64
 	if resource.Metadata.ResourceVersion != nil {
 		i, err := strconv.ParseInt(lo.FromPtr(resource.Metadata.ResourceVersion), 10, 64)
@@ -47,14 +56,15 @@ func NewEnrollmentRequestFromApiResource(resource *domain.EnrollmentRequest) (*E
 		resourceVersion = &i
 	}
 	return &EnrollmentRequest{
-		NamedResource: NamedResource{
+		Resource: Resource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			ResourceVersion: resourceVersion,
 		},
-		Spec:   MakeJSONField(resource.Spec),
-		Status: MakeJSONField(status),
+		EnrollmentPolicyUID: lo.EmptyableToPtr(policyUID),
+		Spec:                MakeJSONField(resource.Spec),
+		Status:              MakeJSONField(status),
 	}, nil
 }
 
@@ -76,15 +86,17 @@ func (e *EnrollmentRequest) ToApiResource(opts ...APIResourceOption) (*domain.En
 	if e.Status != nil {
 		status = e.Status.Data
 	}
+	status.EnrollmentPolicyUid = UIDToAPI(lo.FromPtr(e.EnrollmentPolicyUID))
 
 	return &domain.EnrollmentRequest{
 		ApiVersion: EnrollmentRequestAPIVersion(),
 		Kind:       domain.EnrollmentRequestKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(e.Name),
+			Uid:               UIDToAPI(e.UID),
 			CreationTimestamp: lo.ToPtr(e.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(e.NamedResource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(e.NamedResource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(e.Resource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(e.Resource.Annotations)),
 			ResourceVersion:   lo.Ternary(e.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(e.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,

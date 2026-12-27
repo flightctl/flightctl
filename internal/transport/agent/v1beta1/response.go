@@ -33,6 +33,11 @@ func withoutUIDs(body any) any {
 		if resource != nil {
 			result := *resource
 			clearUIDs(&result.Metadata)
+			if resource.Status != nil {
+				status := *resource.Status
+				status.EnrollmentPolicyUid = nil
+				result.Status = &status
+			}
 			return &result
 		}
 	case *api.CertificateSigningRequest:

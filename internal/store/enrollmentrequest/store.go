@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -104,6 +105,12 @@ func (s *EnrollmentRequestStore) getDB(ctx context.Context) *gorm.DB {
 func (s *EnrollmentRequestStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
+	// AutoMigrate would rewrite the locked table to fill the new column.
+	if db.Migrator().HasTable("enrollment_requests") {
+		if err := schema.AddIdentityColumn(db, "enrollment_requests"); err != nil {
+			return err
+		}
+	}
 	if err := db.AutoMigrate(&model.EnrollmentRequest{}); err != nil {
 		return err
 	}
@@ -185,9 +192,9 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		if locked.RowsAffected == 0 {
 			return nil
 		}
-		var err error
-		deleted, err = s.genericStore.Delete(txCtx, orgId, name)
-		return err
+		result := tx.Unscoped().Where("org_id = ? AND uid = ? AND spec IS NOT NULL", orgId, request.UID).Delete(&model.EnrollmentRequest{})
+		deleted = result.RowsAffected != 0
+		return store.ErrorFromGormError(result.Error)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return deleted, err
 }
@@ -212,22 +219,27 @@ func (s *EnrollmentRequestStore) Mutate(ctx context.Context, orgId uuid.UUID, na
 	})
 }
 
-func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid.UUID, name string, before *domain.EnrollmentRequest, mutation store.ResourceMutation[domain.EnrollmentRequest]) (bool, error) {
-	if before.Metadata.CreationTimestamp == nil {
+func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid.UUID, _ string, before *domain.EnrollmentRequest, mutation store.ResourceMutation[domain.EnrollmentRequest]) (bool, error) {
+	uid, err := model.UIDFromAPI(before.Metadata.Uid)
+	if err != nil {
+		return false, err
+	}
+	if uid == uuid.Nil {
 		return false, flterrors.ErrResourceVersionConflict
 	}
 	record, err := model.NewEnrollmentRequestFromApiResource(before)
 	if err != nil {
 		return false, err
 	}
-	record.OrgID = orgId
+	record.OrgID, record.UID = orgId, uid
 	proposed, err := model.NewEnrollmentRequestFromApiResource(mutation.Resource())
 	if err != nil {
 		return false, err
 	}
 	updates := map[string]interface{}{
-		"status":           proposed.Status,
-		"resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1"),
+		"status":                proposed.Status,
+		"enrollment_policy_uid": proposed.EnrollmentPolicyUID,
+		"resource_version":      gorm.Expr("COALESCE(resource_version, 0) + 1"),
 	}
 	if digest := mutation.(*EnrollmentRequestMutation).TPMCredentialDigest; digest != nil {
 		updates["tpm_credential_digest"] = *digest
@@ -246,7 +258,7 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		updates["annotations"] = proposed.Annotations
 	}
 	result := s.getDB(ctx).Model(record).
-		Where("org_id = ? AND name = ? AND created_at = ? AND resource_version IS NOT DISTINCT FROM ?", orgId, name, *before.Metadata.CreationTimestamp, record.ResourceVersion).
+		Where("org_id = ? AND uid = ? AND resource_version IS NOT DISTINCT FROM ?", orgId, uid, record.ResourceVersion).
 		Clauses(clause.Returning{}).Updates(updates)
 	if result.Error != nil {
 		return false, store.ErrorFromGormError(result.Error)
@@ -269,7 +281,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 	}
 	result := s.getDB(ctx).Exec(`
 		WITH batch AS (
-			SELECT name
+			SELECT uid
 			FROM enrollment_requests
 			WHERE org_id = CAST(@org_id AS uuid)
 			  AND deleted_at IS NULL
@@ -309,7 +321,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 			resource_version = COALESCE(er.resource_version, 0) + 1
 		FROM batch
 		WHERE er.org_id = CAST(@org_id AS uuid)
-		  AND er.name = batch.name
+		  AND er.uid = batch.uid
 	`, map[string]interface{}{
 		"org_id":            orgId,
 		"credential_name":   credentialName,

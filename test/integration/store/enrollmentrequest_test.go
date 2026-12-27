@@ -122,6 +122,42 @@ var _ = Describe("enrollmentRequestStore create", func() {
 			Expect(loaded.Metadata.ResourceVersion).To(Equal(updated.Metadata.ResourceVersion))
 		})
 
+		It("When a request was read before it was deleted and created again it should not change the new one", func() {
+			read, err := enrollmentRequestStore.Get(ctx, orgId, "myenrollmentrequest-1")
+			Expect(err).ToNot(HaveOccurred())
+			_, err = enrollmentRequestStore.Delete(ctx, orgId, "myenrollmentrequest-1")
+			Expect(err).ToNot(HaveOccurred())
+			recreated, err := enrollmentRequestStore.Create(ctx, orgId, &api.EnrollmentRequest{Metadata: api.ObjectMeta{Name: read.Metadata.Name}, Spec: read.Spec})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(recreated.Metadata.Uid).ToNot(Equal(read.Metadata.Uid))
+			Expect(db.WithContext(ctx).Model(&model.EnrollmentRequest{}).Where("org_id = ? AND uid = ?", orgId, *recreated.Metadata.Uid).
+				Update("resource_version", *read.Metadata.ResourceVersion).Error).To(Succeed())
+
+			_, err = enrollmentRequestStore.SaveAdmission(ctx, orgId, read, nil, nil)
+			Expect(err).To(MatchError(flterrors.ErrResourceVersionConflict))
+		})
+
+		It("When a policy approved a request it should return the UID of the policy, also after its deletion", func() {
+			policyUID := uuid.New()
+			updated, _, _, err := enrollmentRequestStore.Mutate(ctx, orgId, "myenrollmentrequest-1", nil, func(mutation *enrollmentrequeststore.EnrollmentRequestMutation) error {
+				mutation.EnrollmentRequest.Status.EnrollmentPolicyName = lo.ToPtr("deleted")
+				mutation.EnrollmentRequest.Status.EnrollmentPolicyUid = lo.ToPtr(policyUID.String())
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(updated.Status.EnrollmentPolicyUid).To(HaveValue(Equal(policyUID.String())))
+
+			updated, _, _, err = enrollmentRequestStore.Mutate(ctx, orgId, "myenrollmentrequest-1", nil, func(mutation *enrollmentrequeststore.EnrollmentRequestMutation) error {
+				mutation.EnrollmentRequest.Metadata.Labels = &map[string]string{"site": "a"}
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(updated.Status.EnrollmentPolicyUid).To(HaveValue(Equal(policyUID.String())))
+			var inStatus bool
+			Expect(db.WithContext(ctx).Raw(`SELECT jsonb_exists(status, 'enrollmentPolicyUid') FROM enrollment_requests WHERE org_id = ? AND name = 'myenrollmentrequest-1'`, orgId).Scan(&inStatus).Error).To(Succeed())
+			Expect(inStatus).To(BeFalse())
+		})
+
 		It("Get enrollmentrequest success", func() {
 			dev, err := enrollmentRequestStore.Get(ctx, orgId, "myenrollmentrequest-1")
 			Expect(err).ToNot(HaveOccurred())

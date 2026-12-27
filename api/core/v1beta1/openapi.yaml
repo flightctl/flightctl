@@ -9520,6 +9520,10 @@ components:
           type: string
           readOnly: true
           description: The enrollment approval policy that approved this request.
+        enrollmentPolicyUid:
+          type: string
+          readOnly: true
+          description: The unique identifier of the enrollment approval policy that approved this request.
         enrollmentPolicyResourceVersion:
           type: string
           readOnly: true

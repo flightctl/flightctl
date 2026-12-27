@@ -57,6 +57,10 @@ func TestToApiResourceReturnsUID(t *testing.T) {
 			r, err := (&AuthProvider{Resource: resource}).ToApiResource()
 			return r.Metadata, err
 		}, uid.String()},
+		{"When an enrollment request is converted it should return its UID", func() (domain.ObjectMeta, error) {
+			r, err := (&EnrollmentRequest{Resource: resource}).ToApiResource()
+			return r.Metadata, err
+		}, uid.String()},
 		{"When a label sync mapping is converted it should return its id", func() (domain.ObjectMeta, error) {
 			r, err := (&LabelSyncMapping{ID: uid}).ToApiResource()
 			return r.Metadata, err
@@ -102,6 +106,9 @@ func TestNewModelIgnoresUIDOfRequest(t *testing.T) {
 		}},
 		{"When an auth provider has a UID it should be ignored", func() (ResourceInterface, error) {
 			return NewAuthProviderFromApiResource(&domain.AuthProvider{Metadata: meta})
+		}},
+		{"When an enrollment request has a UID it should be ignored", func() (ResourceInterface, error) {
+			return NewEnrollmentRequestFromApiResource(&domain.EnrollmentRequest{Metadata: meta})
 		}},
 		{"When a label sync mapping has a UID it should be ignored", func() (ResourceInterface, error) {
 			return NewLabelSyncMappingFromApiResource(&domain.LabelSyncMapping{Metadata: meta})
