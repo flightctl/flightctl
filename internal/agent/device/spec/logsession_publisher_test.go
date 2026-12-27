@@ -50,7 +50,7 @@ func TestDevicePublisher_LogSessionOnlyUpdate(t *testing.T) {
 	logWatcher := v.notifier.WatchLogSessions()
 	update := logSessionOnlyDevice()
 	v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).
-		Return(update, http.StatusOK, false, nil)
+		Return(update, http.StatusOK, nil)
 
 	require.NoError(v.notifier.pollAndPublish(v.ctx))
 
@@ -83,7 +83,7 @@ func TestDevicePublisher_ConsoleUpdateDoesNotReachTheLogSessionWatcher(t *testin
 		Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
 	}
 	v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).
-		Return(console, http.StatusOK, false, nil)
+		Return(console, http.StatusOK, nil)
 
 	require.NoError(v.notifier.pollAndPublish(v.ctx))
 

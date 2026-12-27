@@ -61,6 +61,10 @@ func TestUpdaterCatalogPeriodicChild(t *testing.T) {
 }
 
 var _ = Describe("Updater catalog periodic runtime", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	It("When ResourceSync changes firmware-bearing fleets it should use current authorization and preserve unmanaged synchronization", func() {
 		suite := NewServiceTestSuite()
 		suite.Setup()

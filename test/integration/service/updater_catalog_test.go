@@ -166,6 +166,7 @@ var _ = Describe("Durable updater catalog provider", func() {
 	})
 
 	It("When Device and Fleet writes use the real provider it should admit approved intent and reject revoked intent", func() {
+		Skip("firmware updates are not supported in 1.5")
 		config := approvedCatalog()
 		_, err := provider.Activate(suite.Ctx, config)
 		Expect(err).NotTo(HaveOccurred())

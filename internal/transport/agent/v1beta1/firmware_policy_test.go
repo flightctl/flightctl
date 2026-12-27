@@ -83,11 +83,11 @@ func TestRenderedFirmwarePolicySignalAuthentication(t *testing.T) {
 			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
 			ctx := context.WithValue(util.WithOrganizationID(context.Background(), tc.org), consts.IdentityCtxKey, identity)
 			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
-			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
+			req.Header.Set("Flightctl-Check-Firmware-Policy", "true")
 			w := httptest.NewRecorder()
 			handler.GetRenderedDevice(w, req, tc.device, api.GetRenderedDeviceParams{})
 			require.Equal(t, tc.status, w.Code)
-			require.Empty(t, w.Header().Get(agentapi.FirmwarePolicyRequiredHeader))
+			require.Empty(t, w.Header().Get("Flightctl-Firmware-Policy-Required"))
 		})
 	}
 }

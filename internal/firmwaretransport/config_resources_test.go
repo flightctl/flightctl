@@ -9,6 +9,7 @@ import (
 )
 
 func TestSelectedBindingUsesTheAdmittedResources(t *testing.T) {
+	t.Skip("firmware updates are not supported in 1.5")
 	descriptor := firmwarepolicy.Hash([]byte("descriptor"))
 	for _, tc := range []struct {
 		name     string

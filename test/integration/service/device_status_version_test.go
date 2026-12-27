@@ -534,6 +534,10 @@ var _ = Describe("Device status version contract", func() {
 	})
 
 	Context("firmware readiness ordering", func() {
+		BeforeEach(func() {
+			Skip("firmware updates are not supported in 1.5")
+		})
+
 		It("When firmware arrives with a higher version it should store it", func() {
 			status := seededStatus(300)
 			status.Firmware = &api.FirmwareStatus{BootID: "boot-1", ObservedAt: time.Now().UTC(), Components: []api.FirmwareComponentStatus{}}

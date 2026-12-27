@@ -1835,17 +1835,3 @@ func setupOSRollbackHookFailure(
 	}, nil)
 	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
 }
-
-func TestLegacyFirmwareDoesNotHoldUpdates(t *testing.T) {
-	current := &v1beta1.Device{
-		Spec: &v1beta1.DeviceSpec{Firmware: &v1beta1.FirmwareSpec{}},
-		Status: &v1beta1.DeviceStatus{Firmware: &v1beta1.FirmwareStatus{
-			Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseAwaitingReboot},
-		}},
-	}
-	desired := &v1beta1.Device{Spec: &v1beta1.DeviceSpec{Firmware: &v1beta1.FirmwareSpec{}}}
-	a := &Agent{}
-
-	require.NoError(t, a.checkFirmwareAdmission(context.Background(), current, desired))
-	require.False(t, a.holdFirmwareUpdate(context.Background(), current, desired))
-}

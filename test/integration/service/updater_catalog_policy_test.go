@@ -38,6 +38,10 @@ import (
 )
 
 var _ = Describe("Private updater policy delivery", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	var suite *ServiceTestSuite
 	var catalog *catalogservice.Service
 	var hub *rendered.FirmwarePolicyHub

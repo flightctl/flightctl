@@ -57,6 +57,10 @@ var terminalFirmwarePhases = []api.FirmwareAttemptPhase{
 }
 
 var _ = Describe("Device firmware hold", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	const fleetName = "hold-fleet"
 	var (
 		log              *logrus.Logger

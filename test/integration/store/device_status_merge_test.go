@@ -69,6 +69,7 @@ var _ = Describe("Device status updates with a merge", func() {
 	}
 
 	It("When filtering firmware readiness it should match only explicit support and phase", func() {
+		Skip("firmware updates are not supported in 1.5")
 		for _, fixture := range []struct {
 			name    string
 			support *bool

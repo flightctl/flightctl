@@ -2,9 +2,7 @@ package device
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
-	stdos "os"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -16,7 +14,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
-	firmwarepolicy "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
@@ -35,10 +32,6 @@ import (
 
 // Agent is responsible for managing the applications, configuration and status of the device.
 type Agent struct {
-	firmwarePolicy         *firmwarepolicy.Manager
-	firmwarePolicyUpdates  spec.Watcher
-	firmwarePolicyChecked  bool
-	firmwareReadiness      firmwareAdmission
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -75,26 +68,10 @@ type Agent struct {
 
 type AgentOption func(*Agent)
 
-func WithFirmwarePolicyReceiver(receiver *firmwarepolicy.Manager, updates spec.Watcher) AgentOption {
-	return func(a *Agent) {
-		a.firmwarePolicy = receiver
-		a.firmwarePolicyUpdates = updates
-	}
-}
-
 func WithPendingRollbackResult(result *spec.RollbackInfo) AgentOption {
 	return func(a *Agent) {
 		a.pendingRollbackResult = result
 	}
-}
-
-type firmwareAdmission interface {
-	CheckAdmission(context.Context, *v1beta1.FirmwareSpec) error
-}
-
-// WithFirmwareReadiness supplies the firmware admission check.
-func WithFirmwareReadiness(readiness firmwareAdmission) AgentOption {
-	return func(a *Agent) { a.firmwareReadiness = readiness }
 }
 
 // NewAgent creates a new device agent.
@@ -206,44 +183,7 @@ func (a *Agent) sync(ctx context.Context, current, desired *v1beta1.Device) erro
 	return nil
 }
 
-func (a *Agent) syncFirmwarePolicy() {
-	if a.firmwarePolicy != nil {
-		if !a.firmwarePolicyChecked {
-			for _, kind := range []spec.Type{spec.Current, spec.Desired, spec.Rollback} {
-				device, err := a.specManager.Read(kind)
-				if err != nil && !stderrors.Is(err, stdos.ErrNotExist) {
-					// An unreadable target cannot establish that firmware is unused.
-					a.firmwarePolicy.RequirePolicy()
-				}
-				a.requireFirmwarePolicy(device)
-			}
-			a.firmwarePolicyChecked = true
-		}
-		// Observe published targets before the download/update policy queue.
-		// A maintenance window must not delay authorization revocations.
-		for a.firmwarePolicyUpdates != nil {
-			device, ok, err := a.firmwarePolicyUpdates.TryPop()
-			if err != nil {
-				a.firmwarePolicy.RequirePolicy()
-				break
-			}
-			if !ok {
-				break
-			}
-			a.requireFirmwarePolicy(device)
-		}
-	}
-}
-
-func (a *Agent) requireFirmwarePolicy(device *v1beta1.Device) {
-	if device != nil && ((device.Spec != nil && device.Spec.Firmware != nil) ||
-		(device.Status != nil && device.Status.Firmware != nil && device.Status.Firmware.Attempt != nil)) {
-		a.firmwarePolicy.RequirePolicy()
-	}
-}
-
 func (a *Agent) syncDeviceSpec(ctx context.Context) {
-	a.syncFirmwarePolicy()
 	startTime := time.Now()
 	a.log.Trace("Starting sync of device spec")
 	defer func() {
@@ -274,10 +214,6 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 			return
 		}
 		a.log.Errorf("Failed to get current spec: %v", err)
-		return
-	}
-
-	if a.holdFirmwareUpdate(ctx, current, desired) {
 		return
 	}
 
@@ -385,54 +321,6 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 			// Don't return error - pruning failures must not block reconciliation
 		}
 	}
-}
-
-func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta1.Device) bool {
-	err := a.checkFirmwareAdmission(ctx, current, desired)
-	if err == nil {
-		return false
-	}
-	a.readyToUpdateVersion = ""
-	if ctx.Err() == nil {
-		if err := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
-			Type: v1beta1.ConditionTypeDeviceUpdating, Status: v1beta1.ConditionStatusTrue,
-			Reason: "FirmwareAdmissionHeld", Message: err.Error(),
-		}); err != nil {
-			a.log.Warnf("Failed setting firmware admission status: %v", err)
-		}
-	}
-	return true
-}
-
-func firmwareAttemptOutstanding(status *v1beta1.DeviceStatus) bool {
-	if status == nil || status.Firmware == nil || status.Firmware.Attempt == nil {
-		return false
-	}
-	switch status.Firmware.Attempt.Phase {
-	case v1beta1.FirmwareAttemptPhaseSucceeded, v1beta1.FirmwareAttemptPhaseFailed, v1beta1.FirmwareAttemptPhaseCanceled:
-		return false
-	default:
-		return true
-	}
-}
-
-func (a *Agent) checkFirmwareAdmission(ctx context.Context, current, desired *v1beta1.Device) error {
-	var target *v1beta1.FirmwareSpec
-	if desired.Spec != nil {
-		target = desired.Spec.Firmware
-	}
-	mayMutate := target != nil || (current.Spec != nil && current.Spec.Firmware != nil) ||
-		firmwareAttemptOutstanding(current.Status) || firmwareAttemptOutstanding(desired.Status)
-	if !mayMutate && a.firmwareReadiness != nil {
-		mayMutate = firmwareAttemptOutstanding(a.statusManager.Get(ctx))
-	}
-	if !mayMutate {
-		return nil
-	}
-	if a.firmwareReadiness == nil {
-		return nil
-	}
-	return a.firmwareReadiness.CheckAdmission(ctx, target)
 }
 
 // checkPackageModeSpecCompat validates that a package-mode device can satisfy

@@ -3,8 +3,8 @@ description: |
   Tests Helm upgrade path from target branch to PR changes.
   Builds images/charts for both target branch (baseline) and PR branch in parallel,
   deploys baseline to kind cluster, runs smoke tests, then upgrades to PR version
-  and verifies resources are preserved. For PRs targeting release branches,
-  uses that release branch as baseline instead of main. 
+  and verifies resources are preserved. PRs targeting release-1.5 use the
+  supported 1.4 upgrade baseline instead of the release branch itself.
 
 on:
   workflow_dispatch:
@@ -71,7 +71,8 @@ jobs:
     uses: ./.github/workflows/build-images-and-charts.yaml
     with:
       repository: flightctl/flightctl
-      ref: ${{ github.base_ref || 'main' }}
+      # Exercise the supported 1.4 -> 1.5 upgrade path for release-1.5 PRs.
+      ref: ${{ github.base_ref == 'release-1.5' && 'release-1.4' || github.base_ref || 'main' }}
       # The baseline ref is the target branch, which predates the fips-validate
       # Makefile target; FIPS validation only applies to the PR's images.
       validate_fips: false

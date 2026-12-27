@@ -369,6 +369,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 		})
 
 		It("it should reject a patch that writes reportSequence", func() {
+			Skip("firmware updates are not supported in 1.5")
 			deviceName := "status-patch-report-sequence"
 			deviceStatus := domain.NewDeviceStatus()
 			deviceStatus.Firmware = &api.FirmwareStatus{

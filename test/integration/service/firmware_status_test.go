@@ -154,6 +154,10 @@ func firmwareStatusOf(document map[string]any) *api.FirmwareStatus {
 }
 
 var _ = Describe("Firmware status writes at the write boundary", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	var (
 		suite     *ServiceTestSuite
 		ctx       context.Context

@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"net/http"
 
-	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	agentServer "github.com/flightctl/flightctl/internal/api/server/agent"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/crypto"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service"
 	"github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/service/device"
@@ -66,25 +64,7 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 	ctx := r.Context()
 	domainParams := s.converter.Device().GetRenderedParamsToDomain(params)
 	org := transport.OrgIDFromContext(ctx)
-	checkPolicy := r.Header.Get(agentapi.CheckFirmwarePolicyHeader) == "true"
-	var (
-		body           *domain.Device
-		status         domain.Status
-		policyRequired bool
-	)
-	if checkPolicy {
-		// Derive the startup signal from the rendered-path load. Timed-out
-		// long polls still perform that one load when the check is requested.
-		body, policyRequired, status = s.device.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, org, name, domainParams)
-		switch status.Code {
-		case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
-			if policyRequired {
-				w.Header().Set(agentapi.FirmwarePolicyRequiredHeader, "true")
-			}
-		}
-	} else {
-		body, status = s.device.GetRenderedDevice(ctx, org, name, domainParams)
-	}
+	body, status := s.device.GetRenderedDevice(ctx, org, name, domainParams)
 	if body == nil {
 		s.SetResponse(w, nil, status)
 		return
