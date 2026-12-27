@@ -46,6 +46,7 @@ source:
 involvedObject:
   kind: "Device"
   name: "edge-device-01"
+  uid: "0b3f7a52-7c1e-4a0f-9d5e-3f6c2b8a1d47"
 details:
   detailType: "ResourceUpdated"
   updatedFields: ["labels", "owner"]
@@ -218,6 +219,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 - `actor` – Event actor (`user:admin`, `service:api-server`)  
 - `involvedObject.kind` – Kind of resource (`Device`, `Fleet`, …)  
 - `involvedObject.name` – Resource name  
+- `involvedObject.uid` – Unique identifier of the resource  
 - `metadata.creationTimestamp` – Creation timestamp
 
 Supported operators: `=`, `!=`, `in` (e.g., `reason in (DeviceDisconnected,DeviceConnected)`)

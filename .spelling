@@ -234,6 +234,8 @@ ansible
 openid
 pki
 uid
+UIDs
+ownerUid
 idp
 systemctl
 enablement

@@ -10,7 +10,9 @@ Flight Control resources provide a set of metadata fields that can be selected.
 Each resource supports the following metadata fields:
 
 - `metadata.name`
+- `metadata.uid`
 - `metadata.owner`
+- `metadata.ownerUid`
 - `metadata.creationTimestamp`
 
 > [!NOTE]
@@ -24,14 +26,39 @@ The following table lists the fields supported for filtering for each resource k
 
 | Kind                            | Fields                                              |
 |---------------------------------|-----------------------------------------------------|
-| **Catalog Item**                | `metadata.name`<br/>`metadata.catalog`<br/>`spec.category`<br/>`spec.type`<br/>`fleet` (only `in`) |
+| **Catalog Item**                | `metadata.name`<br/>`metadata.catalog`<br/>`metadata.catalogUid`<br/>`spec.category`<br/>`spec.type`<br/>`fleet` (only `in`)<br/>`fleetUid` (only `in`) |
 | **Certificate Signing Request** | `enrollmentCredential`<br/>`status.certificate`     |
-| **Device**                      | `status.summary.status`<br/>`status.applicationsSummary.status`<br/>`status.updated.status`<br/>`status.updateStage` (query only)<br/>`status.systemInfo.osMode`<br/>`status.capabilities.osMode` (deprecated)<br/>`lastSeen`<br/>`status.lifecycle.status`<br/>`enrollmentCertificateName`<br/>`status.enrollmentCredential.revoked`<br/>`status.enrollmentCredential.override` |
-| **Enrollment Request**          | `status.approval.approved`<br/>`status.certificate`<br/>`status.enrollmentCertificateName` |
-| **Enrollment Approval Policy**  | `spec.certificateName`                              |
+| **Device**                      | `status.summary.status`<br/>`status.applicationsSummary.status`<br/>`status.updated.status`<br/>`status.updateStage` (query only)<br/>`status.systemInfo.osMode`<br/>`status.capabilities.osMode` (deprecated)<br/>`lastSeen`<br/>`status.lifecycle.status`<br/>`enrollmentCertificateName`<br/>`enrollmentCertificateUid`<br/>`status.enrollmentCredential.revoked`<br/>`status.enrollmentCredential.override` |
+| **Enrollment Request**          | `status.approval.approved`<br/>`status.certificate`<br/>`status.enrollmentCertificateName`<br/>`status.enrollmentCertificateUid` |
+| **Enrollment Approval Policy**  | `spec.certificateName`<br/>`status.certificateUid`  |
 | **Fleet**                       | `spec.template.spec.os.image`                       |
 | **Repository**                  | `spec.type`<br/>`spec.url`                          |
-| **Resource Sync**               | `spec.repository`                                   |
+| **Resource Sync**               | `spec.repository`<br/>`repositoryUid`               |
+
+### Filtering by UID
+
+A name can be used again after an object is deleted. To select objects by one specific object, use its unique identifier (UID) from `metadata.uid` instead of its name. Each field that contains the name of an object has a counterpart for the UID:
+
+| Field with a name | Field with a UID |
+|-------------------|------------------|
+| `metadata.name` | `metadata.uid` |
+| `metadata.owner` | `metadata.ownerUid` |
+| `metadata.catalog` | `metadata.catalogUid` |
+| `fleet` of catalog items | `fleetUid` |
+| `spec.repository` of resource syncs | `repositoryUid` |
+| `enrollmentCertificateName` of devices | `enrollmentCertificateUid` |
+| `status.enrollmentCertificateName` of enrollment requests | `status.enrollmentCertificateUid` |
+| `spec.certificateName` of enrollment approval policies | `status.certificateUid` |
+| `spec.source.imageBuildRef` of image exports and image promotions | `imageBuildUid` |
+| `involvedObject.name` of events | `involvedObject.uid` |
+
+The following command lists the devices that belong to the fleet with the specified UID:
+
+```bash
+flightctl get devices --field-selector 'metadata.ownerUid=<fleet_uid>'
+```
+
+A UID in another organization, or one that does not exist, selects no objects.
 
 ### Examples
 
@@ -87,7 +114,7 @@ flightctl get devices --field-selector 'status.updateStage=Staged'
 flightctl get devices --field-selector 'status.updateStage in (Staged,Unavailable)'
 ```
 
-For catalog items, use `fleet in (fleet-a,fleet-b)` on `GET /api/v1/catalogitems` to list items referenced by either fleet. The filter includes OS images, application images, and application volume images. You can specify up to 100 fleet names, each at most 253 characters long.
+For catalog items, use `fleet in (fleet-a,fleet-b)` on `GET /api/v1/catalogitems` to list items referenced by either fleet. The filter includes OS images, application images, and application volume images. You can specify up to 100 fleet names, each at most 253 characters long. Use `fleetUid in (<uid_a>,<uid_b>)` to specify the fleets by UID.
 
 #### Example 1: Excluding a Specific Device by Name
 
@@ -210,4 +237,5 @@ Each field type supports a specific subset of operators, listed below:
 | **Timestamp**    | `Equals`: Matches if the field value is an exact match to the specified timestamp.<br/> `DoubleEquals`: Matches if the field value is an exact match to the specified timestamp (alternative to `Equals`).<br/> `NotEquals`: Matches if the field value is not an exact match to the specified timestamp.<br/> `GreaterThan`: Matches if the field value is after the specified timestamp.<br/> `GreaterThanOrEquals`: Matches if the field value is after or equal to the specified timestamp.<br/> `LessThan`: Matches if the field value is before the specified timestamp.<br/> `LessThanOrEquals`: Matches if the field value is before or equal to the specified timestamp.<br/> `In`: Matches if the field value matches at least one timestamp in the list.<br/> `NotIn`: Matches if the field value does not match any of the timestamps in the list.<br/> `Exists`: Matches if the field is present.<br/> `DoesNotExist`: Matches if the field is not present. | RFC 3339 format           |
 | **Number**    | `Equals`: Matches if the field value equals the specified number.<br/> `DoubleEquals`: Matches if the field value equals the specified number (alternative to `Equals`).<br/> `NotEquals`: Matches if the field value does not equal to the specified number.<br/> `GreaterThan`: Matches if the field value is greater than the specified number.<br/> `GreaterThanOrEquals`: Matches if the field value is greater than or equal to the specified number.<br/> `LessThan`: Matches if the field value is less than the specified number.<br/> `LessThanOrEquals`: Matches if the field value is less than or equal to the specified number.<br/> `In`: Matches if the field value equals at least one number in the list.<br/> `NotIn`: Matches if the field value does not equal any numbers in the list.<br/> `Exists`: Matches if the field is present.<br/> `DoesNotExist`: Matches if the field is not present. | Number format |
 | **Boolean**      | `Equals`: Matches if the value is `true` or `false`.<br/> `DoubleEquals`: Matches if the value is `true` or `false` (alternative to `Equals`).<br/> `NotEquals`: Matches if the value is the opposite of the specified value.<br/> `In`: Matches if the value (`true` or `false`) is in the list.<br/><i>**Note:** The list can only contain `true` or `false`, so this operator is limited in use.</i><br/> `NotIn`: Matches if the value is not in the list.<br/> `Exists`: Matches if the field is present.<br/> `DoesNotExist`: Matches if the field is not present. | Boolean format (`true`, `false`)                 |
+| **UUID**         | `Equals`: Matches if the field value equals the specified UUID.<br/> `DoubleEquals`: Matches if the field value equals the specified UUID (alternative to `Equals`).<br/> `NotEquals`: Matches if the field value does not equal the specified UUID.<br/> `In`: Matches if the field value equals at least one UUID in the list.<br/> `NotIn`: Matches if the field value does not equal any UUID in the list.<br/> `Exists`: Matches if the field is present.<br/> `DoesNotExist`: Matches if the field is not present. | UUID format, for example `0b3f7a52-7c1e-4a0f-9d5e-3f6c2b8a1d47` |
 | **Array**        | `Contains`: Matches if the array contains the specified value.<br/> `NotContains`: Matches if the array does not contain the specified value.<br/> `In`: Matches if the array overlaps with the specified values.<br/> `NotIn`: Matches if the array does not overlap with the specified values.<br/> `Exists`: Matches if the field is present.<br/> `DoesNotExist`: Matches if the field is not present. | Array element |

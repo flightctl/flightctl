@@ -158,6 +158,25 @@ upgradeHooks:
 2. Pre-upgrade hook: actual migration (expand-only/backward-compatible).
 3. Helm applies the rest of the release changes.
 
+### Migration steps
+
+A migration runs in two steps:
+
+1. **Schema**: One transaction changes the schema and all small tables. If it fails, the database is unchanged. The dry run validates this step.
+2. **Large tables**: Many short transactions fill new columns in the tables that grow with the number of devices, for example devices, enrollment requests, and certificate signing requests. Services that are still running can read and write during this step.
+
+The first upgrade to a version that identifies objects by a unique identifier (UID) needs the second step for all existing devices. The time depends on the number of devices and labels, and on the speed of the database. In a test with 100,000 devices and 1,000,000 labels, it took less than two minutes. The migration logs its progress for each table.
+
+If the second step is interrupted, for example by a timeout or by a transaction that locks a table for more than five minutes, the finished part is kept. The previous version continues to work with the changed schema. Run the upgrade again to continue where the migration stopped.
+
+### Going back to the previous version
+
+Make a backup directly before the upgrade. See [Backup and restore](backup-restore.md).
+
+- **After a failed Helm upgrade**, Helm can start the previous version again, because it works with the changed schema.
+- **After a successful upgrade**, restore the backup to go back to the previous version. All changes since the backup are lost.
+- **For RPM packages**, restore the backup before you start the previous version, also after a failed upgrade. The previous packages run their own migration when the services start, and this migration cannot change the new schema.
+
 ### Manual Migration
 
 You can run migrations manually using the dedicated migration command:
@@ -223,6 +242,7 @@ Services validate database connectivity and user privileges during startup, prov
 - Check database connectivity and admin user privileges
 - Verify migration user credentials
 - Review migration logs for specific error details
+- If the log says that a new run of the migration continues, find long-running transactions in the database, wait until they finish or stop them, and run the migration again
 
 #### 3. User Creation Errors
 
