@@ -168,7 +168,7 @@ func (h *DeviceServiceHandler) CreateDevice(ctx context.Context, orgId uuid.UUID
 		return nil, status
 	}
 
-	repositoryRefs, status := h.admitFirmware(ctx, orgId, nil, device.Spec, true, device.Metadata.Owner)
+	repositoryRefs, status := h.admitFirmware(ctx, orgId, nil, device.Spec, true, &device)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
@@ -226,8 +226,8 @@ func (h *DeviceServiceHandler) createWithRepositoryRefs(ctx context.Context, org
 // configuration and firmware references, or only its configuration references
 // when the write withdraws its firmware. nil leaves the stored references as
 // they are, which is always the case for a device that a fleet owns.
-func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, stored, candidate *domain.DeviceSpec, creating bool, owner *string) (*[]string, domain.Status) {
-	standalone := lo.FromPtr(owner) == ""
+func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, stored, candidate *domain.DeviceSpec, creating bool, device *domain.Device) (*[]string, domain.Status) {
+	standalone := !hasFleetOwner(device)
 	if candidate == nil || candidate.Firmware == nil {
 		if creating || stored == nil || stored.Firmware == nil || !standalone {
 			return nil, domain.StatusOK()
@@ -424,7 +424,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 	result, before, created, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		creating := m.Device == nil
 		if creating {
-			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, nil, device.Spec, true, device.Metadata.Owner)
+			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, nil, device.Spec, true, &device)
 			if admitted.Code != http.StatusOK {
 				callbackStatus = admitted
 				return common.ApiStatusToErr(admitted)
@@ -456,7 +456,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 			return common.ApiStatusToErr(callbackStatus)
 		}
 		spec := device.Spec
-		if enforceOwnership && len(lo.FromPtr(current.Metadata.Owner)) != 0 && !domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(spec)) {
+		if enforceOwnership && hasFleetOwner(current) && !domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(spec)) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
 		if enforceCapabilities && isPackageModeOsTargetConflict(current, &device) {
@@ -466,7 +466,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 			current.Metadata.Owner, current.Metadata.OwnerUid = device.Metadata.Owner, device.Metadata.OwnerUid
 		}
 		if spec != nil {
-			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current.Metadata.Owner)
+			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current)
 			if admitted.Code != http.StatusOK {
 				callbackStatus = admitted
 				return common.ApiStatusToErr(admitted)
@@ -603,7 +603,7 @@ func (h *DeviceServiceHandler) UpdateDevice(ctx context.Context, orgId uuid.UUID
 		}
 		if device.Spec != nil {
 			spec := firmware.PreserveOmittedFirmware(device.Spec, current.Spec)
-			refs, status := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current.Metadata.Owner)
+			refs, status := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current)
 			if status.Code != http.StatusOK {
 				return common.ApiStatusToErr(status)
 			}
@@ -1651,13 +1651,13 @@ func (h *DeviceServiceHandler) PatchDevice(ctx context.Context, orgId uuid.UUID,
 			callbackStatus = status
 			return common.ApiStatusToErr(status)
 		}
-		if enforceOwnership && len(lo.FromPtr(current.Metadata.Owner)) != 0 && !domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(patched.Spec)) {
+		if enforceOwnership && hasFleetOwner(current) && !domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(patched.Spec)) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
 		if enforceCapabilities && isPackageModeOsTargetConflict(current, patched) {
 			return flterrors.ErrOsTargetNotSupportedOnPackageMode
 		}
-		repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, patched.Spec, false, current.Metadata.Owner)
+		repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, patched.Spec, false, current)
 		if admitted.Code != http.StatusOK {
 			callbackStatus = admitted
 			return common.ApiStatusToErr(admitted)
@@ -1687,7 +1687,7 @@ func (h *DeviceServiceHandler) validateDevicePatch(ctx context.Context, orgId uu
 	if status := common.ValidateCatalogItemRefs(ctx, orgId, h.catalogStore, patched.Spec); status != domain.StatusOK() {
 		return status
 	}
-	_, status := h.admitFirmware(ctx, orgId, current.Spec, patched.Spec, false, current.Metadata.Owner)
+	_, status := h.admitFirmware(ctx, orgId, current.Spec, patched.Spec, false, current)
 	return status
 }
 
