@@ -49,6 +49,9 @@ func NilOutManagedCatalogItemMetaProperties(om *domain.CatalogItemMeta) {
 	om.Annotations = nil
 	om.CreationTimestamp = nil
 	om.DeletionTimestamp = nil
+	om.Uid = nil
+	om.OwnerUid = nil
+	om.CatalogUid = nil
 }
 
 // SanitizeCatalog clears status and managed metadata from an untrusted catalog document
