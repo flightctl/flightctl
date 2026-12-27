@@ -40,6 +40,8 @@ tags:
     description: Operations on LabelSyncMapping resources.
   - name: organization
     description: Operations for retrieving Organization resources.
+  - name: parentconnection
+    description: Operations for retrieving the child instance's connection to its parent.
   - name: repository
     description: Operations on Repository resources.
   - name: resourcesync
@@ -6953,6 +6955,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /parentconnection:
+    x-resource: parentconnection
+    get:
+      tags:
+        - parentconnection
+      summary: Get parent connection
+      description: Retrieves the child instance's connection state to its parent. The response is read from the child database and never depends on reaching the parent.
+      operationId: getParentConnection
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParentConnection'
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
 components:
   securitySchemes:
     bearerAuth:
@@ -12938,3 +12985,119 @@ components:
         - item
         - version
       additionalProperties: false
+    ParentConnectionState:
+      type: string
+      description: The child instance's connection state to its parent.
+      enum:
+        - NotConfigured
+        - Pending
+        - Connected
+        - Disconnected
+        - Rejected
+    ParentConnectionOrganization:
+      type: object
+      description: An organization proposed by the child and its acceptance status on the parent.
+      properties:
+        id:
+          type: string
+          description: The organization ID.
+        displayName:
+          type: string
+          description: The organization display name.
+        status:
+          type: string
+          description: Whether the parent accepts the organization (Reported or NotAccepted).
+      required:
+        - id
+        - displayName
+        - status
+    ParentConnectionError:
+      type: object
+      description: The last error recorded by the child reporter.
+      properties:
+        time:
+          type: string
+          format: date-time
+          description: When the error occurred.
+        reason:
+          type: string
+          description: A machine-readable error reason.
+        message:
+          type: string
+          description: A human-readable error message.
+      required:
+        - time
+        - reason
+        - message
+    ParentConnectionRefusedItem:
+      type: object
+      description: An item refused by the parent during reporting.
+      properties:
+        kind:
+          type: string
+          description: The kind of the refused item.
+        name:
+          type: string
+          description: The name of the refused item.
+        organization:
+          type: string
+          description: The organization of the refused item.
+        instanceId:
+          type: string
+          description: The instance ID associated with the refused item.
+        reason:
+          type: string
+          description: Why the parent refused the item.
+        nextTryTime:
+          type: string
+          format: date-time
+          description: When the child may retry the refused item.
+      required:
+        - kind
+        - name
+        - organization
+        - reason
+    ParentConnection:
+      type: object
+      description: The child instance's connection state to its parent.
+      properties:
+        state:
+          $ref: '#/components/schemas/ParentConnectionState'
+        instanceId:
+          type: string
+          description: The child instance's unique identity.
+        displayName:
+          type: string
+          description: The display name configured for the child instance.
+        parentUrl:
+          type: string
+          description: The parent address configured for the child instance.
+        lastReportTime:
+          type: string
+          format: date-time
+          description: When the parent last acknowledged a report.
+        organizations:
+          type: array
+          description: The organizations proposed by the child and their acceptance status.
+          items:
+            $ref: '#/components/schemas/ParentConnectionOrganization'
+        certificateExpirationTime:
+          type: string
+          format: date-time
+          description: When the child instance's certificate expires.
+        lastError:
+          $ref: '#/components/schemas/ParentConnectionError'
+        refusedItemCount:
+          type: integer
+          format: int32
+          description: The total number of items refused by the parent.
+        refusedItems:
+          type: array
+          description: The items refused by the parent during reporting.
+          items:
+            $ref: '#/components/schemas/ParentConnectionRefusedItem'
+      required:
+        - state
+        - organizations
+        - refusedItemCount
+        - refusedItems

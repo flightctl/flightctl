@@ -276,6 +276,9 @@ type ServerInterface interface {
 	// List organizations
 	// (GET /organizations)
 	ListOrganizations(w http.ResponseWriter, r *http.Request, params ListOrganizationsParams)
+	// Get parent connection
+	// (GET /parentconnection)
+	GetParentConnection(w http.ResponseWriter, r *http.Request)
 
 	// (GET /repositories)
 	ListRepositories(w http.ResponseWriter, r *http.Request, params ListRepositoriesParams)
@@ -761,6 +764,12 @@ func (_ Unimplemented) GetLabelSyncProvenance(w http.ResponseWriter, r *http.Req
 // List organizations
 // (GET /organizations)
 func (_ Unimplemented) ListOrganizations(w http.ResponseWriter, r *http.Request, params ListOrganizationsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Get parent connection
+// (GET /parentconnection)
+func (_ Unimplemented) GetParentConnection(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3755,6 +3764,20 @@ func (siw *ServerInterfaceWrapper) ListOrganizations(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetParentConnection operation middleware
+func (siw *ServerInterfaceWrapper) GetParentConnection(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetParentConnection(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListRepositories operation middleware
 func (siw *ServerInterfaceWrapper) ListRepositories(w http.ResponseWriter, r *http.Request) {
 
@@ -4661,6 +4684,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/organizations", wrapper.ListOrganizations)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/parentconnection", wrapper.GetParentConnection)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/repositories", wrapper.ListRepositories)

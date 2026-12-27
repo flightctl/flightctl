@@ -15,6 +15,7 @@ type Converter interface {
 	TemplateVersion() TemplateVersionConverter
 	Event() EventConverter
 	Organization() OrganizationConverter
+	Instance() InstanceConverter
 	Common() CommonConverter
 	Auth() AuthConverter
 }
@@ -33,6 +34,7 @@ type converterImpl struct {
 	templateVersion           TemplateVersionConverter
 	event                     EventConverter
 	organization              OrganizationConverter
+	instance                  InstanceConverter
 	common                    CommonConverter
 	auth                      AuthConverter
 }
@@ -53,6 +55,7 @@ func NewConverter() Converter {
 		templateVersion:           NewTemplateVersionConverter(),
 		event:                     NewEventConverter(),
 		organization:              NewOrganizationConverter(),
+		instance:                  NewInstanceConverter(),
 		common:                    NewCommonConverter(),
 		auth:                      NewAuthConverter(),
 	}
@@ -108,6 +111,10 @@ func (c *converterImpl) Event() EventConverter {
 
 func (c *converterImpl) Organization() OrganizationConverter {
 	return c.organization
+}
+
+func (c *converterImpl) Instance() InstanceConverter {
+	return c.instance
 }
 
 func (c *converterImpl) Common() CommonConverter {
