@@ -456,3 +456,16 @@ spec:
       groupBy: ["store"]
       minAvailable: 2
 ```
+
+## Deleting a Fleet
+
+When you delete a fleet, its devices stay enrolled and keep their current specification. What happens next depends on the selectors of the other fleets:
+
+- **One fleet matches the device**: The device joins this fleet.
+- **No fleet matches the device**: The device is no longer managed by a fleet.
+- **Several fleets match the device**: Flight Control signals the conflict with the `MultipleOwners` condition. The device joins no fleet until you resolve the conflict.
+
+If you delete a fleet and create it again with the same name, the new fleet is a different object with its own unique identifier (UID). It gets only the devices that match its selector.
+
+> [!NOTE]
+> The deletion releases all devices of the fleet at the same time. Until it finishes, status updates of these devices wait. In tests, this took less than a second for a fleet with 5,000 devices, and about 10 seconds for a fleet with 50,000 devices.

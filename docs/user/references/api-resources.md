@@ -12,15 +12,38 @@ Resources in flightctl are modeled after Kubernetes resources.  Each resource ha
 * kind: A string value representing the REST resource this object represents. Servers may infer this from the endpoint to which the client submits requests.  It cannot be updated. More information can be found in the [Kubernetes API Conventions](https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds).
 * metadata:
   * name: The name of the object used as an immutable identifier.
+  * uid: The unique identifier (UID) of the object. Populated by the system. Read-only. See [Names and UIDs](#names-and-uids).
   * labels: Map of string keys and values that can be used to organize and categorize (scope and select) objects.
   * creationTimestamp: The time at which the object was created.
   * deletionTimestamp: The time at which the object was deleted.
   * generation: A sequence number representing a specific generation of the desired state. Populated by the system. Read-only.
   * owner: An object that owns this object, in "kind/name" format.
+  * ownerUid: The UID of the object that owns this object. Populated by the system. Read-only.
   * annotations: Properties set by the service.
   * resourceVersion: An opaque string that identifies the server's internal version of an object.
 * spec: The desired state of the object.
 * status: The current state of the object.
+
+### Names and UIDs
+
+A name is unique for each resource kind in an organization, but it can be used again after an object is deleted. The UID in `metadata.uid` belongs to one object only. It never changes, and an object that you delete and create again under the same name gets a new UID.
+
+Where an object refers to another object by name, the API also returns the UID of that object:
+
+| Reference by name | UID |
+|-------------------|-----|
+| `metadata.owner` | `metadata.ownerUid` |
+| `metadata.catalog` of a catalog item | `metadata.catalogUid` |
+| `spec.certificateName` of an enrollment approval policy | `status.certificateUid` |
+| `status.enrollmentCertificateName` of an enrollment request | `status.enrollmentCertificateUid` |
+| `status.enrollmentPolicyName` of an enrollment request | `status.enrollmentPolicyUid` |
+| `involvedObject.name` of an event | `involvedObject.uid` |
+
+The system sets all UIDs. If a request contains a UID, the service ignores it.
+
+A UID is absent if the object that the name refers to does not exist. For example, when you delete a fleet, `metadata.ownerUid` of its devices is absent until the devices leave the fleet or join another one. If you create a fleet with the same name again, it gets these devices only if its selector matches them. Events from before an upgrade to a version with UIDs do not have `involvedObject.uid`.
+
+To find objects by UID, see [Filtering by UID](../using/field-selectors.md#filtering-by-uid).
 
 ## API Versioning
 

@@ -18,7 +18,7 @@ Flight Control supports using an external PostgreSQL database instead of the bui
 
 - **JSONB data type** (for labels, annotations, and complex data structures)
 - **UUID data type** (for primary keys and foreign keys)
-- **Composite primary keys** (OrgID + Name combinations)
+- **Unique indexes** on multiple columns (OrgID + Name combinations)
 - **Foreign key constraints** with CASCADE DELETE
 
 ### Index Types
