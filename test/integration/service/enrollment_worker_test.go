@@ -176,12 +176,12 @@ var _ = Describe("Worker auto-admission", func() {
 		name := *request.Metadata.Name
 		current := messages[len(messages)-1]
 		Expect(current.Event.Reason).To(Equal(domain.EventReasonResourceCreated))
-		Expect(current.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
 		dispatchAdmissionEvent(ctx, suite, handler, current)
 		dispatchAdmissionEvent(ctx, suite, handler, current)
 
 		admitted, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(current.Event.InvolvedObject).To(Equal(domain.ReferenceTo(domain.EnrollmentRequestKind, &admitted.Metadata)))
 		if pendingReason != "" {
 			Expect(admitted.Status.Certificate).To(BeNil())
 			Expect(domain.FindStatusCondition(admitted.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)).To(BeNil())
@@ -196,7 +196,7 @@ var _ = Describe("Worker auto-admission", func() {
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			changed := messages[len(messages)-1]
 			Expect(changed.Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
-			Expect(changed.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "other"}))
+			Expect(changed.Event.InvolvedObject).To(Equal(domain.ReferenceTo(domain.EnrollmentApprovalPolicyKind, &other.Metadata)))
 			dispatchAdmissionEvent(ctx, suite, handler, changed)
 			admitted, status = handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
@@ -216,9 +216,10 @@ var _ = Describe("Worker auto-admission", func() {
 		if otherExpression != "true" {
 			created, found := lo.Find(messages, func(message worker_client.EventWithOrgId) bool {
 				return message.Event.Reason == domain.EventReasonResourceCreated &&
-					message.Event.InvolvedObject == (domain.ObjectReference{Kind: domain.DeviceKind, Name: name})
+					message.Event.InvolvedObject.Kind == domain.DeviceKind && message.Event.InvolvedObject.Name == name
 			})
 			Expect(found).To(BeTrue())
+			Expect(created.Event.InvolvedObject.Uid).To(Equal(device.Metadata.Uid))
 			assertEnrollmentFleetRender(ctx, suite, eventSvc, created)
 		}
 	}, Entry("when a second candidate errors", "systemInfo.productSerial == 'not-reported'", int32(1), ""),

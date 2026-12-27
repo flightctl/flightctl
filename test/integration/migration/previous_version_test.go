@@ -130,7 +130,7 @@ var _ = Describe("Release-1.5 on the migrated schema", func() {
 			before[table] = uids(table)
 			Expect(before[table]).NotTo(BeEmpty(), table)
 			runInBoth(
-				`UPDATE `+table+` SET spec = '{"changed":true}', generation = 2, resource_version = resource_version + 1, updated_at = now() WHERE org_id = @org AND name = (SELECT min(name) FROM `+table+` WHERE org_id = @org) RETURNING *`,
+				`UPDATE `+table+` SET spec = spec || '{"changed":true}', generation = 2, resource_version = resource_version + 1, updated_at = now() WHERE org_id = @org AND name = (SELECT min(name) FROM `+table+` WHERE org_id = @org) RETURNING *`,
 				`UPDATE `+table+` SET labels = '{"changed":"true"}', annotations = '{"changed":"true"}' WHERE org_id = @org`)
 			Expect(uids(table)).To(Equal(before[table]), table)
 		}

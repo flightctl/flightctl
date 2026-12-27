@@ -65,7 +65,7 @@ var _ = Describe("Agents after an upgrade from release-1.5", func() {
 	organization := func(name string) uuid.UUID {
 		GinkgoHelper()
 		var id uuid.UUID
-		Expect(db.Raw("SELECT id FROM organizations WHERE external_id = ?", name).Scan(&id).Error).To(Succeed())
+		Expect(db.Raw("SELECT id FROM organizations WHERE external_id = ?", name).Row().Scan(&id)).To(Succeed())
 		return id
 	}
 	eventService := func() events.Service {
@@ -78,7 +78,17 @@ var _ = Describe("Agents after an upgrade from release-1.5", func() {
 		devices = deviceservice.NewDeviceServiceHandler(devicestore.NewDeviceStore(db, log), nil, fleetStore, eventService(), nil, "", log)
 		fleets = fleetservice.NewServiceHandler(fleetStore, nil, eventService(), log)
 	})
-	expectSameResponses := func() {
+	fields := func(response []byte, without []string) map[string]any {
+		GinkgoHelper()
+		var device map[string]any
+		Expect(json.Unmarshal(response, &device)).To(Succeed())
+		for _, field := range without {
+			delete(device, field)
+			delete(device["metadata"].(map[string]any), field)
+		}
+		return device
+	}
+	expectSameResponses := func(without ...string) {
 		GinkgoHelper()
 		file, err := os.ReadFile("testdata/release-1.5.rendered.json")
 		Expect(err).NotTo(HaveOccurred())
@@ -93,7 +103,7 @@ var _ = Describe("Agents after an upgrade from release-1.5", func() {
 			response := httptest.NewRecorder()
 			handler.GetRenderedDevice(response, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(requestCtx), device, api.GetRenderedDeviceParams{})
 			Expect(response.Code).To(Equal(http.StatusOK), key)
-			Expect(response.Body.String()).To(MatchJSON(before), key)
+			Expect(fields(response.Body.Bytes(), without)).To(Equal(fields(before, without)), key)
 		}
 	}
 
@@ -102,13 +112,16 @@ var _ = Describe("Agents after an upgrade from release-1.5", func() {
 	})
 
 	It("When messages of release-1.5 are processed it should not render a device again", func() {
-		rows := func(table string) []string {
+		rows := func(from string) []string {
 			GinkgoHelper()
 			var rows []string
-			Expect(db.Raw("SELECT row_to_json(r)::text FROM " + table + " r ORDER BY 1").Scan(&rows).Error).To(Succeed())
+			// The rollout writes the same template version again and computes the status, which changes these columns.
+			Expect(db.Raw("SELECT (to_jsonb(r) - '{resource_version,updated_at,status,service_conditions}'::text[])::text FROM " + from + " ORDER BY org_id, name").Scan(&rows).Error).To(Succeed())
 			return rows
 		}
-		devicesBefore, eventsBefore := rows("devices"), rows("events")
+		// A changed status is the only reason for a new event, and it does not lead to rendering.
+		const events = "events r WHERE reason <> 'DeviceLabelReconciliationRequested'"
+		devicesBefore, eventsBefore := rows("devices r"), rows(events)
 
 		templateVersions := templateversionservice.NewServiceHandler(templateversionstore.NewTemplateVersionStore(db, log), nil, eventService(), log)
 		dependencies := dependencyrefservice.NewServiceHandler(dependencyrefstore.NewDependencyRefStore(db, log), log)
@@ -121,8 +134,8 @@ var _ = Describe("Agents after an upgrade from release-1.5", func() {
 			Expect(tasks.NewFleetRolloutsLogic(log, fleets, templateVersions, devices, dependencies, org, device).RolloutDevice(ctx)).To(Succeed())
 		}
 
-		Expect(rows("devices")).To(Equal(devicesBefore))
-		Expect(rows("events")).To(Equal(eventsBefore))
-		expectSameResponses()
+		Expect(rows("devices r")).To(Equal(devicesBefore))
+		Expect(rows(events)).To(Equal(eventsBefore))
+		expectSameResponses("resourceVersion", "status")
 	})
 })

@@ -243,7 +243,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		update := queued[0]
 		Expect(update.OrgId).To(Equal(suite.OrgID))
 		Expect(update.Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
-		Expect(update.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
+		Expect(update.Event.InvolvedObject).To(Equal(domain.ReferenceTo(domain.EnrollmentRequestKind, &finished.Metadata)))
 
 		if !verified {
 			domain.SetStatusCondition(&finished.Status.Conditions, domain.Condition{

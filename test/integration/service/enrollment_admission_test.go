@@ -652,6 +652,8 @@ var _ = Describe("Enrollment admission", func() {
 		var foreignCredential model.CertificateSigningRequest
 		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Take(&foreignCredential).Error).To(Succeed())
 		foreignCredential.OrgID = otherOrg
+		foreignCredential.UID = uuid.New()
+		foreignPolicy.CertificateUID = &foreignCredential.UID
 		Expect(suite.DB.WithContext(otherOrgCtx).Create(&foreignCredential).Error).To(Succeed())
 		Expect(suite.DB.WithContext(otherOrgCtx).Create(&foreignPolicy).Error).To(Succeed())
 		firstPage, err := requests.PendingNames(suite.Ctx, suite.OrgID, "", 1)
