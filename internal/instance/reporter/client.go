@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"time"
 
 	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -65,7 +67,14 @@ func (f *GRPCClientFactory) NewClient(serverURL string, caBundle []byte, cert tl
 	if parsed.Port() == "" {
 		target = net.JoinHostPort(parsed.Hostname(), "443")
 	}
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
+	conn, err := grpc.NewClient(target,
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                30 * time.Second,
+			Timeout:             10 * time.Second,
+			PermitWithoutStream: false,
+		}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("create instance client: %w", err)
 	}

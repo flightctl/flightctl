@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -113,7 +114,14 @@ func NewServer(t TestHelper, opts ...Option) *Server {
 		opt(s)
 	}
 
-	s.grpcServer = grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLSConfig(serverCert, clientCAs))))
+	s.grpcServer = grpc.NewServer(
+		grpc.Creds(credentials.NewTLS(serverTLSConfig(serverCert, clientCAs))),
+		// The child sends 30-second keepalives on the long-lived channel.
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+	)
 	instancev1.RegisterInstanceServiceServer(s.grpcServer, s)
 
 	go func() {
@@ -178,6 +186,13 @@ func (s *Server) Reports() []ReportRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]ReportRecord(nil), s.reports...)
+}
+
+func (s *Server) HasRegistration(instanceID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.registrations[instanceID]
+	return ok
 }
 
 func (s *Server) Register(ctx context.Context, req *instancev1.RegisterRequest) (*instancev1.RegisterResponse, error) {

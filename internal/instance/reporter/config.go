@@ -27,6 +27,8 @@ type Config struct {
 	DisplayName          string
 	ApprovalPoll         poll.Config
 	ReportPoll           poll.Config
+	// Source is the raw configuration used to reload file-based credentials.
+	Source *config.InstanceReportingConfig
 }
 
 func LoadConfig(cfg config.InstanceReportingConfig) (Config, error) {
@@ -39,27 +41,29 @@ func LoadConfig(cfg config.InstanceReportingConfig) (Config, error) {
 		ParentURL:      cfg.ParentURL,
 		ReportInterval: time.Duration(cfg.ReportInterval),
 		DisplayName:    cfg.DisplayName,
+		Source:         &cfg,
 	}
 	if !cfg.Enabled {
 		return result, nil
 	}
 
+	result.ApprovalPoll = defaultApprovalPollConfig()
+	result.ReportPoll = defaultReportPollConfig(result.ReportInterval)
+
 	caBundle, err := cfg.LoadCABundle()
 	if err != nil {
-		return Config{}, err
+		return result, err
 	}
 	result.CABundle = caBundle
 
 	if strings.TrimSpace(cfg.BootstrapCertificate) != "" || strings.TrimSpace(cfg.BootstrapKey.Value()) != "" {
 		cert, err := cfg.LoadBootstrapCertificate()
 		if err != nil {
-			return Config{}, err
+			return result, err
 		}
 		result.BootstrapCertificate = cert
 	}
 
-	result.ApprovalPoll = defaultApprovalPollConfig()
-	result.ReportPoll = defaultReportPollConfig(result.ReportInterval)
 	return result, nil
 }
 
