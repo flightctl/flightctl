@@ -9,6 +9,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/migration"
 	"github.com/flightctl/flightctl/internal/store"
+	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
@@ -120,5 +121,18 @@ var _ = Describe("Upgrade from release-1.5", func() {
 		before := schemaOf(db)
 		Expect(migration.Run(ctx, db, log, true, enrollmentSignerName)).To(MatchError(migration.ErrDryRunComplete))
 		Expect(schemaOf(db)).To(Equal(before))
+	})
+
+	It("When step 1 changes label sync mappings it should keep the foreign key of the previous version", func() {
+		const (
+			orgID     = "73c855f1-b888-5588-adef-f3bb0a4428f7"
+			mappingID = "2fef70d2-fa77-41d2-a8d9-f3ee74df219a"
+		)
+		Expect(labelsyncmappingstore.NewStore(db, log).InitialMigration(ctx)).To(Succeed())
+		Expect(queryStrings(db, `SELECT conname FROM pg_constraint WHERE conname = 'device_labels_label_sync_mapping_fk'`)).To(HaveLen(1))
+
+		err := db.Exec(`DELETE FROM label_sync_mappings WHERE org_id = ? AND id = ?`, orgID, mappingID).Error
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("violates foreign key constraint"))
 	})
 })
