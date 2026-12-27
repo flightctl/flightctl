@@ -6,6 +6,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateDSN(t *testing.T) {
@@ -128,4 +129,14 @@ func TestCreateDSN(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+func TestWarmRelationSchemasLeavesBaseStatementUntouched(t *testing.T) {
+	db := openTestDB(t)
+
+	require.NoError(t, warmRelationSchemas(db))
+
+	assert.Empty(t, db.Statement.Table)
+	assert.Nil(t, db.Statement.Model)
+	assert.Nil(t, db.Statement.Schema)
 }

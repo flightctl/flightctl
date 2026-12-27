@@ -113,6 +113,15 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
+	// GORM v1.25 populates relation metadata on shared schema objects while it
+	// parses models. Parsing the related models now keeps the first concurrent
+	// use of the connection from racing on that metadata.
+	if err := warmRelationSchemas(newDB); err != nil {
+		sqlDB.Close()
+		log.Errorf("failed to initialize GORM schema cache: %v", err)
+		return nil, err
+	}
+
 	// TODO: Make exposing DB metrics optional
 	err = newDB.Use(prometheus.New(prometheus.Config{
 		DBName:          cfg.Database.Name,
@@ -169,6 +178,32 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 	}
 
 	return newDB, nil
+}
+
+// warmRelationSchemas eagerly parses every model that participates in a GORM
+// relationship, including the join-table schemas created for many-to-many
+// relations. GORM v1.25 mutates those shared schema objects during parsing, so
+// leaving them to be parsed on demand lets concurrent first uses race.
+func warmRelationSchemas(db *gorm.DB) error {
+	relatedModels := []any{
+		&model.Device{},
+		&model.DeviceTimestamp{},
+		&model.DeviceLabel{},
+		&model.Fleet{},
+		&model.Repository{},
+		&model.TemplateVersion{},
+	}
+
+	for _, relatedModel := range relatedModels {
+		// Parse on a throwaway statement: Statement.Parse records the model's
+		// table on the statement, and the connection's base statement must stay
+		// empty so later sessions don't inherit a fixed table.
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(relatedModel); err != nil {
+			return fmt.Errorf("failed to parse %T schema: %w", relatedModel, err)
+		}
+	}
+	return nil
 }
 
 func createDSN(cfg *config.Config, user string, password domain.SecureString) string {
