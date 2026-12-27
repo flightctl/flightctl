@@ -111,7 +111,12 @@ func TestAgentResponsesContainNoUIDs(t *testing.T) {
 			body:     `{}`,
 			expect: func(d *device.MockService, _ *enrollmentrequest.MockService, c *certificatesigningrequest.MockService) {
 				d.EXPECT().GetDevice(gomock.Any(), org, name).Return(storedDevice, domain.StatusOK())
-				c.EXPECT().CreateCertificateSigningRequest(gomock.Any(), org, gomock.Any()).Return(storedCSR, domain.StatusCreated())
+				c.EXPECT().CreateCertificateSigningRequest(gomock.Any(), org, gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ uuid.UUID, csr domain.CertificateSigningRequest) (*domain.CertificateSigningRequest, domain.Status) {
+						require.Equal(t, storedDevice.Metadata.Owner, csr.Metadata.Owner)
+						require.Equal(t, storedDevice.Metadata.Uid, csr.Metadata.OwnerUid, "the device owns the request")
+						return storedCSR, domain.StatusCreated()
+					})
 			},
 			call: func(h *AgentTransportHandler, w http.ResponseWriter, r *http.Request) {
 				h.CreateCertificateSigningRequest(w, r)

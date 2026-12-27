@@ -202,11 +202,7 @@ func certificateIssuanceAllowed(csr *domain.CertificateSigningRequest) bool {
 }
 
 func sameCSRIdentity(a, b *domain.CertificateSigningRequest) bool {
-	if a == nil || b == nil || a.Metadata.CreationTimestamp == nil || b.Metadata.CreationTimestamp == nil {
-		return false
-	}
-	return lo.FromPtr(a.Metadata.Name) == lo.FromPtr(b.Metadata.Name) &&
-		a.Metadata.CreationTimestamp.Equal(*b.Metadata.CreationTimestamp)
+	return a != nil && b != nil && a.Metadata.Uid != nil && lo.FromPtr(b.Metadata.Uid) == *a.Metadata.Uid
 }
 
 func (h *ServiceHandler) ListCertificateSigningRequests(ctx context.Context, orgId uuid.UUID, params domain.ListCertificateSigningRequestsParams, opts ...selector.FieldSelectorOption) (*domain.CertificateSigningRequestList, domain.Status) {
@@ -504,6 +500,7 @@ func (h *ServiceHandler) UpdateCertificateSigningRequestApproval(ctx context.Con
 	newConditions := newCSR.Status.Conditions
 
 	// Updating the approval should only update the conditions.
+	newCSR.Metadata.Uid = oldCSR.Metadata.Uid
 	newCSR.Metadata.CreationTimestamp = oldCSR.Metadata.CreationTimestamp
 	newCSR.Spec = oldCSR.Spec
 	newCSR.Status = oldCSR.Status

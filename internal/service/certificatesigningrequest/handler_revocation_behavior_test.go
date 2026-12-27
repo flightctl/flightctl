@@ -174,7 +174,7 @@ func TestRevokeCertificateSigningRequestKeepsOtherIssuanceIndependent(t *testing
 
 			name := "independent-issuance-csr"
 			csr := &domain.CertificateSigningRequest{
-				Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), CreationTimestamp: lo.ToPtr(time.Now().UTC())},
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Uid: lo.ToPtr(uuid.NewString()), CreationTimestamp: lo.ToPtr(time.Now().UTC())},
 				Spec: domain.CertificateSigningRequestSpec{
 					SignerName: signer.signerName(cfg),
 					Request:    csrPEM(t, name),

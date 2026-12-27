@@ -472,7 +472,7 @@ func (c *Consumer) getDNFSkipUnavailable() bool {
 // EnrollmentCredentialGenerator is an interface for generating enrollment credentials
 // This allows for easier testing by mocking the service handler
 type EnrollmentCredentialGenerator interface {
-	GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, ownerKind string, ownerName string) (*crypto.EnrollmentCredential, coredomain.Status)
+	GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, owner coredomain.OwnerRef) (*crypto.EnrollmentCredential, coredomain.Status)
 }
 
 // GenerateContainerfile generates a Containerfile from an ImageBuild spec
@@ -598,7 +598,7 @@ func (c *Consumer) generateContainerfileWithGenerator(
 		imageBuildName := lo.FromPtr(imageBuild.Metadata.Name)
 		credentialName := fmt.Sprintf("imagebuild-%s-%s", imageBuildName, orgID.String()[:8])
 
-		agentConfig, err := c.generateAgentConfigWithGenerator(ctx, orgID, credentialName, imageBuildName, credentialGenerator)
+		agentConfig, err := c.generateAgentConfigWithGenerator(ctx, orgID, credentialName, imageBuildRef(imageBuild), credentialGenerator)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate agent config for early binding: %w", err)
 		}
@@ -612,11 +612,11 @@ func (c *Consumer) generateContainerfileWithGenerator(
 
 // generateAgentConfigWithGenerator generates a complete agent config.yaml for early binding.
 // credentialGenerator can be provided for testing with mocks
-func (c *Consumer) generateAgentConfigWithGenerator(ctx context.Context, orgID uuid.UUID, name string, imageBuildName string, credentialGenerator EnrollmentCredentialGenerator) ([]byte, error) {
+func (c *Consumer) generateAgentConfigWithGenerator(ctx context.Context, orgID uuid.UUID, name string, imageBuild coredomain.OwnerRef, credentialGenerator EnrollmentCredentialGenerator) ([]byte, error) {
 	// Generate enrollment credential using the credential generator
 	// This will create a CSR, auto-approve it, sign it, and return the credential
 	// The CSR owner is set to the ImageBuild resource for traceability
-	credential, status := credentialGenerator.GenerateEnrollmentCredential(ctx, orgID, name, string(domain.ResourceKindImageBuild), imageBuildName)
+	credential, status := credentialGenerator.GenerateEnrollmentCredential(ctx, orgID, name, imageBuild)
 	if err := service.ApiStatusToErr(status); err != nil {
 		return nil, fmt.Errorf("generating enrollment credential: %w", err)
 	}
@@ -628,6 +628,14 @@ func (c *Consumer) generateAgentConfigWithGenerator(ctx context.Context, orgID u
 	}
 
 	return agentConfig, nil
+}
+
+func imageBuildRef(imageBuild *domain.ImageBuild) coredomain.OwnerRef {
+	return coredomain.OwnerRef{
+		Kind: string(domain.ResourceKindImageBuild),
+		Name: lo.FromPtr(imageBuild.Metadata.Name),
+		UID:  lo.FromPtr(imageBuild.Metadata.Uid),
+	}
 }
 
 // entitlementCertsPath is the standard RHEL entitlement certificates path

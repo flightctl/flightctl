@@ -67,6 +67,9 @@ func (f *fakeCertificateSigningRequestStore) Create(ctx context.Context, orgId u
 	if _, exists := f.items[name]; exists {
 		return nil, flterrors.ErrDuplicateName
 	}
+	if req.Metadata.Uid == nil {
+		req.Metadata.Uid = lo.ToPtr(uuid.NewString())
+	}
 	// Mirror internal/store/model.NewCertificateSigningRequestFromApiResource, which always
 	// defaults Status to a non-nil, empty-conditions struct regardless of the caller's input.
 	if req.Status == nil {
@@ -82,6 +85,7 @@ func (f *fakeCertificateSigningRequestStore) Update(ctx context.Context, orgId u
 	if !exists {
 		return nil, nil, flterrors.ErrResourceNotFound
 	}
+	req.Metadata.Uid = old.Metadata.Uid
 	req.Metadata.CreationTimestamp = old.Metadata.CreationTimestamp
 	// Mirror internal/store/model.NewCertificateSigningRequestFromApiResource, which always
 	// defaults Status to a non-nil, empty-conditions struct regardless of the caller's input.
@@ -794,7 +798,6 @@ func TestEnrollmentIssuanceWhenCSRIsRecreatedWithCertificate(t *testing.T) {
 	orgID := uuid.New()
 	name := "recreated-publish"
 	createdAt := time.Date(2025, 4, 5, 6, 7, 8, 0, time.UTC)
-	recreatedAt := createdAt.Add(time.Second)
 	replacementCertificate := []byte("replacement-certificate")
 	approved := []domain.Condition{{Type: domain.ConditionTypeCertificateSigningRequestApproved, Status: domain.ConditionStatusTrue}}
 
@@ -812,7 +815,7 @@ func TestEnrollmentIssuanceWhenCSRIsRecreatedWithCertificate(t *testing.T) {
 	require.NoError(t, err)
 
 	replacement := *original
-	replacement.Metadata.CreationTimestamp = &recreatedAt
+	replacement.Metadata.Uid = lo.ToPtr(uuid.NewString())
 	replacement.Status = &domain.CertificateSigningRequestStatus{
 		Certificate: &replacementCertificate,
 		Conditions:  approved,
@@ -1208,7 +1211,7 @@ func TestUpdateCertificateSigningRequestApproval(t *testing.T) {
 		h, fakeStore, _, _, cfg := newTestHandler(t)
 		cn := "test-csr-approve"
 		csr := domain.CertificateSigningRequest{
-			Metadata: domain.ObjectMeta{Name: lo.ToPtr(cn), CreationTimestamp: lo.ToPtr(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))},
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr(cn), Uid: lo.ToPtr(uuid.NewString()), CreationTimestamp: lo.ToPtr(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))},
 			Spec:     domain.CertificateSigningRequestSpec{SignerName: cfg.DeviceSvcClientSignerName, Request: csrPEM(t, cn), Usages: validUsages()},
 			Status:   &domain.CertificateSigningRequestStatus{Conditions: []domain.Condition{}},
 		}

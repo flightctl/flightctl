@@ -27,7 +27,7 @@ type largeTable struct {
 }
 
 // largeTables are changed in this order.
-var largeTables = []largeTable{devices, enrollmentRequests, dependencyRefs, deltaPrepares}
+var largeTables = []largeTable{devices, certificateSigningRequests, enrollmentRequests, dependencyRefs, deltaPrepares}
 
 // prepareLargeTables creates the indexes that AutoMigrate would otherwise
 // create while the tables are locked.
@@ -93,9 +93,10 @@ func migrateLargeTables(ctx context.Context, db *gorm.DB, log logrus.FieldLogger
 	return nil
 }
 
-// identifyByUID gives each row of table a UID. replaceKey then makes it the
-// primary key while the table is locked.
-func identifyByUID(change *schema.Change, table string, replaceKey func(tx *gorm.DB) error) error {
+// identifyByUID gives each row of the first table a UID. replaceKey then makes
+// it the primary key while all tables are locked.
+func identifyByUID(change *schema.Change, tables []string, replaceKey func(tx *gorm.DB) error) error {
+	table := tables[0]
 	if err := change.FillIdentity(table); err != nil {
 		return err
 	}
@@ -109,7 +110,7 @@ func identifyByUID(change *schema.Change, table string, replaceKey func(tx *gorm
 	if err := change.EnsureIndex(schema.Index{Name: table + "_uid_uq", Table: table, Columns: []string{"uid"}, Unique: true}); err != nil {
 		return err
 	}
-	return change.WithLockedTables([]string{table}, replaceKey)
+	return change.WithLockedTables(tables, replaceKey)
 }
 
 // withMigrationLock runs migrate on a connection that holds the lock of the

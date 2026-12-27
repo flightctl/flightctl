@@ -19,7 +19,7 @@ var enrollmentRequestPolicy = schema.Reference{
 }
 
 func identifyEnrollmentRequests(change *schema.Change) error {
-	if err := identifyByUID(change, "enrollment_requests", func(tx *gorm.DB) error {
+	if err := identifyByUID(change, []string{"enrollment_requests"}, func(tx *gorm.DB) error {
 		return schema.IdentifyByUID(tx, "enrollment_requests", "uid", "idx_enrollment_requests_org_name")
 	}); err != nil {
 		return err

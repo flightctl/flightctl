@@ -50,6 +50,14 @@ func TestReferencesKeepTheirUID(t *testing.T) {
 			item := m.ToApiResource().Metadata
 			return domain.ObjectMeta{Owner: item.Owner, OwnerUid: item.OwnerUid}, nil
 		}, "ResourceSync/config"},
+		{"When a certificate signing request has an owner it should keep its name and UID", func(meta domain.ObjectMeta) (domain.ObjectMeta, error) {
+			m, err := NewCertificateSigningRequestFromApiResource(&domain.CertificateSigningRequest{Metadata: meta})
+			if err != nil {
+				return domain.ObjectMeta{}, err
+			}
+			r, err := m.ToApiResource()
+			return r.Metadata, err
+		}, "Device/edge"},
 		{"When a template version belongs to a fleet it should keep the name and UID of the fleet", func(meta domain.ObjectMeta) (domain.ObjectMeta, error) {
 			m, err := NewTemplateVersionFromApiResource(&domain.TemplateVersion{Metadata: meta})
 			if err != nil {

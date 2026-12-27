@@ -69,6 +69,9 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			`DELETE FROM devices WHERE org_id = @org AND name = '@deleted'`,
 			`INSERT INTO enrollment_requests (org_id, name, spec, status, generation, resource_version) VALUES (@org, '@created', '{}', '{"conditions":[]}', 1, 1)`,
 			`UPDATE enrollment_requests SET status = '{"conditions":[],"enrollmentPolicyName":"berlin"}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
+			`INSERT INTO certificate_signing_requests (org_id, name, owner, spec, status, generation, resource_version) VALUES (@org, '@created', 'Device/@created', '{}', '{"conditions":[]}', 1, 1)`,
+			`UPDATE certificate_signing_requests SET status = '{"conditions":[],"certificate":"YQ=="}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
+			`INSERT INTO enrollment_approval_policies (org_id, name, certificate_name, spec, status, generation, resource_version) VALUES (@org, '@created', '@created', '{"enabled":false,"certificateName":"@created"}', '{}', 1, 1)`,
 			`INSERT INTO fleets (org_id, name, spec, status, generation, resource_version) VALUES (@org, 'fleet-@created', '{}', '{}', 1, 1), (@org, 'gone-@created', '{}', '{}', 1, 1)`,
 			`UPDATE devices SET owner = 'Fleet/gone-@created', resource_version = resource_version + 1 WHERE org_id = @org AND name = '@changed'`,
 			`DELETE FROM fleets WHERE org_id = @org AND name = 'gone-@created'`,
@@ -99,6 +102,9 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Expect(count("enrollment_requests WHERE uid IS NULL")).To(BeZero())
 		Expect(count("enrollment_requests WHERE enrollment_policy_uid IS NOT NULL")).NotTo(BeZero())
 		Expect(count("enrollment_requests r WHERE r.enrollment_policy_uid IS DISTINCT FROM (SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')")).To(BeZero())
+		Expect(count("certificate_signing_requests WHERE uid IS NULL")).To(BeZero())
+		Expect(count("certificate_signing_requests WHERE owner_uid IS NOT NULL")).NotTo(BeZero())
+		Expect(count("certificate_signing_requests r WHERE r.owner LIKE 'Device/%' AND r.owner_uid IS DISTINCT FROM (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND 'Device/' || d.name = r.owner)")).To(BeZero())
 		Expect(count("devices WHERE uid IS NULL")).To(BeZero())
 		for _, rows := range deviceRows {
 			Expect(count(rows.table)).NotTo(BeZero(), rows.table)
@@ -146,6 +152,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Entry("before the first device is linked to its fleet", "devices", "owner_uid"),
 		Entry("before the first label has a UID", "device_labels", "device_uid"),
 		Entry("before the last table of devices has UIDs", "updater_policy_targets", "device_uid"),
+		Entry("before the first certificate signing request has a UID", "certificate_signing_requests", "uid"),
+		Entry("before the first certificate signing request is linked to its owner", "certificate_signing_requests", "owner_uid"),
 		Entry("before the first enrollment request has a UID", "enrollment_requests", "uid"),
 		Entry("before the first enrollment request is linked to its policy", "enrollment_requests", "enrollment_policy_uid"),
 	)

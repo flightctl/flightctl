@@ -57,10 +57,10 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, cand
 		enrollment := h.isProtectedEnrollmentCredential(current) || h.isProtectedEnrollmentCredential(candidate)
 		issuing := candidate.Status.Certificate != nil && len(*candidate.Status.Certificate) > 0
 		if enrollment {
-			if issuing && (!reflect.DeepEqual(candidate.Spec, current.Spec) || candidate.Metadata.CreationTimestamp == nil) {
+			if issuing && (!reflect.DeepEqual(candidate.Spec, current.Spec) || candidate.Metadata.Uid == nil) {
 				return flterrors.ErrResourceVersionConflict
 			}
-			if candidate.Metadata.CreationTimestamp != nil && (current.Metadata.CreationTimestamp == nil || !candidate.Metadata.CreationTimestamp.Equal(*current.Metadata.CreationTimestamp)) {
+			if candidate.Metadata.Uid != nil && !sameCSRIdentity(candidate, current) {
 				return flterrors.ErrResourceVersionConflict
 			}
 		}

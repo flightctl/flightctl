@@ -62,7 +62,7 @@ func insertLegacySignerCSR(t *testing.T, h *ServiceHandler, store *fakeCertifica
 	require.NoError(t, err)
 	issuedAt := time.Now().UTC()
 	csr := &domain.CertificateSigningRequest{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), CreationTimestamp: lo.ToPtr(time.Now().UTC())},
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Uid: lo.ToPtr(uuid.NewString()), CreationTimestamp: lo.ToPtr(time.Now().UTC())},
 		Spec: domain.CertificateSigningRequestSpec{
 			SignerName: "legacy.example/changed",
 			Request:    csrPEM(t, name),

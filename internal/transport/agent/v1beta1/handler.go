@@ -20,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/transport"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
@@ -278,7 +279,7 @@ func (s *AgentTransportHandler) CreateCertificateSigningRequest(w http.ResponseW
 
 	request.Status = nil
 	service.NilOutManagedObjectMetaProperties(&request.Metadata)
-	request.Metadata.Owner = util.SetResourceOwner(api.DeviceKind, fingerprint)
+	domain.SetOwner(&request.Metadata, &domain.OwnerRef{Kind: api.DeviceKind, Name: fingerprint, UID: lo.FromPtr(device.Metadata.Uid)})
 	domainCSR := s.converter.CertificateSigningRequest().ToDomain(request)
 	csr, status := s.certificatesigningrequest.CreateCertificateSigningRequest(ctx, transport.OrgIDFromContext(ctx), domainCSR)
 	if status.Code != http.StatusCreated && status.Code != http.StatusOK {
