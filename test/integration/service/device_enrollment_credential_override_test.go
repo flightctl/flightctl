@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/redis/go-redis/v9"
 	"github.com/samber/lo"
 )
 
@@ -371,6 +373,10 @@ var _ = Describe("Device enrollment credential override API", func() {
 
 		ctx, cancel := context.WithCancel(suite.Ctx)
 		DeferCleanup(cancel)
+		// Other specs leave events in the queue that this worker has no services for.
+		redisClient := redis.NewClient(&redis.Options{Addr: fmt.Sprintf("%s:%d", redisHost, redisPort), Password: redisPassword.Value()})
+		DeferCleanup(redisClient.Close)
+		Expect(redisClient.Del(ctx, consts.TaskQueue).Err()).To(Succeed())
 		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
