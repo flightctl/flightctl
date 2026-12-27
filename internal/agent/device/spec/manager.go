@@ -58,6 +58,30 @@ type manager struct {
 	log                *log.PrefixLogger
 }
 
+type managerConfig struct {
+	minPollDelay    time.Duration
+	queuePollConfig poll.Config
+}
+
+// ManagerOption configures the timing of a spec manager.
+type ManagerOption func(*managerConfig)
+
+// WithMinPollDelay overrides the minimum delay between successful polls for a
+// new rendered device (default 5s).
+func WithMinPollDelay(delay time.Duration) ManagerOption {
+	return func(c *managerConfig) {
+		c.minPollDelay = delay
+	}
+}
+
+// WithQueuePollConfig overrides the backoff applied before a queued spec is
+// reconciled again (default 30s growing to 5m).
+func WithQueuePollConfig(pollConfig poll.Config) ManagerOption {
+	return func(c *managerConfig) {
+		c.queuePollConfig = pollConfig
+	}
+}
+
 // NewManager creates a new device spec manager.
 //
 // Note: This manager is designed for sequential operations only and is not
@@ -74,13 +98,22 @@ func NewManager(
 	deviceNotFoundHandler func() error,
 	auditLogger audit.Logger,
 	log *log.PrefixLogger,
+	opts ...ManagerOption,
 ) *manager {
+	cfg := managerConfig{
+		minPollDelay:    defaultMinPollDelay,
+		queuePollConfig: defaultSpecPollConfig,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	cache := newCache(log)
 	admissionStore := newFilePolicyAdmissionStore(deviceReadWriter, dataDir, log)
 	queue := newQueueManager(
 		defaultSpecQueueMaxSize,
 		defaultSpecRequeueMaxRetries,
-		defaultSpecPollConfig,
+		cfg.queuePollConfig,
 		policyManager,
 		cache,
 		log,
@@ -108,7 +141,7 @@ func NewManager(
 		lastKnownVersion = desired.Version()
 	}
 
-	pub := newPublisher(deviceName, pollConfig, errorBackoff, lastKnownVersion, deviceNotFoundHandler, log)
+	pub := newPublisher(deviceName, pollConfig, errorBackoff, cfg.minPollDelay, lastKnownVersion, deviceNotFoundHandler, log)
 	m.publisher = pub
 	m.watcher = pub.Watch()
 

@@ -24,7 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("Registry file recovery", Serial, func() {
+var _ = Describe("Registry file recovery", func() {
 	DescribeTable("When registry trust and auth are provisionally prepared",
 		func(ctx SpecContext, supersede, failPull bool) {
 			work := GinkgoT().TempDir()

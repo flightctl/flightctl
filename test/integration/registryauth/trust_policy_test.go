@@ -45,7 +45,7 @@ var (
 	httpRefused = ContainSubstring("server gave HTTP response to HTTPS client")
 )
 
-var _ = Describe("Container registry trust and policy", Serial, func() {
+var _ = Describe("Container registry trust and policy", func() {
 	It("When endpoints need a private CA or insecure transport it should pull with delivered settings and honor authored policy", func(ctx SpecContext) {
 		work := GinkgoT().TempDir()
 		ca, caKey := newTestCA()

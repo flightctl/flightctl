@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/agent/device/firmware"
@@ -267,15 +268,22 @@ func preflightImageMount(ctx context.Context, work string) error {
 
 func provision(ctx context.Context, work string) suiteState {
 	st := suiteState{WorkDir: work, Fixtures: map[string]fixture{}}
-	approved, err := sigstoretest.NewKey()
-	Expect(err).NotTo(HaveOccurred())
-	unknown, err := sigstoretest.NewKey()
-	Expect(err).NotTo(HaveOccurred())
+	st.RegistryPassword = randomString()
+	var approved, unknown *sigstoretest.Key
+	newKey := func(key **sigstoretest.Key) func() {
+		return func() {
+			var err error
+			*key, err = sigstoretest.NewKey()
+			Expect(err).NotTo(HaveOccurred())
+		}
+	}
+	// Encrypting a key takes seconds with the race detector enabled.
+	concurrently(newKey(&approved), newKey(&unknown), func() {
+		st.Registry = startRegistry(ctx, work, st.RegistryPassword)
+	})
 	approvedKey, approvedPass := writeKey(work, "approved", approved)
 	unknownKey, unknownPass := writeKey(work, "unknown", unknown)
 
-	st.RegistryPassword = randomString()
-	st.Registry = startRegistry(ctx, work, st.RegistryPassword)
 	st.AuthFile = filepath.Join(work, "auth.json")
 	auth := base64.StdEncoding.EncodeToString([]byte(registryUser + ":" + st.RegistryPassword))
 	Expect(os.WriteFile(st.AuthFile, []byte(fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, st.Registry, auth)), 0o600)).To(Succeed())
@@ -285,10 +293,8 @@ func provision(ctx context.Context, work string) suiteState {
 	st.NoDiscoveryHome = writeRegistriesD(filepath.Join(work, "home-no-discovery"), st.Registry, false)
 	state.RegistriesConf = st.RegistriesConf
 
-	build := newStorage(filepath.Join(work, "build"))
-	env := podmanEnv(build, st.DiscoveryHome)
 	repo := st.Registry + "/" + repository
-	push := func(role, target string, key, pass string) string {
+	push := func(env []string, role, target string, key, pass string) string {
 		args := []string{"push", "-q", "--authfile", st.AuthFile, "--digestfile", filepath.Join(work, role+".digest")}
 		if key != "" {
 			args = append(args, "--sign-by-sigstore-private-key", key, "--sign-passphrase-file", pass)
@@ -300,7 +306,12 @@ func provision(ctx context.Context, work string) suiteState {
 		return strings.TrimSpace(string(digest))
 	}
 
-	for role, version := range roleVersions {
+	// Every role is independent, so each is built and pushed concurrently from
+	// storage of its own.
+	var mu sync.Mutex
+	var provisionRoles []func()
+	provisionRole := func(role, version string) {
+		env := podmanEnv(newStorage(filepath.Join(work, "build", role)), st.DiscoveryHome)
 		manifest := manifestFor(version, role == roleSchemaMismatch)
 		files := map[string]string{"updater/payload/bin/updater": "example updater binary\n"}
 		if role == roleExtractable {
@@ -323,9 +334,9 @@ func provision(ctx context.Context, work string) suiteState {
 		var digest string
 		switch role {
 		case roleUnsigned:
-			digest = push(role, tag, "", "")
+			digest = push(env, role, tag, "", "")
 		case roleUnknownKey:
-			digest = push(role, tag, unknownKey, unknownPass)
+			digest = push(env, role, tag, unknownKey, unknownPass)
 		case roleManifestList:
 			list := tag + "-list"
 			_, err := runPodman(ctx, env, "manifest", "create", list)
@@ -343,16 +354,22 @@ func provision(ctx context.Context, work string) suiteState {
 			elsewhere := st.Registry + "/" + otherRepository + ":" + version
 			_, err := runPodman(ctx, env, "tag", tag, elsewhere)
 			Expect(err).NotTo(HaveOccurred())
-			digest = push(role, elsewhere, approvedKey, approvedPass)
+			digest = push(env, role, elsewhere, approvedKey, approvedPass)
 			st.ElsewhereDigest = digest
 			for _, ref := range []string{digest, signatureTag(digest)} {
 				Expect(copyManifest(ctx, st, otherRepository, repository, ref)).To(Succeed())
 			}
 		default:
-			digest = push(role, tag, approvedKey, approvedPass)
+			digest = push(env, role, tag, approvedKey, approvedPass)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		st.Fixtures[role] = fixture{Version: version, Digest: digest, Manifest: manifest}
 	}
+	for role, version := range roleVersions {
+		provisionRoles = append(provisionRoles, func() { provisionRole(role, version) })
+	}
+	concurrently(provisionRoles...)
 
 	releases := make([]catalog.ReleaseBinding, 0, len(st.Fixtures))
 	for role, f := range st.Fixtures {
@@ -374,6 +391,25 @@ func provision(ctx context.Context, work string) suiteState {
 	_, err = catalog.ParseAdministratorConfig(admin)
 	Expect(err).NotTo(HaveOccurred(), "test releases must be valid catalog releases")
 	return st
+}
+
+// concurrently runs independent tasks in parallel and returns once all have
+// finished. It stops the current node when any task failed an assertion.
+func concurrently(tasks ...func()) {
+	GinkgoHelper()
+	var wg sync.WaitGroup
+	var completed atomic.Int64
+	for _, task := range tasks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer GinkgoRecover()
+			task()
+			completed.Add(1)
+		}()
+	}
+	wg.Wait()
+	Expect(completed.Load()).To(BeEquivalentTo(len(tasks)), "every concurrent task must succeed")
 }
 
 func writeKey(dir, name string, key *sigstoretest.Key) (string, string) {
@@ -403,7 +439,9 @@ func writeRegistriesD(home, registry string, enabled bool) string {
 }
 
 func startRegistry(ctx context.Context, work, password string) string {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	// The registry checks this hash on every request; the password is random and
+	// lives only for this run, so a costly hash would only slow the pulls.
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	Expect(err).NotTo(HaveOccurred())
 	htpasswd := filepath.Join(work, "htpasswd")
 	Expect(os.WriteFile(htpasswd, []byte(registryUser+":"+string(hash)+"\n"), 0o600)).To(Succeed())

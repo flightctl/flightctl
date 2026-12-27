@@ -57,6 +57,7 @@ func TestDeviceSelection(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Device selection suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.UseBackgroundClones())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(

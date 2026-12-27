@@ -51,9 +51,14 @@ func TestExporterIntegration(t *testing.T) {
 	RunSpecs(t, "Alert Exporter Integration Suite")
 }
 
+// unresolvableHostname is in the reserved .invalid domain. Some resolvers search the local network
+// for single-label names and take seconds to give up.
+const unresolvableHostname = "alertmanager.invalid"
+
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Tasks Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.UseBackgroundClones())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
@@ -314,7 +319,7 @@ var _ = Describe("Alert Exporter", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Create AlertSender with invalid hostname to simulate unreachable Alertmanager
-			badAlertSender := alert_exporter.NewAlertSender(log, "invalid-hostname", 9999, cfg)
+			badAlertSender := alert_exporter.NewAlertSender(log, unresolvableHostname, 9999, cfg)
 
 			// This should fail but not crash
 			err = badAlertSender.SendAlerts(checkpoint)
@@ -360,7 +365,7 @@ var _ = Describe("Alert Exporter", func() {
 			Expect(len(checkpoint.Alerts)).To(BeNumerically(">", 0))
 
 			// Even if alert sending fails, the checkpoint should contain the alerts
-			badAlertSender := alert_exporter.NewAlertSender(log, "invalid-hostname", 9999, cfg)
+			badAlertSender := alert_exporter.NewAlertSender(log, unresolvableHostname, 9999, cfg)
 			err = badAlertSender.SendAlerts(checkpoint)
 			Expect(err).To(HaveOccurred())
 

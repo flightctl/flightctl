@@ -264,3 +264,37 @@ func TestGetDesiredSelectsNewVersionWhileUpdateIsHeld(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "0", rollback.Version())
 }
+
+func TestNewManagerTimingOptions(t *testing.T) {
+	customQueue := poll.Config{BaseDelay: time.Millisecond, Factor: 1.5, MaxDelay: time.Second}
+
+	testCases := []struct {
+		name             string
+		opts             []ManagerOption
+		wantMinPollDelay time.Duration
+		wantQueue        poll.Config
+	}{
+		{
+			name:             "When no options are given it should use the production timing",
+			wantMinPollDelay: 5 * time.Second,
+			wantQueue:        poll.Config{BaseDelay: 30 * time.Second, Factor: 1.5, MaxDelay: 5 * time.Minute, JitterFactor: 0.1},
+		},
+		{
+			name:             "When options are given it should use the overridden timing",
+			opts:             []ManagerOption{WithMinPollDelay(time.Millisecond), WithQueuePollConfig(customQueue)},
+			wantMinPollDelay: time.Millisecond,
+			wantQueue:        customQueue,
+		},
+	}
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter(fileio.WithWriterRootDir(t.TempDir())))
+			logger := log.NewPrefixLogger("test")
+			s := NewManager("test", ".", policy.NewManager(logger), rw, nil, os.Capabilities{}, poll.Config{}, poll.Config{}, nil, nil, logger, tt.opts...)
+
+			require.Equal(tt.wantMinPollDelay, s.publisher.(*publisher).minPollDelay)
+			require.Equal(tt.wantQueue, s.queue.(*queueManager).pollConfig)
+		})
+	}
+}

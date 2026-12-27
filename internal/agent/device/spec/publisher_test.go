@@ -588,7 +588,7 @@ func TestNewWithInitialVersion(t *testing.T) {
 
 	t.Run("creates publisher with initial version", func(t *testing.T) {
 		initialVersion := "42"
-		p := newPublisher("test-device", pollCfg, defaultErrorBackoff(), initialVersion, nil, log.NewPrefixLogger(""))
+		p := newPublisher("test-device", pollCfg, defaultErrorBackoff(), defaultMinPollDelay, initialVersion, nil, log.NewPrefixLogger(""))
 
 		publisher, ok := p.(*publisher)
 		require.True(t, ok)
@@ -597,7 +597,7 @@ func TestNewWithInitialVersion(t *testing.T) {
 
 	t.Run("creates publisher with empty initial version", func(t *testing.T) {
 		initialVersion := ""
-		p := newPublisher("test-device", pollCfg, defaultErrorBackoff(), initialVersion, nil, log.NewPrefixLogger(""))
+		p := newPublisher("test-device", pollCfg, defaultErrorBackoff(), defaultMinPollDelay, initialVersion, nil, log.NewPrefixLogger(""))
 
 		publisher, ok := p.(*publisher)
 		require.True(t, ok)

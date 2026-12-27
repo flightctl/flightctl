@@ -32,6 +32,14 @@ INTEGRATION_GINKGO_FOCUS ?=
 # Number of parallel test suite processes. Each suite gets its own ephemeral Redis container.
 # Set to 1 to disable parallel execution. Default: 4.
 INTEGRATION_PROCS ?= 4
+# Run one of INTEGRATION_SHARDS groups of suites (0-based INTEGRATION_SHARD), as CI does. Unset runs all of them.
+INTEGRATION_SHARD ?=
+INTEGRATION_SHARDS ?= 7
+ifneq ($(strip $(INTEGRATION_SHARD)),)
+ifndef TEST_DIR
+TEST_DIR := $(shell $(ROOT_DIR)/test/scripts/integration_shard.sh $(INTEGRATION_SHARD) $(INTEGRATION_SHARDS))
+endif
+endif
 
 GO_UNITTEST_FLAGS 		 = $(GO_TESTING_FLAGS) $(GO_UNITTEST_DIRS)
 ifeq ($(COVERAGE), 1)
@@ -51,7 +59,13 @@ GO_TEST_FLAGS := 			 --format=$(GO_TEST_FORMAT) --junitfile $(REPORTS)/junit_uni
 KUBECONFIG_PATH = '/home/kni/clusterconfigs/auth/kubeconfig'
 TEMP_SWTPM_CERT_DIR := bin/tmp/swtpm-certs
 
+# Ginkgo runs filesystem directories, while the shard script names packages by import path.
+# Resolve both forms (and the default ./test/integration/... pattern) to the directories of
+# packages that actually contain tests.
+INTEGRATION_TEST_DIRS = $(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS)))
+
 _integration_test: $(REPORTS)
+	$(if $(strip $(INTEGRATION_SHARD)),$(if $(strip $(INTEGRATION_TEST_DIRS)),,$(error no integration test packages for shard $(INTEGRATION_SHARD) of $(INTEGRATION_SHARDS))))
 	@go install github.com/onsi/ginkgo/v2/ginkgo
 	@GOBIN=$$(go env GOBIN); \
 	if [ -z "$$GOBIN" ]; then GOBIN=$$(go env GOPATH)/bin; fi; \
@@ -60,6 +74,7 @@ _integration_test: $(REPORTS)
 	if [ "$${count:-1}" -gt 1 ] 2>/dev/null; then repeat_flag="--repeat=$$((count - 1))"; fi; \
 	$$GOBIN/ginkgo run \
 		--race \
+		--ldflags="-s -w" \
 		--procs=$(INTEGRATION_PROCS) \
 		--timeout=$(TIMEOUT) \
 		--output-dir=$(REPORTS) \
@@ -70,7 +85,7 @@ _integration_test: $(REPORTS)
 		$(if $(strip $(INTEGRATION_GINKGO_FOCUS)),--focus="$(INTEGRATION_GINKGO_FOCUS)") \
 		$(if $(TESTS),--focus="$(TESTS)") \
 		$${repeat_flag} \
-		$(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS))
+		$(if $(INTEGRATION_TEST_DIRS),$(INTEGRATION_TEST_DIRS),$(error no integration test packages))
 
 _e2e_test: $(REPORTS)
 	chmod a+x test/scripts/setup_e2e_environment.sh test/scripts/e2e_cleanup.sh test/scripts/e2e_startup.sh
@@ -93,7 +108,7 @@ run-integration-test:
 	$(ENV_TRACE_FLAGS) $(MAKE) _integration_test TEST="$(or $(TEST),$(shell go list $(if $(TEST_DIR),$(TEST_DIR),./test/integration/...)))"
 
 BIN_PREFLIGHT := $(ROOT_DIR)/bin/preflight
-PREFLIGHT_SRC := $(wildcard $(ROOT_DIR)/test/integration/preflight/*.go)
+PREFLIGHT_SRC := $(wildcard $(ROOT_DIR)/test/integration/preflight/*.go $(ROOT_DIR)/test/integration/integrationstack/*.go $(ROOT_DIR)/test/harness/containers/*.go)
 
 $(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
 	@mkdir -p "$(ROOT_DIR)/bin"
@@ -101,6 +116,12 @@ $(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
 
 .PHONY: build-integration-preflight
 build-integration-preflight: $(BIN_PREFLIGHT)
+
+# Compile everything "make integration-test" needs without running it, to fill the Go build cache.
+.PHONY: build-integration-tests
+build-integration-tests: $(BIN_PREFLIGHT)
+	go install github.com/onsi/ginkgo/v2/ginkgo
+	go test -c -race -ldflags="-s -w" -o /dev/null $(GO_INTEGRATIONTEST_DIRS)
 
 # Start integration testcontainers (Postgres, Alertmanager) and run migrations.
 # Redis is NOT started here - each test suite creates its own ephemeral Redis container for isolation.

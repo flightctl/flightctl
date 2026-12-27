@@ -889,3 +889,43 @@ func TestAbsentScheduleIsReady(t *testing.T) {
 	require.True(t, manager.IsReady(context.Background(), Download))
 	require.True(t, manager.IsReady(context.Background(), Update))
 }
+
+func TestManagerWithClock(t *testing.T) {
+	windowStart := time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC)
+	desired := &v1beta1.DeviceSpec{
+		UpdatePolicy: &v1beta1.DeviceUpdatePolicySpec{
+			UpdateSchedule: &v1beta1.UpdateSchedule{
+				TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+					Date:               windowStart.Format("2006-01-02"),
+					StartTime:          windowStart.Format("15:04"),
+					StartGraceDuration: "2m",
+				}}),
+			},
+		},
+	}
+
+	testCases := []struct {
+		name  string
+		now   time.Time
+		ready bool
+	}{
+		{name: "When the clock is before the window it should not be ready", now: windowStart.Add(-time.Second)},
+		{name: "When the clock reaches the window it should be ready", now: windowStart, ready: true},
+		{name: "When the clock passes the window it should not be ready", now: windowStart.Add(3 * time.Minute)},
+	}
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			// Start outside the window and move the clock after Sync: a synced
+			// schedule must follow the clock.
+			now := windowStart.Add(-time.Hour)
+			m := NewManager(log.NewPrefixLogger("test"), WithClock(func() time.Time { return now }))
+			require.NoError(m.Sync(context.Background(), desired))
+			require.False(m.IsReady(context.Background(), Update))
+
+			now = tt.now
+			require.Equal(tt.ready, m.IsReady(context.Background(), Update))
+		})
+	}
+}

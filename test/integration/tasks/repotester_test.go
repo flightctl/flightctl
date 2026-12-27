@@ -182,7 +182,7 @@ var _ = Describe("RepoTester", func() {
 
 	Describe("SSH Repository", func() {
 		It("should successfully test access with valid SSH key", func() {
-			privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
+			privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 			Expect(err).NotTo(HaveOccurred())
 			publicRsaKey, err := gossh.NewPublicKey(&privateKey.PublicKey)
 			Expect(err).NotTo(HaveOccurred())

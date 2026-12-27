@@ -45,8 +45,8 @@ const (
 	TIMEOUT = "60s"
 	POLLING = "250ms"
 
-	// Harness uses 2s for StatusUpdateInterval and SpecFetchInterval (test_harness.go).
-	// After ConflictPaused the agent invalidates lastStatus; the next status sync runs within one interval.
+	// The agent sees ConflictPaused on its next poll, which can wait out one 2s long poll. It then
+	// invalidates lastStatus and pushes status within one status interval (test_harness.go).
 	// Allow several cycles so the test is stable under load (GitHub runners often need >10s).
 	CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT  = "45s"
 	CONFLICT_PAUSED_STATUS_POLL_INTERVAL = "500ms"
@@ -65,9 +65,14 @@ func TestAgent(t *testing.T) {
 	RunSpecs(t, "Agent Suite")
 }
 
-var _ = BeforeSuite(func() {
+// The shared containers are checked and started by one process only: concurrent processes
+// would race to create them.
+var _ = SynchronizedBeforeSuite(func(ctx context.Context) {
+	Expect(integrationstack.EnsureRunning(ctx)).To(Succeed())
+}, func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Agent Suite")
-	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	integrationstack.EnsureTestEncryption(flightlog.InitLogs())
+	DeferCleanup(testdb.UseBackgroundClones())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
@@ -656,25 +661,17 @@ var _ = Describe("Device Agent behavior", func() {
 				return false
 			}, TIMEOUT, POLLING).Should(BeTrue())
 
-			Consistently(func() bool {
-				return getRenderedVersion() == baselineRenderedSpecVersion
-			}, "5s", POLLING).Should(BeTrue())
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			expectStillBlocked := func(g Gomega) {
+				g.Expect(getRenderedVersion()).To(Equal(baselineRenderedSpecVersion))
+				g.Expect(filepath.Join(h.TestDirPath, configPath)).ToNot(BeAnExistingFile())
+			}
+			Consistently(expectStillBlocked, "5s", POLLING).Should(Succeed())
 
 			// Recreate the agent process while the update window is still expired.
 			// The persisted desired spec must not be admitted as ready just because
 			// the in-memory policy manager was recreated.
 			h.RestartAgent()
-			Consistently(func() bool {
-				return getRenderedVersion() == baselineRenderedSpecVersion
-			}, "5s", POLLING).Should(BeTrue())
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			Consistently(expectStillBlocked, "5s", POLLING).Should(Succeed())
 
 			// The blocked device keeps the fleet rollout in progress, so the rollout
 			// controller defers this later revision. Update the fleet, then deliver
@@ -780,7 +777,9 @@ var _ = Describe("Device Agent behavior", func() {
 			baselineRenderedSpecVersion := getRenderedSpecVersion()
 
 			activeDownloadSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "10m")
-			futureUpdateSchedule := oneTimeSchedule(time.Now().UTC().Add(3*time.Minute), "2m")
+			// The update window opens in 2-3 minutes of real time, far beyond the blocked checks below.
+			updateWindowStart := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Minute)
+			futureUpdateSchedule := oneTimeSchedule(updateWindowStart, "2m")
 			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			updatedFleet.Spec.Template.Spec.Config = configProvider("future")
@@ -798,14 +797,15 @@ var _ = Describe("Device Agent behavior", func() {
 
 			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(Equal(baselineRenderedSpecVersion))
 			queuedRenderedSpecVersion := getRenderedSpecVersion()
-			Consistently(getRenderedSpecVersion, "5s", POLLING).Should(Equal(queuedRenderedSpecVersion))
-			Consistently(getRenderedVersion, "5s", POLLING).Should(Equal(baselineRenderedVersion))
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			Consistently(func(g Gomega) {
+				g.Expect(getRenderedSpecVersion()).To(Equal(queuedRenderedSpecVersion))
+				g.Expect(getRenderedVersion()).To(Equal(baselineRenderedVersion))
+				g.Expect(filepath.Join(h.TestDirPath, configPath)).ToNot(BeAnExistingFile())
+			}, "5s", POLLING).Should(Succeed())
 
-			Eventually(getRenderedVersion, "5m", POLLING).Should(Equal(queuedRenderedSpecVersion))
+			// Move the agent's schedule clock to the moment the window opens.
+			h.SetPolicyTime(updateWindowStart)
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(queuedRenderedSpecVersion))
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("future"), lo.ToPtr(0600))
 		})
 	})

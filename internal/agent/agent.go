@@ -64,6 +64,20 @@ func WithExecuter(exec executer.Executer) AgentOption {
 	}
 }
 
+// WithPolicyManagerOptions passes options to the update policy manager (e.g., for testing).
+func WithPolicyManagerOptions(opts ...policy.ManagerOption) AgentOption {
+	return func(a *Agent) {
+		a.policyManagerOpts = opts
+	}
+}
+
+// WithSpecManagerOptions passes options to the device spec manager (e.g., for testing).
+func WithSpecManagerOptions(opts ...spec.ManagerOption) AgentOption {
+	return func(a *Agent) {
+		a.specManagerOpts = opts
+	}
+}
+
 // New creates a new agent.
 func New(log *log.PrefixLogger, config *agent_config.Config, configFile string, opts ...AgentOption) *Agent {
 	a := &Agent{
@@ -86,6 +100,9 @@ type Agent struct {
 	configFile string
 	log        *log.PrefixLogger
 	executer   executer.Executer
+
+	policyManagerOpts []policy.ManagerOption
+	specManagerOpts   []spec.ManagerOption
 }
 
 func (a *Agent) GetLogPrefix() string {
@@ -243,7 +260,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	reloadManager := reload.NewManager(a.configFile, a.log)
 
-	policyManager := policy.NewManager(a.log)
+	policyManager := policy.NewManager(a.log, a.policyManagerOpts...)
 
 	deviceNotFoundHandler := func() error {
 		return wipeCertificateAndRestart(ctx, identityProvider, exec, a.log)
@@ -279,6 +296,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		deviceNotFoundHandler,
 		auditLogger,
 		a.log,
+		a.specManagerOpts...,
 	)
 
 	// create status manager with critical-change channel

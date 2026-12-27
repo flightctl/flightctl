@@ -35,8 +35,8 @@ quay.io/flightctl/vm-to-quadlet:2d2a64d59c10bbe33943e1c74835e5063177c3fb
 The reference is defined in `suite_test.go`. Testcontainers obtains the image
 when it is absent, copies `/usr/local/bin/vm-to-quadlet` to a temporary directory,
 and runs that Linux binary on the host. Use a Linux host with the same
-architecture as the image. The extraction container and temporary files are
-removed after the suite.
+architecture as the image. The extraction container is never started and is
+removed after the copy; the temporary files are removed after the suite.
 
 The worker images built by `make deploy` include their own copy of the binary.
 They do not populate this separate test image in the local container store.

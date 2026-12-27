@@ -18,8 +18,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  integration-tests:
+  # Each shard runs a share of the suites on its own runner. The assignment comes from
+  # test/scripts/integration_shard.sh, which picks up new suites by itself.
+  shard:
+    name: integration-tests (${{ matrix.shard }})
     runs-on: "ubuntu-24.04"
+    strategy:
+      fail-fast: false
+      matrix:
+        # Must be 0..INTEGRATION_SHARDS-1 (test/ci checks this).
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    env:
+      INTEGRATION_SHARDS: 7
     steps:
       - name: Checkout current commit
         uses: actions/checkout@v4
@@ -35,26 +45,125 @@ jobs:
             .spelling
             README.md
             docs/**
-            .github/**
             examples/**
             packaging/rpm/**
+
+      # Saved by the go-cache job below, from main only. Restored before anything is
+      # installed: unpacking over existing read-only module files would fail.
+      - name: Restore Go cache
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-integration-go-
 
       - name: Setup all dependencies
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         uses: ./.github/actions/setup-dependencies
+        with:
+          go_cache: 'false'
+          minimal: 'true'
+
+      # Only a head start: a stale tag here costs time, not correctness. Pull into the
+      # runtime the tests use (rootless Podman on the stock runner).
+      - name: Pull common images in the background
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        run: |
+          # Match test/harness/containers/docker_host.go, which picks the runtime from
+          # DOCKER_HOST when set and otherwise from the first available socket.
+          runtime=docker
+          if [ -n "${DOCKER_HOST:-}" ]; then
+            case "${DOCKER_HOST}" in *podman*) runtime=podman ;; esac
+          else
+            uid="$(id -u)"
+            for socket in "${XDG_RUNTIME_DIR:-/run/user/${uid}}/podman/podman.sock" \
+                "/run/user/${uid}/podman/podman.sock" \
+                "${HOME}/.local/share/containers/podman/machine/podman.sock"; do
+              if [ -S "${socket}" ]; then runtime=podman; break; fi
+            done
+            if [ "${runtime}" = docker ] && [ ! -S /var/run/docker.sock ] && [ -S /run/podman/podman.sock ]; then
+              runtime=podman
+            fi
+          fi
+          for image in library/postgres:16-alpine library/redis:7-alpine prom/alertmanager:v0.27.0; do
+            nohup "${runtime}" pull -q "docker.io/${image}" >/dev/null 2>&1 &
+          done
 
       - name: Running integration tests
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: |
-          make integration-test INTEGRATION_PROCS=4
+          make integration-test INTEGRATION_PROCS=4 INTEGRATION_SHARD=${{ matrix.shard }}
         env:
           DISABLE_FIPS: true
+
+      - name: Name the JUnit report after the shard
+        if: always() && steps.changed-files.outputs.any_changed == 'true'
+        run: |
+          if [ -f reports/junit_integration_test.xml ]; then
+            mv reports/junit_integration_test.xml "reports/junit_integration_test_${{ matrix.shard }}.xml"
+          fi
 
       - name: Upload JUnit results
         if: always() && steps.changed-files.outputs.any_changed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: junit-integration-test
-          path: reports/junit_integration_test.xml
+          name: junit-integration-shard-${{ matrix.shard }}
+          path: reports/junit_integration_test_${{ matrix.shard }}.xml
           if-no-files-found: ignore
+          retention-days: 1
 
+  # The required status check, and the single artifact the integration health report reads.
+  integration-tests:
+    runs-on: "ubuntu-24.04"
+    needs: shard
+    if: always()
+    steps:
+      - name: Merge JUnit results
+        # There is nothing to merge when no shard had relevant changes.
+        continue-on-error: true
+        uses: actions/upload-artifact/merge@v4
+        with:
+          name: junit-integration-test
+          pattern: junit-integration-shard-*
+
+      - name: Check shard results
+        env:
+          RESULT: ${{ needs.shard.result }}
+        run: |
+          echo "shards: ${RESULT}"
+          [ "${RESULT}" = "success" ]
+
+  # Keeps a complete race-enabled build and module cache for the shards. It is saved from
+  # main because every branch can restore main's caches, and under a new key each time because
+  # cache entries are immutable; prune-ci-caches.yaml deletes the superseded ones.
+  go-cache:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: "ubuntu-24.04"
+    steps:
+      - name: Checkout current commit
+        uses: actions/checkout@v4
+
+      - name: Setup all dependencies
+        uses: ./.github/actions/setup-dependencies
+        with:
+          go_cache: 'false'
+          minimal: 'true'
+
+      # Built from scratch: starting from the previous cache would make it grow forever.
+      - name: Build integration tests
+        run: make build-integration-tests
+        env:
+          DISABLE_FIPS: true
+
+      - name: Save Go cache
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}

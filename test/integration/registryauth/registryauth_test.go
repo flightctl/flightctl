@@ -86,7 +86,7 @@ func (c *appCollector) CollectOCITargets(ctx context.Context, _, desired *v1beta
 	return c.collect(ctx, desired)
 }
 
-var _ = Describe("Container registry credentials", Serial, func() {
+var _ = Describe("Container registry credentials", func() {
 	It("When private workloads are prefetched it should authenticate with staged auth before applying configuration", func(ctx SpecContext) {
 		work := GinkgoT().TempDir()
 		password := rand.Text()
@@ -441,7 +441,9 @@ func startPrivateRegistry(ctx context.Context, dir, password string, ca []byte, 
 }
 
 func startPrivateRegistryOnNetwork(ctx context.Context, dir, password string, ca []byte, caKey *ecdsa.PrivateKey, network, alias string) (testcontainers.Container, string) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	// The registry checks this hash on every request; the password is random and
+	// lives only for one spec, so a costly hash would only slow the pulls.
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	Expect(err).NotTo(HaveOccurred())
 	passwd := filepath.Join(dir, "htpasswd")
 	Expect(os.WriteFile(passwd, []byte(registryUser+":"+string(hash)+"\n"), 0o600)).To(Succeed())

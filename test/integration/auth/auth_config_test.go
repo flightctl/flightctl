@@ -41,6 +41,7 @@ func TestAuthConfigIntegration(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = util.InitSuiteTracerForGinkgo("Auth Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.UseBackgroundClones())
 })
 
 var _ = Describe("Auth Config Integration Tests", func() {
@@ -55,8 +56,9 @@ var _ = Describe("Auth Config Integration Tests", func() {
 		log := util.InitLogsWithDebug()
 
 		// Setup test database and service handler
-		_, _, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() error { return testdb.DeleteTestDB(suiteCtx, log, dbCfg, db, dbName) })
 		authProviderStore := authproviderstore.NewAuthProviderStore(db, log.WithField("pkg", "authprovider-store"))
 		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 
