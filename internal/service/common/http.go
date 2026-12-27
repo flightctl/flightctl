@@ -43,6 +43,8 @@ func NilOutManagedObjectMetaProperties(om *domain.ObjectMeta) {
 	om.Annotations = nil
 	om.CreationTimestamp = nil
 	om.DeletionTimestamp = nil
+	om.Uid = nil
+	om.OwnerUid = nil
 }
 
 // CheckResourceVersionConflict rejects a client-supplied resourceVersion that does not match

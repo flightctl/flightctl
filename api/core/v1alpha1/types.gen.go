@@ -310,6 +310,9 @@ type CatalogItemMeta struct {
 	// Catalog The catalog this item belongs to. Similar to namespace in Kubernetes.
 	Catalog string `json:"catalog"`
 
+	// CatalogUid The unique identifier of the catalog this item belongs to. Populated by the system. Read-only.
+	CatalogUid *string `json:"catalogUid,omitempty"`
+
 	// CreationTimestamp The time the object was created.
 	CreationTimestamp *time.Time `json:"creationTimestamp,omitempty"`
 
@@ -328,8 +331,14 @@ type CatalogItemMeta struct {
 	// Owner A resource that owns this resource, in "kind/name" format.
 	Owner *string `json:"owner,omitempty"`
 
+	// OwnerUid The unique identifier of the resource that owns this resource. Absent if the owner no longer exists. Populated by the system. Read-only.
+	OwnerUid *string `json:"ownerUid,omitempty"`
+
 	// ResourceVersion An opaque string that identifies the server's internal version of an object.
 	ResourceVersion *string `json:"resourceVersion,omitempty"`
+
+	// Uid The unique identifier of the object. It never changes, and an object that is deleted and created again under the same name gets a new one. Populated by the system. Read-only.
+	Uid *string `json:"uid,omitempty"`
 }
 
 // CatalogItemSpec CatalogItemSpec defines the configuration for a catalog item.

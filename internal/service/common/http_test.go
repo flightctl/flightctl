@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store/selector"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,6 +84,8 @@ func TestNilOutManagedObjectMetaProperties(t *testing.T) {
 			Annotations:       &annotations,
 			CreationTimestamp: &creationTimestamp,
 			DeletionTimestamp: &deletionTimestamp,
+			Uid:               lo.ToPtr("11111111-1111-1111-1111-111111111111"),
+			OwnerUid:          lo.ToPtr("22222222-2222-2222-2222-222222222222"),
 		}
 
 		NilOutManagedObjectMetaProperties(om)
@@ -92,6 +95,8 @@ func TestNilOutManagedObjectMetaProperties(t *testing.T) {
 		require.Nil(t, om.Annotations)
 		require.Nil(t, om.CreationTimestamp)
 		require.Nil(t, om.DeletionTimestamp)
+		require.Nil(t, om.Uid)
+		require.Nil(t, om.OwnerUid)
 	})
 }
 

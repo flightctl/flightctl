@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/transport"
 )
@@ -13,9 +14,40 @@ import (
 // SetResponse writes an HTTP response, converting domain.Status to the
 // v1beta1 API Status via the handler's converter.
 // For 2xx responses, body is encoded; for non-2xx, the converted status is encoded.
+// UIDs are left out, because they are not part of the agent API.
 func (s *AgentTransportHandler) SetResponse(w http.ResponseWriter, body any, status domain.Status) {
 	apiStatus := s.converter.Common().StatusFromDomain(status)
-	transport.WriteJSONResponse(w, body, apiStatus, int(status.Code))
+	transport.WriteJSONResponse(w, withoutUIDs(body), apiStatus, int(status.Code))
+}
+
+// withoutUIDs returns a copy of a resource without its UIDs, or any other body unchanged.
+func withoutUIDs(body any) any {
+	switch resource := body.(type) {
+	case *api.Device:
+		if resource != nil {
+			result := *resource
+			clearUIDs(&result.Metadata)
+			return &result
+		}
+	case *api.EnrollmentRequest:
+		if resource != nil {
+			result := *resource
+			clearUIDs(&result.Metadata)
+			return &result
+		}
+	case *api.CertificateSigningRequest:
+		if resource != nil {
+			result := *resource
+			clearUIDs(&result.Metadata)
+			return &result
+		}
+	}
+	return body
+}
+
+func clearUIDs(meta *api.ObjectMeta) {
+	meta.Uid = nil
+	meta.OwnerUid = nil
 }
 
 // SetParseFailureResponse writes an error response for JSON decode failures.

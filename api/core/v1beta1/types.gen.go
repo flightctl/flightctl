@@ -3815,8 +3815,14 @@ type ObjectMeta struct {
 	// Owner A resource that owns this resource, in "kind/name" format.
 	Owner *string `json:"owner,omitempty"`
 
+	// OwnerUid The unique identifier of the resource that owns this resource. Absent if the owner no longer exists. Populated by the system. Read-only.
+	OwnerUid *string `json:"ownerUid,omitempty"`
+
 	// ResourceVersion An opaque string that identifies the server's internal version of an object.
 	ResourceVersion *string `json:"resourceVersion,omitempty"`
+
+	// Uid The unique identifier of the object. It never changes, and an object that is deleted and created again under the same name gets a new one. Populated by the system. Read-only.
+	Uid *string `json:"uid,omitempty"`
 }
 
 // ObjectReference A reference to a resource.

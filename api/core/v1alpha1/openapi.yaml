@@ -1823,6 +1823,9 @@ components:
               type: string
               description: 'The catalog this item belongs to. Similar to namespace in Kubernetes.'
               example: edge-apps
+            catalogUid:
+              type: string
+              description: 'The unique identifier of the catalog this item belongs to. Populated by the system. Read-only.'
           required:
             - catalog
       # Note: No additionalProperties: false here because this schema is used in allOf compositions

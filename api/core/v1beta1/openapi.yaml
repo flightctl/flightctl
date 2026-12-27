@@ -10764,6 +10764,9 @@ components:
           type: string
           maxLength: 253
           description: The name of the object.
+        uid:
+          type: string
+          description: The unique identifier of the object. It never changes, and an object that is deleted and created again under the same name gets a new one. Populated by the system. Read-only.
         labels:
           type: object
           description: Map of string keys and values that can be used to organize and categorize (scope and select) objects.
@@ -10777,6 +10780,9 @@ components:
         owner:
           type: string
           description: A resource that owns this resource, in "kind/name" format.
+        ownerUid:
+          type: string
+          description: The unique identifier of the resource that owns this resource. Absent if the owner no longer exists. Populated by the system. Read-only.
         annotations:
           type: object
           additionalProperties:

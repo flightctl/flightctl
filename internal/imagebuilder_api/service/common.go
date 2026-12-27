@@ -66,6 +66,8 @@ func NilOutManagedObjectMetaProperties(om *domain.ObjectMeta) {
 	om.Annotations = nil
 	om.CreationTimestamp = nil
 	om.DeletionTimestamp = nil
+	om.Uid = nil
+	om.OwnerUid = nil
 }
 
 // prepareListParams prepares list parameters from request query parameters
