@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
+	"time"
 	"unicode/utf8"
 
 	apiv1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
@@ -66,6 +67,39 @@ func TestRepositoryTableSeedOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParentConnectionTable(t *testing.T) {
+	now := time.Now()
+	connection := api.ParentConnection{
+		State:          api.Connected,
+		InstanceId:     lo.ToPtr("instance-1"),
+		DisplayName:    lo.ToPtr("child"),
+		ParentUrl:      lo.ToPtr("https://parent:7445"),
+		LastReportTime: &now,
+		Organizations: []api.ParentConnectionOrganization{
+			{Id: "org-a", DisplayName: "Org A", Status: "Reported"},
+		},
+		RefusedItemCount: 1,
+		RefusedItems: []api.ParentConnectionRefusedItem{
+			{Kind: "Device", Name: "edge-1", Organization: "org-a", Reason: "NotGranted"},
+		},
+	}
+	var output bytes.Buffer
+	options := FormatOptions{Kind: "parentconnection", Writer: &output}
+
+	require.NoError(t, NewFormatter("").Format(&apiclient.GetParentConnectionResponse{JSON200: &connection}, options))
+
+	rendered := output.String()
+	require.Contains(t, rendered, "STATE")
+	require.Contains(t, rendered, "Connected")
+	require.Contains(t, rendered, "instance-1")
+	require.Contains(t, rendered, "child")
+	require.Contains(t, rendered, "https://parent:7445")
+	require.Contains(t, rendered, "Org A")
+	require.Contains(t, rendered, "Reported")
+	require.Contains(t, rendered, "REFUSED ITEMS")
+	require.Contains(t, rendered, "NotGranted")
 }
 
 func TestEnrollmentApprovalPolicyTableDispatch(t *testing.T) {

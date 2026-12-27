@@ -464,6 +464,50 @@ func TestParseAndValidateKindNameFromArgs(t *testing.T) {
 	}
 }
 
+func TestParentConnectionKind(t *testing.T) {
+	for _, input := range []string{"parentconnection", "parentconnections", "pc"} {
+		kind, err := ResourceKindFromString(input)
+		require.NoError(t, err)
+		require.Equal(t, ParentConnectionKind, kind)
+	}
+	require.Equal(t, "parentconnections", ParentConnectionKind.ToPlural())
+}
+
+func TestGetParentConnectionList(t *testing.T) {
+	payload := api.ParentConnection{
+		State:         api.Connected,
+		InstanceId:    lo.ToPtr("instance-1"),
+		DisplayName:   lo.ToPtr("child"),
+		ParentUrl:     lo.ToPtr("https://parent:7445"),
+		Organizations: []api.ParentConnectionOrganization{{Id: "org-a", DisplayName: "Org A", Status: "Reported"}},
+		RefusedItems:  []api.ParentConnectionRefusedItem{},
+	}
+	c, recorder := newRecordingClient(t, http.StatusOK, payload)
+	opts := DefaultGetOptions()
+	ctx := context.Background()
+
+	var listErr error
+	output := captureStdout(t, func() {
+		listErr = opts.handleList(ctx, display.NewFormatter(""), ParentConnectionKind, func() (interface{}, error) {
+			response, err := opts.getResourceList(ctx, c, ParentConnectionKind)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateResponse(response); err != nil {
+				return nil, err
+			}
+			return response, nil
+		})
+	})
+
+	require.NoError(t, listErr)
+	require.Len(t, recorder.requests, 1)
+	require.Equal(t, http.MethodGet, recorder.requests[0].Method)
+	require.Equal(t, "/parentconnection", recorder.requests[0].URL.Path)
+	require.Contains(t, output, "Connected")
+	require.Contains(t, output, "Org A")
+}
+
 func TestGetOptionsValidation(t *testing.T) {
 	tests := []struct {
 		name          string

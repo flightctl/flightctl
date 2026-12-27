@@ -19,7 +19,10 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 )
 
-const NoneString = "<none>"
+const (
+	NoneString           = "<none>"
+	parentConnectionKind = "parentconnection"
+)
 
 // TableFormatter handles table output formatting
 type TableFormatter struct {
@@ -71,6 +74,8 @@ func (f *TableFormatter) formatList(w *tabwriter.Writer, data interface{}, optio
 		return f.printFleetsTable(w, options.Summary, data.(*apiclient.ListFleetsResponse).JSON200.Items...)
 	case strings.EqualFold(options.Kind, api.OrganizationKind):
 		return f.printOrganizationsTable(w, data.(*apiclient.ListOrganizationsResponse).JSON200.Items...)
+	case strings.EqualFold(options.Kind, parentConnectionKind):
+		return f.printParentConnectionTable(w, data.(*apiclient.GetParentConnectionResponse).JSON200)
 	case strings.EqualFold(options.Kind, api.TemplateVersionKind):
 		return f.printTemplateVersionsTable(w, data.(*apiclient.ListTemplateVersionsResponse).JSON200.Items...)
 	case strings.EqualFold(options.Kind, api.RepositoryKind):
@@ -388,6 +393,62 @@ func (f *TableFormatter) printOrganizationsTable(w *tabwriter.Writer, orgs ...ap
 			displayName,
 			externalID,
 		)
+	}
+	return nil
+}
+
+func (f *TableFormatter) printParentConnectionTable(w *tabwriter.Writer, connection *api.ParentConnection) error {
+	if connection == nil {
+		return fmt.Errorf("parent connection is nil")
+	}
+
+	instanceID := NoneString
+	if connection.InstanceId != nil && *connection.InstanceId != "" {
+		instanceID = *connection.InstanceId
+	}
+	displayName := NoneString
+	if connection.DisplayName != nil && *connection.DisplayName != "" {
+		displayName = *connection.DisplayName
+	}
+	parentURL := NoneString
+	if connection.ParentUrl != nil && *connection.ParentUrl != "" {
+		parentURL = *connection.ParentUrl
+	}
+	lastReport := NoneString
+	if connection.LastReportTime != nil {
+		lastReport = fmt.Sprintf("%s (%s)", connection.LastReportTime.Format(time.RFC3339), humanize.Time(*connection.LastReportTime))
+	}
+	certificateExpiration := NoneString
+	if connection.CertificateExpirationTime != nil {
+		certificateExpiration = fmt.Sprintf("%s (%s)", connection.CertificateExpirationTime.Format(time.RFC3339), humanize.Time(*connection.CertificateExpirationTime))
+	}
+	lastError := NoneString
+	if connection.LastError != nil {
+		lastError = fmt.Sprintf("%s: %s", connection.LastError.Reason, connection.LastError.Message)
+	}
+
+	fmt.Fprintf(w, "STATE\t%s\n", connection.State)
+	fmt.Fprintf(w, "INSTANCE ID\t%s\n", instanceID)
+	fmt.Fprintf(w, "DISPLAY NAME\t%s\n", displayName)
+	fmt.Fprintf(w, "PARENT URL\t%s\n", parentURL)
+	fmt.Fprintf(w, "LAST REPORT\t%s\n", lastReport)
+	fmt.Fprintf(w, "CERTIFICATE EXPIRATION\t%s\n", certificateExpiration)
+	fmt.Fprintf(w, "LAST ERROR\t%s\n", lastError)
+
+	fmt.Fprintf(w, "ORGANIZATIONS\t%d\n", len(connection.Organizations))
+	if len(connection.Organizations) > 0 {
+		f.printHeaderRowLn(w, "ID", "DISPLAY NAME", "STATUS")
+		for _, organization := range connection.Organizations {
+			f.printTableRowLn(w, organization.Id, organization.DisplayName, organization.Status)
+		}
+	}
+
+	fmt.Fprintf(w, "REFUSED ITEMS\t%d\n", connection.RefusedItemCount)
+	if len(connection.RefusedItems) > 0 {
+		f.printHeaderRowLn(w, "KIND", "NAME", "ORGANIZATION", "REASON")
+		for _, item := range connection.RefusedItems {
+			f.printTableRowLn(w, item.Kind, item.Name, item.Organization, item.Reason)
+		}
 	}
 	return nil
 }
