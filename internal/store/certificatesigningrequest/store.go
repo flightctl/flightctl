@@ -217,7 +217,7 @@ func (s *CertificateSigningRequestStore) List(ctx context.Context, orgId uuid.UU
 
 func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	db := s.getDB(ctx)
-	var deleted uuid.UUID
+	var deleted model.CertificateSigningRequest
 	err := db.Raw(`
 		DELETE FROM certificate_signing_requests
 		WHERE org_id = CAST(@org_id AS uuid)
@@ -233,8 +233,8 @@ func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.
 	if err != nil {
 		return uuid.Nil, store.ErrorFromGormError(err)
 	}
-	if deleted != uuid.Nil {
-		return deleted, nil
+	if deleted.UID != uuid.Nil {
+		return deleted.UID, nil
 	}
 
 	var existing int64
