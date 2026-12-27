@@ -32,9 +32,8 @@ import (
 //   - ctx: context for the operation
 //   - orgId: organization ID
 //   - baseName: base name for the CSR (will be made unique with UUID suffix)
-//   - ownerKind: the kind of the resource that owns this CSR (e.g., "ImageBuild")
-//   - ownerName: the name of the resource that owns this CSR
-func (h *ServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, ownerKind string, ownerName string) (*crypto.EnrollmentCredential, domain.Status) {
+//   - owner: the resource that owns this CSR, such as an ImageBuild
+func (h *ServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, owner domain.OwnerRef) (*crypto.EnrollmentCredential, domain.Status) {
 	// Generate a new ECDSA P-256 key pair
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -69,8 +68,7 @@ func (h *ServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId
 		ApiVersion: domain.CertificateSigningRequestAPIVersion,
 		Kind:       domain.CertificateSigningRequestKind,
 		Metadata: domain.ObjectMeta{
-			Name:  &csrName,
-			Owner: util.SetResourceOwner(ownerKind, ownerName),
+			Name: &csrName,
 		},
 		Spec: domain.CertificateSigningRequestSpec{
 			Request:    csrPEM,
@@ -78,6 +76,8 @@ func (h *ServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId
 			Usages:     lo.ToPtr([]string{"clientAuth", "CA:false"}),
 		},
 	}
+
+	domain.SetOwner(&csrResource.Metadata, &owner)
 
 	// Submit the CSR directly through the service (bypassing sanitization, which is a
 	// transport-adapter concern): Owner is set above and must be preserved.

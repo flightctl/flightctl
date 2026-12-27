@@ -61,6 +61,10 @@ func TestToApiResourceReturnsUID(t *testing.T) {
 			r, err := (&EnrollmentRequest{Resource: resource}).ToApiResource()
 			return r.Metadata, err
 		}, uid.String()},
+		{"When a certificate signing request is converted it should return its UID", func() (domain.ObjectMeta, error) {
+			r, err := (&CertificateSigningRequest{Resource: resource}).ToApiResource()
+			return r.Metadata, err
+		}, uid.String()},
 		{"When a label sync mapping is converted it should return its id", func() (domain.ObjectMeta, error) {
 			r, err := (&LabelSyncMapping{ID: uid}).ToApiResource()
 			return r.Metadata, err
@@ -109,6 +113,9 @@ func TestNewModelIgnoresUIDOfRequest(t *testing.T) {
 		}},
 		{"When an enrollment request has a UID it should be ignored", func() (ResourceInterface, error) {
 			return NewEnrollmentRequestFromApiResource(&domain.EnrollmentRequest{Metadata: meta})
+		}},
+		{"When a certificate signing request has a UID it should be ignored", func() (ResourceInterface, error) {
+			return NewCertificateSigningRequestFromApiResource(&domain.CertificateSigningRequest{Metadata: meta})
 		}},
 		{"When a label sync mapping has a UID it should be ignored", func() (ResourceInterface, error) {
 			return NewLabelSyncMappingFromApiResource(&domain.LabelSyncMapping{Metadata: meta})

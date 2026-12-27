@@ -51,7 +51,7 @@ func newMockServiceHandler() *mockServiceHandler {
 	return &mockServiceHandler{}
 }
 
-func (m *mockServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, ownerKind string, ownerName string) (*crypto.EnrollmentCredential, v1beta1.Status) {
+func (m *mockServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, owner coredomain.OwnerRef) (*crypto.EnrollmentCredential, v1beta1.Status) {
 	if m.generateError != nil {
 		return nil, v1beta1.StatusInternalServerError(m.generateError.Error())
 	}

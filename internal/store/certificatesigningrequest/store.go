@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -138,6 +139,12 @@ func (s *CertificateSigningRequestStore) WithTransaction(ctx context.Context, fn
 func (s *CertificateSigningRequestStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
+	// AutoMigrate would rewrite the locked table to fill the new column.
+	if db.Migrator().HasTable("certificate_signing_requests") {
+		if err := schema.AddIdentityColumn(db, "certificate_signing_requests"); err != nil {
+			return err
+		}
+	}
 	if err := db.AutoMigrate(&model.CertificateSigningRequest{}); err != nil {
 		return err
 	}
@@ -264,18 +271,22 @@ func (s *CertificateSigningRequestStore) Mutate(ctx context.Context, orgId uuid.
 	})
 }
 
-func (s *CertificateSigningRequestStore) persistMutation(ctx context.Context, orgId uuid.UUID, name string, before *domain.CertificateSigningRequest, mutation store.ResourceMutation[domain.CertificateSigningRequest]) (bool, error) {
+func (s *CertificateSigningRequestStore) persistMutation(ctx context.Context, orgId uuid.UUID, _ string, before *domain.CertificateSigningRequest, mutation store.ResourceMutation[domain.CertificateSigningRequest]) (bool, error) {
 	if mutation.Resource() == nil || mutation.Resource().Status == nil {
 		return false, flterrors.ErrResourceIsNil
 	}
-	if before.Metadata.CreationTimestamp == nil {
+	uid, err := model.UIDFromAPI(before.Metadata.Uid)
+	if err != nil {
+		return false, err
+	}
+	if uid == uuid.Nil {
 		return false, flterrors.ErrResourceVersionConflict
 	}
 	record, err := certificateSigningRequestToModel(before, s.enrollmentSignerName)
 	if err != nil {
 		return false, err
 	}
-	record.OrgID = orgId
+	record.OrgID, record.UID = orgId, uid
 	proposed, err := certificateSigningRequestToModel(mutation.Resource(), s.enrollmentSignerName)
 	if err != nil {
 		return false, err
@@ -284,7 +295,7 @@ func (s *CertificateSigningRequestStore) persistMutation(ctx context.Context, or
 	if digest == nil && before.Status != nil && before.Status.Certificate != nil {
 		var stored model.CertificateSigningRequest
 		err := s.getDB(ctx).Select("certificate_digest").
-			Where("org_id = ? AND name = ? AND created_at = ?", orgId, name, *before.Metadata.CreationTimestamp).
+			Where("org_id = ? AND uid = ?", orgId, uid).
 			Take(&stored).Error
 		switch {
 		case err == nil:
@@ -312,7 +323,7 @@ func (s *CertificateSigningRequestStore) persistMutation(ctx context.Context, or
 		updates["annotations"] = proposed.Annotations
 	}
 	result := s.getDB(ctx).Model(record).
-		Where("org_id = ? AND name = ? AND created_at = ? AND (resource_version IS NULL OR resource_version = ?)", orgId, name, *before.Metadata.CreationTimestamp, lo.FromPtr(record.ResourceVersion)).
+		Where("org_id = ? AND uid = ? AND (resource_version IS NULL OR resource_version = ?)", orgId, uid, lo.FromPtr(record.ResourceVersion)).
 		Clauses(clause.Returning{}).Updates(updates)
 	if result.Error != nil {
 		return false, store.ErrorFromGormError(result.Error)

@@ -15,7 +15,7 @@ import (
 )
 
 type CertificateSigningRequest struct {
-	NamedResource
+	Resource
 
 	// The desired state of the certificate signing request, stored as opaque JSON object.
 	Spec *JSONField[domain.CertificateSigningRequestSpec] `gorm:"type:jsonb"`
@@ -49,12 +49,17 @@ func NewCertificateSigningRequestFromApiResource(resource *domain.CertificateSig
 		}
 		resourceVersion = &i
 	}
+	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, fmt.Errorf("invalid owner UID: %w", err)
+	}
 	return &CertificateSigningRequest{
-		NamedResource: NamedResource{
+		Resource: Resource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			Owner:           clonePtr(resource.Metadata.Owner),
+			OwnerUID:        ownerUID,
 			ResourceVersion: resourceVersion,
 		},
 		Spec:   MakeJSONField(resource.Spec),
@@ -99,10 +104,12 @@ func (csr *CertificateSigningRequest) ToApiResource(opts ...APIResourceOption) (
 		Kind:       domain.CertificateSigningRequestKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(csr.Name),
+			Uid:               UIDToAPI(csr.UID),
 			CreationTimestamp: lo.ToPtr(csr.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(csr.NamedResource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(csr.NamedResource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(csr.Resource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(csr.Resource.Annotations)),
 			Owner:             clonePtr(csr.Owner),
+			OwnerUid:          UIDToAPI(lo.FromPtr(csr.OwnerUID)),
 			ResourceVersion:   lo.Ternary(csr.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(csr.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,

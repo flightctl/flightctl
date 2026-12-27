@@ -7,6 +7,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/schema"
+	"gorm.io/gorm"
 )
 
 func (policies *PolicyStore) InitialMigration(ctx context.Context) error {
@@ -29,14 +30,20 @@ func (policies *PolicyStore) InitialMigration(ctx context.Context) error {
 			return fmt.Errorf("validate stored policy certificate names: %w", err)
 		}
 	}
-	if !db.Migrator().HasConstraint(policy, store.EnrollmentPolicyCredentialFK) {
-		if err := db.Exec(`ALTER TABLE enrollment_approval_policies
-			ADD CONSTRAINT ` + store.EnrollmentPolicyCredentialFK + `
-			FOREIGN KEY (org_id, certificate_name)
-			REFERENCES certificate_signing_requests (org_id, name) ON DELETE RESTRICT`).Error; err != nil {
-			return fmt.Errorf("validate policy references to enrollment credentials: %w", err)
-		}
-	}
+	return EnsureCredentialForeignKey(db)
+}
 
+// EnsureCredentialForeignKey adds the foreign key from the name of the
+// enrollment credential of a policy. It needs a unique index on the names.
+func EnsureCredentialForeignKey(db *gorm.DB) error {
+	if db.Migrator().HasConstraint(&model.EnrollmentApprovalPolicy{}, store.EnrollmentPolicyCredentialFK) {
+		return nil
+	}
+	if err := db.Exec(`ALTER TABLE enrollment_approval_policies
+		ADD CONSTRAINT ` + store.EnrollmentPolicyCredentialFK + `
+		FOREIGN KEY (org_id, certificate_name)
+		REFERENCES certificate_signing_requests (org_id, name) ON DELETE RESTRICT`).Error; err != nil {
+		return fmt.Errorf("validate policy references to enrollment credentials: %w", err)
+	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	csrstore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/util"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -68,7 +69,8 @@ var _ = Describe("Persisted creation timestamps", func() {
 	})
 
 	It("When generating an image enrollment credential it should publish a usable certificate", func() {
-		credential, status := service.GenerateEnrollmentCredential(suite.Ctx, suite.OrgID, "precision-image", "ImageBuild", "precision-build")
+		ownerUID := uuid.NewString()
+		credential, status := service.GenerateEnrollmentCredential(suite.Ctx, suite.OrgID, "precision-image", domain.OwnerRef{Kind: "ImageBuild", Name: "precision-build", UID: ownerUID})
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK))
 		Expect(credential).NotTo(BeNil())
 		_, err := fcrypto.ParseCertificatePEM(credential.CertificatePEM)
@@ -76,6 +78,7 @@ var _ = Describe("Persisted creation timestamps", func() {
 		loaded, status := service.GetCertificateSigningRequest(suite.Ctx, suite.OrgID, credential.CSRName)
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK))
 		Expect(loaded.Metadata.CreationTimestamp).To(Equal(&storedTime))
+		Expect(loaded.Metadata.OwnerUid).To(HaveValue(Equal(ownerUID)))
 		Expect(loaded.Status.Certificate).To(Equal(&credential.CertificatePEM))
 	})
 

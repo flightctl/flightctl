@@ -50,7 +50,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), orgID)).To(Succeed())
 		policies, err = policystore.NewStore(db, log)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{NamedResource: model.NamedResource{OrgID: orgID, Name: "credential"}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"})}).Error).To(Succeed())
+		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{Resource: model.Resource{OrgID: orgID, Name: "credential"}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"})}).Error).To(Succeed())
 	})
 	AfterEach(func() {
 		cancel()
@@ -134,8 +134,8 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 
 	It("When filtering by certificate name it should return only policies bound to that credential", func() {
 		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{
-			NamedResource: model.NamedResource{OrgID: orgID, Name: "other-credential"},
-			Spec:          model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"}),
+			Resource: model.Resource{OrgID: orgID, Name: "other-credential"},
+			Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"}),
 		}).Error).To(Succeed())
 
 		for _, policy := range []struct {
@@ -196,8 +196,8 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		Expect(saved.Spec.CertificateName).To(Equal("credential"))
 
 		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{
-			NamedResource: model.NamedResource{OrgID: other, Name: "42"},
-			Spec:          model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"}),
+			Resource: model.Resource{OrgID: other, Name: "42"},
+			Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"}),
 		}).Error).To(Succeed())
 		expectImmutableBinding(db.WithContext(ctx).Exec(`INSERT INTO enrollment_approval_policies (org_id, name, certificate_name, spec)
 			VALUES (?, 'numeric', '42', '{"certificateName":42}')`, other).Error)
@@ -511,7 +511,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 
 	It("When organizations share names it should isolate zero-organization mutations", func() {
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), uuid.Nil)).To(Succeed())
-		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{NamedResource: model.NamedResource{OrgID: uuid.Nil, Name: "credential"}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"})}).Error).To(Succeed())
+		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{Resource: model.Resource{OrgID: uuid.Nil, Name: "credential"}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"})}).Error).To(Succeed())
 		foreign, err := create("west", nil)
 		Expect(err).NotTo(HaveOccurred())
 		zero, _, err := mutatePolicy(ctx, policies, uuid.Nil, "west", func(_ *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentApprovalPolicy, error) {

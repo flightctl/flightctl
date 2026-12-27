@@ -112,8 +112,8 @@ func requireCurrentCredential(tx *gorm.DB, orgID uuid.UUID, metadata domain.Obje
 	// Hold a shared lock only during persistence so a concurrent revocation
 	// either invalidates this decision or can see the committed Device.
 	var credential model.CertificateSigningRequest
-	err := tx.Select("name").Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("org_id = ? AND name = ? AND created_at = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, metadata.Name, metadata.CreationTimestamp, metadata.ResourceVersion).
+	err := tx.Select("uid").Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("org_id = ? AND uid = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, domain.UIDOf(&metadata), metadata.ResourceVersion).
 		Take(&credential).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return flterrors.ErrResourceVersionConflict

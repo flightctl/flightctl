@@ -49,6 +49,9 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 	links := []struct{ table, column, uid string }{
 		{"dependency_refs", "fleet_uid", "(SELECT f.uid FROM fleets f WHERE f.org_id = r.org_id AND f.name = r.fleet_name)"},
 		{"enrollment_requests", "enrollment_policy_uid", "(SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')"},
+		{"certificate_signing_requests", "owner_uid", `CASE split_part(r.owner, '/', 1)
+			WHEN 'Device' THEN (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND 'Device/' || d.name = r.owner)
+			WHEN 'ImageBuild' THEN (SELECT b.uid FROM image_builds b WHERE b.org_id = r.org_id AND 'ImageBuild/' || b.name = r.owner) END`},
 		{"delta_prepares", "object_uid", `CASE r.kind
 			WHEN 'Fleet' THEN (SELECT f.uid FROM fleets f WHERE f.org_id = r.org_id AND f.name = r.name)
 			WHEN 'Device' THEN (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND d.name = r.name) END`},
@@ -66,6 +69,8 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 		expectLinked()
 		Expect(count("dependency_refs WHERE fleet_name = '' AND fleet_uid IS NULL")).NotTo(BeZero())
 		Expect(count("delta_prepares WHERE name = 'deleted' AND object_uid IS NULL")).NotTo(BeZero())
+		Expect(count("certificate_signing_requests WHERE owner = 'Device/deleted' AND owner_uid IS NULL")).NotTo(BeZero())
+		Expect(count("certificate_signing_requests WHERE owner = 'ImageBuild/os' AND owner_uid IS NOT NULL")).NotTo(BeZero())
 	})
 
 	It("When release-1.5 writes after the migration it should link the new rows", func() {
@@ -88,5 +93,11 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 		linked := count("dependency_refs WHERE fleet_uid IS NOT NULL")
 		exec(`DELETE FROM fleets WHERE name = 'edge'`)
 		Expect(count("dependency_refs WHERE fleet_uid IS NOT NULL")).To(Equal(linked))
+	})
+
+	It("When a policy uses a certificate signing request it should still refuse to delete the request", func() {
+		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
+		err := db.Exec(`DELETE FROM certificate_signing_requests WHERE name = 'installer'`).Error
+		Expect(store.IsEnrollmentPolicyCredentialFKViolation(err)).To(BeTrue(), "%v", err)
 	})
 })
