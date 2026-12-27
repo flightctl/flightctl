@@ -21,7 +21,7 @@ type TemplateVersion struct {
 	Organization    Organization            `gorm:"foreignKey:OrgID"`
 	Name            string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:3" selector:"metadata.name"`
 	FleetName       string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:2" selector:"metadata.owner"`
-	Fleet           Fleet                   `gorm:"foreignKey:OrgID,FleetName;references:OrgID,Name;constraint:OnDelete:CASCADE;"`
+	FleetUID        *uuid.UUID              `gorm:"type:uuid"`
 	Labels          JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
 	Annotations     JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.annotations,hidden,private"`
 	Generation      *int64
@@ -69,10 +69,15 @@ func NewTemplateVersionFromApiResource(resource *domain.TemplateVersion) (*Templ
 		}
 		resourceVersion = &i
 	}
+	fleetUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &TemplateVersion{
 		Name:            *resource.Metadata.Name,
 		Generation:      clonePtr(resource.Metadata.Generation),
 		FleetName:       ownerName,
+		FleetUID:        fleetUID,
 		Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 		Annotations:     lo.FromPtrOr(resource.Metadata.Annotations, make(map[string]string)),
 		Spec:            MakeJSONField(resource.Spec),
@@ -115,6 +120,7 @@ func (tv *TemplateVersion) ToApiResource(opts ...APIResourceOption) (*domain.Tem
 			Annotations:       lo.ToPtr(util.EnsureMap(tv.Annotations)),
 			Generation:        clonePtr(tv.Generation),
 			Owner:             util.SetResourceOwner(domain.FleetKind, tv.FleetName),
+			OwnerUid:          UIDToAPI(lo.FromPtr(tv.FleetUID)),
 			ResourceVersion:   lo.Ternary(tv.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(tv.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,
@@ -185,6 +191,12 @@ func (tv *TemplateVersion) GetOwner() *string {
 }
 
 func (tv *TemplateVersion) SetOwner(owner *string) {}
+
+func (tv *TemplateVersion) GetOwnerUID() *uuid.UUID {
+	return nil
+}
+
+func (tv *TemplateVersion) SetOwnerUID(uid *uuid.UUID) {}
 
 func (tv *TemplateVersion) GetLabels() JSONMap[string, string] {
 	return tv.Labels

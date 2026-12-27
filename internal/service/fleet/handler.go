@@ -201,7 +201,7 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 			current.Metadata.Annotations = fleet.Metadata.Annotations
 		}
 		if fleet.Metadata.Owner != nil {
-			current.Metadata.Owner = fleet.Metadata.Owner
+			current.Metadata.Owner, current.Metadata.OwnerUid = fleet.Metadata.Owner, fleet.Metadata.OwnerUid
 		}
 		return pruneFleetLifecycleOnCurrent(h.log, current)
 	})
@@ -249,7 +249,7 @@ func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId 
 			current.Metadata.Annotations = fleet.Metadata.Annotations
 		}
 		if fleet.Metadata.Owner != nil {
-			current.Metadata.Owner = fleet.Metadata.Owner
+			current.Metadata.Owner, current.Metadata.OwnerUid = fleet.Metadata.Owner, fleet.Metadata.OwnerUid
 		}
 		return pruneFleetLifecycleOnCurrent(h.log, current)
 	})
@@ -556,6 +556,6 @@ func (h *ServiceHandler) callbackFleetDeleted(ctx context.Context, resourceKind 
 	h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
 }
 
-func (h *ServiceHandler) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
-	return h.store.UnsetOwner(ctx, store.DB(ctx, nil), orgId, owner)
+func (h *ServiceHandler) UnsetOwner(ctx context.Context, orgId, ownerUID uuid.UUID) error {
+	return h.store.UnsetOwner(ctx, store.DB(ctx, nil), orgId, ownerUID)
 }

@@ -83,6 +83,10 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 			return err
 		}
 
+		if err := linkSmallTables(tx.WithContext(ctx)); err != nil {
+			return err
+		}
+
 		if dryRun {
 			return ErrDryRunComplete
 		}

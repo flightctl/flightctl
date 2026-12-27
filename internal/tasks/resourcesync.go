@@ -269,10 +269,10 @@ func (r *ResourceSync) SyncFleets(ctx context.Context, log logrus.FieldLogger, o
 		rs.Status.Conditions = []domain.Condition{}
 	}
 
-	owner := util.SetResourceOwner(domain.ResourceSyncKind, resourceName)
+	owner := domain.OwnerRef{Kind: domain.ResourceSyncKind, Name: resourceName, UID: lo.FromPtr(rs.Metadata.Uid)}
 
 	// Validate that no fleet names conflict with fleets owned by other ResourceSyncs
-	if err := r.validateFleetNameConflicts(ctx, orgId, fleets, *owner); err != nil {
+	if err := r.validateFleetNameConflicts(ctx, orgId, fleets, owner); err != nil {
 		validateErr := fmt.Errorf("resource %s: error: %w", resourceName, err)
 		log.Error(validateErr)
 		domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", validateErr)
@@ -283,7 +283,7 @@ func (r *ResourceSync) SyncFleets(ctx context.Context, log logrus.FieldLogger, o
 
 	listParams := domain.ListFleetsParams{
 		Limit:         lo.ToPtr(int32(100)),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *owner)),
+		FieldSelector: lo.ToPtr("metadata.owner=" + util.ResourceOwner(owner.Kind, owner.Name)),
 	}
 	for {
 		var listRes *domain.FleetList
@@ -295,7 +295,9 @@ func (r *ResourceSync) SyncFleets(ctx context.Context, log logrus.FieldLogger, o
 			domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", listErr)
 			return listErr
 		}
-		fleetsPreOwned = append(fleetsPreOwned, listRes.Items...)
+		fleetsPreOwned = append(fleetsPreOwned, lo.Filter(listRes.Items, func(item domain.Fleet, _ int) bool {
+			return owner.Owns(item.Metadata.Owner, item.Metadata.OwnerUid)
+		})...)
 		if listRes.Metadata.Continue == nil {
 			break
 		}
@@ -305,7 +307,7 @@ func (r *ResourceSync) SyncFleets(ctx context.Context, log logrus.FieldLogger, o
 	fleetsToRemove := fleetsDelta(fleetsPreOwned, fleets)
 
 	log.Infof("Resource %s: applying %d fleets ", resourceName, len(fleets))
-	createUpdateErr := r.createOrUpdateMultiple(ctx, orgId, owner, fleets...)
+	createUpdateErr := r.createOrUpdateMultiple(ctx, orgId, &owner, fleets...)
 	if errors.Is(createUpdateErr, flterrors.ErrUpdatingResourceWithOwnerNotAllowed) {
 		log.Errorf("one or more fleets are managed by a different resource. %v", createUpdateErr)
 	}
@@ -330,7 +332,7 @@ func (r *ResourceSync) SyncFleets(ctx context.Context, log logrus.FieldLogger, o
 	return nil
 }
 
-func (r *ResourceSync) createOrUpdateMultiple(ctx context.Context, orgId uuid.UUID, owner *string, resources ...*domain.Fleet) error {
+func (r *ResourceSync) createOrUpdateMultiple(ctx context.Context, orgId uuid.UUID, owner *domain.OwnerRef, resources ...*domain.Fleet) error {
 	var errs []error
 	for _, resource := range resources {
 		// Sanitize the untrusted YAML and claim ownership before the single trusted
@@ -343,7 +345,7 @@ func (r *ResourceSync) createOrUpdateMultiple(ctx context.Context, orgId uuid.UU
 			fleetToUpdate.Spec.Template.Metadata = &templateMetaCopy
 		}
 		fleetservice.SanitizeFleet(&fleetToUpdate)
-		fleetToUpdate.Metadata.Owner = owner
+		domain.SetOwner(&fleetToUpdate.Metadata, owner)
 		_, status := r.fleetSvc.ReplaceFleet(ctx, orgId, *resource.Metadata.Name, fleetToUpdate, false)
 		if status.Code != http.StatusOK && status.Code != http.StatusCreated {
 			if status.Message == flterrors.ErrUpdatingResourceWithOwnerNotAllowed.Error() {
@@ -598,7 +600,7 @@ func isValidFile(filename string) bool {
 	return false
 }
 
-func (r *ResourceSync) validateFleetNameConflicts(ctx context.Context, orgId uuid.UUID, fleets []*domain.Fleet, owner string) error {
+func (r *ResourceSync) validateFleetNameConflicts(ctx context.Context, orgId uuid.UUID, fleets []*domain.Fleet, owner domain.OwnerRef) error {
 	var conflictingFleets []string
 
 	for _, fleet := range fleets {
@@ -607,7 +609,7 @@ func (r *ResourceSync) validateFleetNameConflicts(ctx context.Context, orgId uui
 		existingFleet, status := r.fleetSvc.GetFleet(ctx, orgId, fleetName, domain.GetFleetParams{})
 		if status.Code == http.StatusOK {
 			// Fleet exists - check if it's owned by a different ResourceSync
-			if existingFleet.Metadata.Owner != nil && *existingFleet.Metadata.Owner != owner {
+			if existingFleet.Metadata.Owner != nil && !owner.Owns(existingFleet.Metadata.Owner, existingFleet.Metadata.OwnerUid) {
 				conflictingFleets = append(conflictingFleets, fleetName)
 			}
 		} else if status.Code != http.StatusNotFound {
@@ -714,10 +716,10 @@ func (r *ResourceSync) SyncCatalogs(ctx context.Context, log logrus.FieldLogger,
 		rs.Status.Conditions = []domain.Condition{}
 	}
 
-	owner := util.SetResourceOwner(domain.ResourceSyncKind, resourceName)
+	owner := domain.OwnerRef{Kind: domain.ResourceSyncKind, Name: resourceName, UID: lo.FromPtr(rs.Metadata.Uid)}
 
 	// Validate name conflicts
-	if err := r.validateCatalogNameConflicts(ctx, orgId, catalogs, *owner); err != nil {
+	if err := r.validateCatalogNameConflicts(ctx, orgId, catalogs, owner); err != nil {
 		validateErr := fmt.Errorf("resource %s: error: %w", resourceName, err)
 		log.Error(validateErr)
 		domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", validateErr)
@@ -728,7 +730,7 @@ func (r *ResourceSync) SyncCatalogs(ctx context.Context, log logrus.FieldLogger,
 	catalogsPreOwned := make([]domain.Catalog, 0)
 	listParams := domain.ListCatalogsParams{
 		Limit:         lo.ToPtr(int32(100)),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *owner)),
+		FieldSelector: lo.ToPtr("metadata.owner=" + util.ResourceOwner(owner.Kind, owner.Name)),
 	}
 	for {
 		listRes, status := r.catalogSvc.ListCatalogs(ctx, orgId, listParams)
@@ -738,7 +740,9 @@ func (r *ResourceSync) SyncCatalogs(ctx context.Context, log logrus.FieldLogger,
 			domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", err)
 			return nil, err
 		}
-		catalogsPreOwned = append(catalogsPreOwned, listRes.Items...)
+		catalogsPreOwned = append(catalogsPreOwned, lo.Filter(listRes.Items, func(item domain.Catalog, _ int) bool {
+			return owner.Owns(item.Metadata.Owner, item.Metadata.OwnerUid)
+		})...)
 		if listRes.Metadata.Continue == nil {
 			break
 		}
@@ -749,7 +753,7 @@ func (r *ResourceSync) SyncCatalogs(ctx context.Context, log logrus.FieldLogger,
 
 	if len(catalogs) > 0 {
 		log.Infof("Resource %s: applying %d catalogs", resourceName, len(catalogs))
-		createUpdateErr := r.createOrUpdateCatalogs(ctx, orgId, owner, catalogs...)
+		createUpdateErr := r.createOrUpdateCatalogs(ctx, orgId, &owner, catalogs...)
 		if errors.Is(createUpdateErr, flterrors.ErrUpdatingResourceWithOwnerNotAllowed) {
 			log.Errorf("one or more catalogs are managed by a different resource. %v", createUpdateErr)
 		}
@@ -764,14 +768,14 @@ func (r *ResourceSync) SyncCatalogs(ctx context.Context, log logrus.FieldLogger,
 	return toRemove, nil
 }
 
-func (r *ResourceSync) createOrUpdateCatalogs(ctx context.Context, orgId uuid.UUID, owner *string, resources ...*domain.Catalog) error {
+func (r *ResourceSync) createOrUpdateCatalogs(ctx context.Context, orgId uuid.UUID, owner *domain.OwnerRef, resources ...*domain.Catalog) error {
 	var errs []error
 	for _, resource := range resources {
 		// See createOrUpdateMultiple: sanitize + claim ownership before the single
 		// write to avoid a double DB write and a transient unowned window.
 		catalogToUpdate := *resource
 		catalogservice.SanitizeCatalog(&catalogToUpdate)
-		catalogToUpdate.Metadata.Owner = owner
+		domain.SetOwner(&catalogToUpdate.Metadata, owner)
 		_, status := r.catalogSvc.ReplaceCatalog(ctx, orgId, *resource.Metadata.Name, catalogToUpdate, false)
 		if status.Code != http.StatusOK && status.Code != http.StatusCreated {
 			if status.Message == flterrors.ErrUpdatingResourceWithOwnerNotAllowed.Error() {
@@ -802,13 +806,13 @@ func catalogsDelta(owned []domain.Catalog, newOwned []*domain.Catalog) []string 
 	return toRemove
 }
 
-func (r *ResourceSync) validateCatalogNameConflicts(ctx context.Context, orgId uuid.UUID, catalogs []*domain.Catalog, owner string) error {
+func (r *ResourceSync) validateCatalogNameConflicts(ctx context.Context, orgId uuid.UUID, catalogs []*domain.Catalog, owner domain.OwnerRef) error {
 	var conflicts []string
 	for _, catalog := range catalogs {
 		name := *catalog.Metadata.Name
 		existing, status := r.catalogSvc.GetCatalog(ctx, orgId, name)
 		if status.Code == http.StatusOK {
-			if existing.Metadata.Owner != nil && *existing.Metadata.Owner != owner {
+			if existing.Metadata.Owner != nil && !owner.Owns(existing.Metadata.Owner, existing.Metadata.OwnerUid) {
 				conflicts = append(conflicts, name)
 			}
 		} else if status.Code != http.StatusNotFound {
@@ -835,10 +839,10 @@ func (r *ResourceSync) SyncCatalogItems(ctx context.Context, log logrus.FieldLog
 		rs.Status.Conditions = []domain.Condition{}
 	}
 
-	owner := util.SetResourceOwner(domain.ResourceSyncKind, resourceName)
+	owner := domain.OwnerRef{Kind: domain.ResourceSyncKind, Name: resourceName, UID: lo.FromPtr(rs.Metadata.Uid)}
 
 	// Validate item conflicts (includes cross-RS parent guard)
-	if err := r.validateCatalogItemConflicts(ctx, orgId, items, *owner); err != nil {
+	if err := r.validateCatalogItemConflicts(ctx, orgId, items, owner); err != nil {
 		validateErr := fmt.Errorf("resource %s: error: %w", resourceName, err)
 		log.Error(validateErr)
 		domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", validateErr)
@@ -849,7 +853,7 @@ func (r *ResourceSync) SyncCatalogItems(ctx context.Context, log logrus.FieldLog
 	itemsPreOwned := make([]domain.CatalogItem, 0)
 	listParams := domain.ListAllCatalogItemsParams{
 		Limit:         lo.ToPtr(int32(100)),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *owner)),
+		FieldSelector: lo.ToPtr("metadata.owner=" + util.ResourceOwner(owner.Kind, owner.Name)),
 	}
 	for {
 		listRes, status := r.catalogSvc.ListAllCatalogItems(ctx, orgId, listParams)
@@ -859,7 +863,9 @@ func (r *ResourceSync) SyncCatalogItems(ctx context.Context, log logrus.FieldLog
 			domain.SetStatusConditionByError(&rs.Status.Conditions, domain.ConditionTypeResourceSyncSynced, "success", "fail", err)
 			return nil, err
 		}
-		itemsPreOwned = append(itemsPreOwned, listRes.Items...)
+		itemsPreOwned = append(itemsPreOwned, lo.Filter(listRes.Items, func(item domain.CatalogItem, _ int) bool {
+			return owner.Owns(item.Metadata.Owner, item.Metadata.OwnerUid)
+		})...)
 		if listRes.Metadata.Continue == nil {
 			break
 		}
@@ -870,7 +876,7 @@ func (r *ResourceSync) SyncCatalogItems(ctx context.Context, log logrus.FieldLog
 
 	if len(items) > 0 {
 		log.Infof("Resource %s: applying %d catalog items", resourceName, len(items))
-		createUpdateErr := r.createOrUpdateCatalogItems(ctx, orgId, owner, items...)
+		createUpdateErr := r.createOrUpdateCatalogItems(ctx, orgId, &owner, items...)
 		if errors.Is(createUpdateErr, flterrors.ErrUpdatingResourceWithOwnerNotAllowed) {
 			log.Errorf("one or more catalog items are managed by a different resource. %v", createUpdateErr)
 		}
@@ -885,14 +891,14 @@ func (r *ResourceSync) SyncCatalogItems(ctx context.Context, log logrus.FieldLog
 	return toRemove, nil
 }
 
-func (r *ResourceSync) createOrUpdateCatalogItems(ctx context.Context, orgId uuid.UUID, owner *string, items ...*domain.CatalogItem) error {
+func (r *ResourceSync) createOrUpdateCatalogItems(ctx context.Context, orgId uuid.UUID, owner *domain.OwnerRef, items ...*domain.CatalogItem) error {
 	var errs []error
 	for _, item := range items {
 		// See createOrUpdateMultiple: sanitize + claim ownership before the single
 		// write to avoid a double DB write and a transient unowned window.
 		itemToUpdate := *item
 		catalogservice.SanitizeCatalogItem(&itemToUpdate)
-		itemToUpdate.Metadata.Owner = owner
+		domain.SetCatalogItemOwner(&itemToUpdate.Metadata, owner)
 		_, status := r.catalogSvc.ReplaceCatalogItem(ctx, orgId, item.Metadata.Catalog, *item.Metadata.Name, itemToUpdate, false)
 		if status.Code != http.StatusOK && status.Code != http.StatusCreated {
 			if status.Message == flterrors.ErrUpdatingResourceWithOwnerNotAllowed.Error() {
@@ -965,18 +971,18 @@ func catalogItemsDelta(owned []domain.CatalogItem, newOwned []*domain.CatalogIte
 	return toRemove
 }
 
-func (r *ResourceSync) validateCatalogItemConflicts(ctx context.Context, orgId uuid.UUID, items []*domain.CatalogItem, owner string) error {
+func (r *ResourceSync) validateCatalogItemConflicts(ctx context.Context, orgId uuid.UUID, items []*domain.CatalogItem, owner domain.OwnerRef) error {
 	var conflicts []string
 	var parentConflicts []string
 
-	catalogOwners := make(map[string]*string)
+	parentCatalogs := make(map[string]*domain.Catalog)
 	catalogOwnerChecked := make(map[string]bool)
 
 	for _, item := range items {
 		// Check item-level ownership conflict
 		existing, status := r.catalogSvc.GetCatalogItem(ctx, orgId, item.Metadata.Catalog, *item.Metadata.Name)
 		if status.Code == http.StatusOK {
-			if existing.Metadata.Owner != nil && *existing.Metadata.Owner != owner {
+			if existing.Metadata.Owner != nil && !owner.Owns(existing.Metadata.Owner, existing.Metadata.OwnerUid) {
 				conflicts = append(conflicts, fmt.Sprintf("%s/%s", item.Metadata.Catalog, *item.Metadata.Name))
 			}
 		} else if status.Code != http.StatusNotFound {
@@ -989,14 +995,14 @@ func (r *ResourceSync) validateCatalogItemConflicts(ctx context.Context, orgId u
 			catalogOwnerChecked[catalogName] = true
 			catalog, catStatus := r.catalogSvc.GetCatalog(ctx, orgId, catalogName)
 			if catStatus.Code == http.StatusOK {
-				catalogOwners[catalogName] = catalog.Metadata.Owner
+				parentCatalogs[catalogName] = catalog
 			} else if catStatus.Code != http.StatusNotFound {
 				return fmt.Errorf("failed to check existing catalog '%s': %s", catalogName, catStatus.Message)
 			}
 		}
-		if parentOwner, ok := catalogOwners[catalogName]; ok && parentOwner != nil && *parentOwner != owner {
+		if parent := parentCatalogs[catalogName]; parent != nil && parent.Metadata.Owner != nil && !owner.Owns(parent.Metadata.Owner, parent.Metadata.OwnerUid) {
 			parentConflicts = append(parentConflicts, fmt.Sprintf("%s/%s (Catalog %s owned by %s)",
-				item.Metadata.Catalog, *item.Metadata.Name, catalogName, *parentOwner))
+				item.Metadata.Catalog, *item.Metadata.Name, catalogName, *parent.Metadata.Owner))
 		}
 	}
 	if len(conflicts) > 0 {

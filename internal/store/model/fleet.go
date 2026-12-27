@@ -43,6 +43,10 @@ func NewFleetFromApiResource(resource *domain.Fleet) (*Fleet, error) {
 		}
 		resourceVersion = &i
 	}
+	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &Fleet{
 		Resource: Resource{
 			Name:            *resource.Metadata.Name,
@@ -50,6 +54,7 @@ func NewFleetFromApiResource(resource *domain.Fleet) (*Fleet, error) {
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			Generation:      clonePtr(resource.Metadata.Generation),
 			Owner:           clonePtr(resource.Metadata.Owner),
+			OwnerUID:        ownerUID,
 			ResourceVersion: resourceVersion,
 		},
 		Spec:   MakeJSONField(resource.Spec),
@@ -93,6 +98,7 @@ func (f *Fleet) ToApiResource(opts ...APIResourceOption) (*domain.Fleet, error) 
 			Annotations:       lo.ToPtr(util.EnsureMap(f.Resource.Annotations)),
 			Generation:        clonePtr(f.Generation),
 			Owner:             clonePtr(f.Owner),
+			OwnerUid:          UIDToAPI(lo.FromPtr(f.OwnerUID)),
 			ResourceVersion:   lo.Ternary(f.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(f.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,

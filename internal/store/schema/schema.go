@@ -138,6 +138,7 @@ type DeleteRule string
 const (
 	SetNull DeleteRule = "SET NULL"
 	Cascade DeleteRule = "CASCADE"
+	Refuse  DeleteRule = "NO ACTION"
 )
 
 // ForeignKey refers from a column to the UID of a row in the parent table.
@@ -269,4 +270,33 @@ func FillReference(db *gorm.DB, reference Reference) error {
 		}
 	}
 	return nil
+}
+
+// EnsureReference fills the UID in the existing rows and adds the index, the
+// foreign key, and the trigger for it. The reference must have one target, and
+// its column must exist.
+func EnsureReference(db *gorm.DB, reference Reference, onDelete DeleteRule) error {
+	if err := FillReference(db, reference); err != nil {
+		return err
+	}
+	if reference.Required {
+		if err := db.Exec("ALTER TABLE " + reference.Table + " ALTER COLUMN " + reference.Column + " SET NOT NULL").Error; err != nil {
+			return err
+		}
+	}
+	suffix := reference.Table + "_" + reference.Column
+	if err := EnsureIndex(db, Index{Name: "idx_" + suffix, Table: reference.Table, Columns: []string{reference.Column}}, false); err != nil {
+		return err
+	}
+	key := ForeignKey{
+		Name:     "fk_" + strings.TrimSuffix(suffix, "_uid"),
+		Table:    reference.Table,
+		Column:   reference.Column,
+		Parent:   reference.Targets[0].Table,
+		OnDelete: onDelete,
+	}
+	if err := EnsureForeignKey(db, key); err != nil {
+		return err
+	}
+	return EnsureReferenceTrigger(db, reference)
 }

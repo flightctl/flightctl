@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"gorm.io/gorm"
 )
 
@@ -16,6 +17,7 @@ type NamedResource struct {
 	Organization    Organization            `gorm:"foreignKey:OrgID"`
 	Name            string                  `gorm:"primaryKey;index:,composite:org_name,priority:2" selector:"metadata.name"`
 	Owner           *string                 `gorm:"index:owner_idx" selector:"metadata.owner"`
+	OwnerUID        *uuid.UUID              `gorm:"-" json:"-"`
 	Labels          JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
 	Annotations     JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.annotations,hidden,private"`
 	Generation      *int64
@@ -48,11 +50,13 @@ func (r *NamedResource) GetGeneration() *int64                    { return r.Gen
 func (r *NamedResource) SetGeneration(generation *int64)          { r.Generation = generation }
 func (r *NamedResource) GetOwner() *string                        { return r.Owner }
 func (r *NamedResource) SetOwner(owner *string)                   { r.Owner = owner }
+func (r *NamedResource) GetOwnerUID() *uuid.UUID                  { return nil }
+func (r *NamedResource) SetOwnerUID(*uuid.UUID)                   {}
 func (r *NamedResource) GetLabels() JSONMap[string, string]       { return r.Labels }
 func (r *NamedResource) SetLabels(labels JSONMap[string, string]) { r.Labels = labels }
 func (r *NamedResource) GetAnnotations() JSONMap[string, string]  { return r.Annotations }
 func (r *NamedResource) SetAnnotations(a JSONMap[string, string]) { r.Annotations = a }
 func (r *NamedResource) GetTimestamp() time.Time                  { return r.CreatedAt }
 func (r *NamedResource) GetNonNilFieldsFromResource() []string {
-	return r.resource().GetNonNilFieldsFromResource()
+	return lo.Without(r.resource().GetNonNilFieldsFromResource(), "owner_uid")
 }

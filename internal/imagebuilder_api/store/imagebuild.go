@@ -11,7 +11,6 @@ import (
 	flightctlstore "github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/schema"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -293,9 +292,8 @@ func (s *imageBuildStore) Delete(ctx context.Context, orgId uuid.UUID, name stri
 			return err
 		}
 
-		// Delete related ImageExports first (cascading delete using owner field)
-		owner := util.ResourceOwner(string(domain.ResourceKindImageBuild), name)
-		result = tx.Unscoped().Where("org_id = ? AND owner = ?", orgId, owner).Delete(&ImageExport{})
+		// Delete related ImageExports first (cascading delete using owner UID)
+		result = tx.Unscoped().Where("org_id = ? AND owner_uid = ?", orgId, m.UID).Delete(&ImageExport{})
 		if result.Error != nil {
 			return flightctlstore.ErrorFromGormError(result.Error)
 		}

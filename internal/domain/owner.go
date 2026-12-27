@@ -14,11 +14,28 @@ type OwnerRef struct {
 
 // SetOwner writes the name and the UID of the owner together. A nil owner clears both.
 func SetOwner(meta *ObjectMeta, owner *OwnerRef) {
-	meta.Owner, meta.OwnerUid = nil, nil
-	if owner != nil {
-		meta.Owner = util.SetResourceOwner(owner.Kind, owner.Name)
-		meta.OwnerUid = lo.EmptyableToPtr(owner.UID)
+	meta.Owner, meta.OwnerUid = owner.fields()
+}
+
+// SetCatalogItemOwner is SetOwner for the metadata of a catalog item.
+func SetCatalogItemOwner(meta *CatalogItemMeta, owner *OwnerRef) {
+	meta.Owner, meta.OwnerUid = owner.fields()
+}
+
+func (o *OwnerRef) fields() (owner, ownerUID *string) {
+	if o == nil {
+		return nil, nil
 	}
+	return util.SetResourceOwner(o.Kind, o.Name), lo.EmptyableToPtr(o.UID)
+}
+
+// Owns reports whether o is the owner in the metadata of a resource. It compares
+// the names only if the resource has no owner UID.
+func (o OwnerRef) Owns(owner, ownerUID *string) bool {
+	if ownerUID != nil {
+		return *ownerUID == o.UID
+	}
+	return owner != nil && *owner == util.ResourceOwner(o.Kind, o.Name)
 }
 
 // OwnerOf returns the owner of a resource, or nil if it has none.

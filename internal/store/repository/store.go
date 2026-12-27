@@ -198,9 +198,9 @@ func (s *RepositoryStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, res
 
 func (s *RepositoryStore) GetFleetRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.FleetList, error) {
 	db := s.getDB(ctx)
-	referring := db.Model(&model.FleetRepository{}).Select("fleet_name").Where("repository_org_id = ? AND repository_name = ? AND fleet_org_id = ?", orgId, name, orgId)
+	referring := db.Model(&model.FleetRepository{}).Select("fleet_uid").Where("repository_org_id = ? AND repository_name = ?", orgId, name)
 	var fleets []model.Fleet
-	if err := db.Where("org_id = ? AND name IN (?)", orgId, referring).Find(&fleets).Error; err != nil {
+	if err := db.Where("org_id = ? AND uid IN (?)", orgId, referring).Find(&fleets).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	fleetList, _ := model.FleetsToApiResource(fleets, nil, nil)

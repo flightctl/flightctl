@@ -238,6 +238,32 @@ var _ = Describe("Schema helpers", func() {
 			Expect(queryString(`SELECT status_uid::text FROM children`)).To(Equal(parentUID(orgA, "two")))
 		})
 
+		It("When the organization is in another column it should look there", func() {
+			exec(`ALTER TABLE children ADD COLUMN parent_org uuid`)
+			Expect(schema.EnsureReferenceTrigger(db, schema.Reference{
+				Table: "children", Column: "parent_uid", NameColumn: "parent_name", OrgColumn: "parent_org",
+				Targets: []schema.Target{{Table: "parents", Name: schema.NameIn("parent_name")}},
+			})).To(Succeed())
+			exec(`INSERT INTO children (id, org_id, parent_org, parent_name) VALUES (1, ?, ?, 'one')`, orgA, orgB)
+			Expect(queryString(`SELECT parent_uid::text FROM children`)).To(Equal(parentUID(orgB, "one")))
+		})
+
+		It("When a reference is complete it should fill old rows and add the index, the key, and the trigger", func() {
+			exec(`INSERT INTO children (id, org_id, parent_name) VALUES (1, ?, 'one')`, orgA)
+			reference := schema.Reference{
+				Table: "children", Column: "parent_uid", NameColumn: "parent_name", Required: true,
+				Targets: []schema.Target{{Table: "parents", Name: schema.NameIn("parent_name")}},
+			}
+			twice(func() error { return schema.EnsureReference(db, reference, schema.Refuse) })
+
+			Expect(queryString(`SELECT parent_uid::text FROM children WHERE id = 1`)).To(Equal(parentUID(orgA, "one")))
+			Expect(queryString(`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_children_parent_uid'`)).To(HaveSuffix("(parent_uid)"))
+			Expect(db.Exec(`DELETE FROM parents WHERE org_id = ? AND name = 'one'`, orgA).Error).To(MatchError(gorm.ErrForeignKeyViolated))
+			Expect(db.Exec(`UPDATE children SET parent_uid = NULL`).Error).To(MatchError(ContainSubstring("null value")))
+			exec(`INSERT INTO children (id, org_id, parent_name) VALUES (2, ?, 'two')`, orgA)
+			Expect(queryString(`SELECT parent_uid::text FROM children WHERE id = 2`)).To(Equal(parentUID(orgA, "two")))
+		})
+
 		It("When existing rows are filled it should link them in their organization", func() {
 			exec(`ALTER TABLE children DISABLE TRIGGER USER`)
 			exec(`INSERT INTO children (id, org_id, owner) VALUES (1, ?, 'Parent/one'), (2, ?, 'Parent/one'), (3, ?, 'Parent/only-b')`, orgA, orgB, orgA)

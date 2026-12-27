@@ -567,7 +567,10 @@ var _ = Describe("FleetStore create", func() {
 		})
 
 		It("List with owner param", func() {
-			owner := "owner"
+			testutil.CreateTestResourceSyncs(ctx, 1, resourceSyncStore, orgId)
+			resourceSync, err := resourceSyncStore.Get(ctx, orgId, "myresourcesync-1")
+			Expect(err).ToNot(HaveOccurred())
+			owner := "ResourceSync/myresourcesync-1"
 			listParams := store.ListParams{
 				Limit: 100,
 				FieldSelector: selector.NewFieldSelectorFromMapOrDie(
@@ -596,7 +599,7 @@ var _ = Describe("FleetStore create", func() {
 				Expect(*fleets.Items[i].Metadata.Owner).To(Equal(owner))
 			}
 
-			err = fleetStore.UnsetOwner(ctx, nil, orgId, owner)
+			err = fleetStore.UnsetOwner(ctx, nil, orgId, uuid.MustParse(*resourceSync.Metadata.Uid))
 			Expect(err).ToNot(HaveOccurred())
 
 			fleet, err = fleetStore.Get(ctx, orgId, "myfleet-1")

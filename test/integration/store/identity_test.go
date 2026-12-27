@@ -44,6 +44,17 @@ var identifiedByUID = []struct{ table, uid, names string }{
 	{"image_promotions", "uid", "org_id, name"},
 }
 
+// linkedByUID lists the references to these tables.
+var linkedByUID = []struct{ table, column, parent, onDelete string }{
+	{"fleets", "owner_uid", "resource_syncs", " ON DELETE SET NULL"},
+	{"catalogs", "owner_uid", "resource_syncs", " ON DELETE SET NULL"},
+	{"catalog_items", "owner_uid", "resource_syncs", " ON DELETE SET NULL"},
+	{"catalog_items", "catalog_uid", "catalogs", ""},
+	{"template_versions", "fleet_uid", "fleets", " ON DELETE CASCADE"},
+	{"fleet_repos", "fleet_uid", "fleets", " ON DELETE CASCADE"},
+	{"image_exports", "owner_uid", "image_builds", " ON DELETE SET NULL"},
+}
+
 var _ = Describe("Identity of resources", func() {
 	var (
 		log        *logrus.Logger
@@ -85,11 +96,18 @@ var _ = Describe("Identity of resources", func() {
 			Expect(queryStrings(`SELECT indexdef FROM pg_indexes WHERE tablename = ? AND indexdef LIKE 'CREATE UNIQUE INDEX %'`, expected.table)).
 				To(ContainElement(HaveSuffix("USING btree ("+expected.names+")")), expected.table)
 		}
-		Expect(queryStrings(`SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f' AND confrelid = 'fleets'::regclass ORDER BY 1`)).
-			To(Equal([]string{
-				"fk_fleet_repos_fleet FOREIGN KEY (fleet_org_id, fleet_name) REFERENCES fleets(org_id, name) ON DELETE CASCADE",
-				"fk_template_versions_fleet FOREIGN KEY (org_id, fleet_name) REFERENCES fleets(org_id, name) ON DELETE CASCADE",
-			}))
+		keys := []string{}
+		for _, link := range linkedByUID {
+			keys = append(keys, fmt.Sprintf("%s: FOREIGN KEY (%s) REFERENCES %s(uid) ON UPDATE CASCADE%s", link.table, link.column, link.parent, link.onDelete))
+			Expect(queryStrings(`SELECT indexdef FROM pg_indexes WHERE tablename = ?`, link.table)).
+				To(ContainElement(HaveSuffix("USING btree ("+link.column+")")), link.table)
+			Expect(queryStrings(`SELECT is_nullable::text FROM information_schema.columns WHERE table_name = ? AND column_name = ?`, link.table, link.column)).
+				To(Equal([]string{lo.Ternary(link.column == "owner_uid", "YES", "NO")}), link.table)
+		}
+		Expect(queryStrings(`SELECT conrelid::regclass || ': ' || pg_get_constraintdef(oid) FROM pg_constraint
+			WHERE contype = 'f' AND confrelid = ANY(ARRAY['fleets', 'catalogs', 'resource_syncs', 'image_builds']::regclass[])`)).To(ConsistOf(keys))
+		Expect(queryStrings(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f' AND conrelid = 'catalog_items'::regclass`)).
+			To(ContainElement("FOREIGN KEY (org_id) REFERENCES organizations(id)"))
 	}
 
 	It("When a database is new it should identify each resource by UID and keep names unique", func() {
@@ -105,6 +123,11 @@ var _ = Describe("Identity of resources", func() {
 			GinkgoHelper()
 			Expect(ddl.Exec(sql, args...).Error).To(Succeed(), sql)
 		}
+		for _, link := range linkedByUID {
+			exec(fmt.Sprintf(`DROP FUNCTION set_%[1]s_%[2]s CASCADE`, link.table, link.column))
+			exec(fmt.Sprintf(`ALTER TABLE %[1]s DROP COLUMN %[2]s`, link.table, link.column))
+		}
+		exec(`ALTER TABLE catalog_items DROP CONSTRAINT fk_catalog_items_organization`)
 		for _, table := range identifiedByUID {
 			exec(fmt.Sprintf(`ALTER TABLE %[1]s DROP CONSTRAINT %[1]s_pkey CASCADE`, table.table))
 			if table.uid == "uid" {
@@ -122,6 +145,12 @@ var _ = Describe("Identity of resources", func() {
 		exec(`INSERT INTO template_versions (org_id, fleet_name, name, spec) SELECT org_id, name, 'v1', '{}' FROM fleets`)
 		exec(`INSERT INTO repositories (org_id, name) SELECT id, 'config' FROM organizations`)
 		exec(`INSERT INTO fleet_repos (repository_org_id, repository_name, fleet_org_id, fleet_name) SELECT org_id, 'config', org_id, name FROM fleets`)
+		exec(`INSERT INTO resource_syncs (org_id, name, spec) SELECT id, 'sync', '{}' FROM organizations`)
+		exec(`UPDATE fleets SET owner = CASE name WHEN 'edge-1' THEN 'ResourceSync/sync' WHEN 'edge-2' THEN 'ResourceSync/deleted' END`)
+		exec(`INSERT INTO catalogs (org_id, name, spec, owner) SELECT id, 'apps', '{}', 'ResourceSync/sync' FROM organizations`)
+		exec(`INSERT INTO catalog_items (org_id, catalog_name, app_name, spec, owner) SELECT o.id, c, 'item', '{}', 'ResourceSync/sync' FROM organizations o, unnest(ARRAY['apps', 'lost']) c`)
+		exec(`INSERT INTO image_builds (org_id, name, spec) SELECT id, 'build', '{}' FROM organizations`)
+		exec(`INSERT INTO image_exports (org_id, name, spec, owner) SELECT id, 'export', '{}', 'ImageBuild/build' FROM organizations`)
 		rows := queryStrings(`SELECT count(*)::text FROM fleets UNION ALL SELECT count(*)::text FROM template_versions UNION ALL SELECT count(*)::text FROM fleet_repos`)
 		uids := `SELECT org_id || name || uid FROM fleets UNION ALL SELECT org_id || fleet_name || uid FROM template_versions UNION ALL SELECT org_id || name || uid FROM repositories ORDER BY 1`
 
@@ -129,6 +158,31 @@ var _ = Describe("Identity of resources", func() {
 		expectKeys()
 		Expect(queryStrings(`SELECT count(DISTINCT uid)::text FROM fleets UNION ALL SELECT count(DISTINCT uid)::text FROM template_versions UNION ALL SELECT count(*)::text FROM fleet_repos`)).To(Equal(rows))
 		before := queryStrings(uids)
+
+		linked := func(sql string) {
+			GinkgoHelper()
+			organizations := queryStrings(`SELECT id::text FROM organizations ORDER BY id`)
+			Expect(queryStrings(sql+` ORDER BY 1`)).To(Equal(organizations), sql)
+		}
+		linked(`SELECT f.org_id::text FROM fleets f JOIN resource_syncs s ON s.uid = f.owner_uid AND s.org_id = f.org_id WHERE f.name = 'edge-1'`)
+		linked(`SELECT org_id::text FROM fleets WHERE name = 'edge-2' AND owner = 'ResourceSync/deleted' AND owner_uid IS NULL`)
+		linked(`SELECT c.org_id::text FROM catalogs c JOIN resource_syncs s ON s.uid = c.owner_uid AND s.org_id = c.org_id`)
+		linked(`SELECT i.org_id::text FROM catalog_items i JOIN resource_syncs s ON s.uid = i.owner_uid AND s.org_id = i.org_id WHERE i.catalog_name = 'apps'`)
+		linked(`SELECT e.org_id::text FROM image_exports e JOIN image_builds b ON b.uid = e.owner_uid AND b.org_id = e.org_id`)
+		Expect(queryStrings(`SELECT v.name FROM template_versions v JOIN fleets f ON f.uid = v.fleet_uid AND f.org_id = v.org_id AND f.name = v.fleet_name`)).
+			To(HaveLen(len(queryStrings(`SELECT name FROM fleets`))))
+		Expect(queryStrings(`SELECT f.name FROM fleet_repos r JOIN fleets f ON f.uid = r.fleet_uid AND f.org_id = r.fleet_org_id AND f.name = r.fleet_name`)).
+			To(HaveLen(len(queryStrings(`SELECT name FROM fleets`))))
+
+		By("creating the catalog of an item whose catalog is missing")
+		for _, org := range []uuid.UUID{orgA, orgB} {
+			item, err := catalogstore.NewCatalogStore(db, log).GetItem(ctx, org, "lost", "item")
+			Expect(err).NotTo(HaveOccurred())
+			lost, err := catalogstore.NewCatalogStore(db, log).Get(ctx, org, "lost")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(item.Metadata.CatalogUid).To(Equal(lost.Metadata.Uid))
+			Expect(lost.Metadata.Owner).To(BeNil())
+		}
 
 		Expect(migration.Run(ctx, migrationDB, log, false, testEnrollmentSignerName)).To(Succeed())
 		expectKeys()

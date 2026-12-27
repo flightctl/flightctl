@@ -266,10 +266,10 @@ func (s *DummyCatalogStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, r
 func (s *DummyCatalogStore) Count(ctx context.Context, orgId uuid.UUID, listParams flightctlstore.ListParams) (int64, error) {
 	return 0, nil
 }
-func (s *DummyCatalogStore) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (s *DummyCatalogStore) UnsetOwner(ctx context.Context, orgId, owner uuid.UUID) error {
 	return nil
 }
-func (s *DummyCatalogStore) UnsetItemOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (s *DummyCatalogStore) UnsetItemOwner(ctx context.Context, orgId, owner uuid.UUID) error {
 	return nil
 }
 func (s *DummyCatalogStore) ListAllItems(ctx context.Context, orgId uuid.UUID, listParams flightctlstore.ListParams) (*coredomain.CatalogItemList, error) {

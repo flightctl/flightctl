@@ -27,8 +27,8 @@ type Store interface {
 	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Catalog) (*domain.Catalog, *domain.Catalog, error)
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
-	UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error
-	UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error
+	UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error
+	UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error
 
 	// CatalogItem operations
 	ListAllItems(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CatalogItemList, error)
@@ -155,7 +155,7 @@ func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string)
 
 		// Check if catalog has any items - cannot delete non-empty catalogs
 		var itemCount int64
-		if err := tx.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_name = ?", orgId, name).Count(&itemCount).Error; err != nil {
+		if err := tx.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_uid = ?", orgId, existingRecord.UID).Count(&itemCount).Error; err != nil {
 			return store.ErrorFromGormError(err)
 		}
 		if itemCount > 0 {
@@ -163,6 +163,9 @@ func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string)
 		}
 
 		result = tx.Unscoped().Where("org_id = ? AND uid = ?", orgId, existingRecord.UID).Delete(&model.Catalog{})
+		if errors.Is(result.Error, gorm.ErrForeignKeyViolated) {
+			return flterrors.ErrResourceNotEmpty
+		}
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -306,7 +309,7 @@ func (s *CatalogStore) ListItems(ctx context.Context, orgId uuid.UUID, catalogNa
 	var numRemaining *int64
 
 	// Build base query scoped to org and catalog
-	query := db.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_name = ?", orgId, catalogName)
+	query := db.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_uid = ?", orgId, catalog.UID)
 
 	// Cache the parsed label selector clause so the remaining-items count query
 	// can reuse it instead of re-parsing.
@@ -351,7 +354,7 @@ func (s *CatalogStore) ListItems(ctx context.Context, orgId uuid.UUID, catalogNa
 			}
 		} else {
 			// Count remaining items
-			countQuery := db.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_name = ? AND app_name >= ?", orgId, catalogName, lastItem.AppName)
+			countQuery := db.Model(&model.CatalogItem{}).Where("org_id = ? AND catalog_uid = ? AND app_name >= ?", orgId, catalog.UID, lastItem.AppName)
 			if listParams.LabelSelector != nil {
 				countQuery = countQuery.Where(labelSelectorQuery, labelSelectorArgs...)
 			}
@@ -380,7 +383,7 @@ func (s *CatalogStore) GetItem(ctx context.Context, orgId uuid.UUID, catalogName
 	}
 
 	var item model.CatalogItem
-	if err := db.Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, itemName).Take(&item).Error; err != nil {
+	if err := db.Where("org_id = ? AND catalog_uid = ? AND app_name = ?", orgId, catalog.UID, itemName).Take(&item).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 
@@ -403,6 +406,8 @@ func (s *CatalogStore) CreateItem(ctx context.Context, orgId uuid.UUID, catalogN
 		return nil, err
 	}
 
+	modelItem.CatalogUID = &catalog.UID
+
 	if err := db.Create(modelItem).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
@@ -423,7 +428,7 @@ func (s *CatalogStore) UpdateItem(ctx context.Context, orgId uuid.UUID, catalogN
 
 	// Verify the item exists
 	var existingItem model.CatalogItem
-	if err := db.Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, *item.Metadata.Name).Take(&existingItem).Error; err != nil {
+	if err := db.Where("org_id = ? AND catalog_uid = ? AND app_name = ?", orgId, catalog.UID, *item.Metadata.Name).Take(&existingItem).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 
@@ -439,6 +444,7 @@ func (s *CatalogStore) UpdateItem(ctx context.Context, orgId uuid.UUID, catalogN
 	}
 	if modelItem.Owner != nil {
 		updates["owner"] = modelItem.Owner
+		updates["owner_uid"] = modelItem.OwnerUID
 	}
 	if err := db.Model(&existingItem).Where("org_id = ? AND uid = ?", orgId, existingItem.UID).Updates(updates).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
@@ -461,7 +467,7 @@ func (s *CatalogStore) CreateOrUpdateItem(ctx context.Context, orgId uuid.UUID, 
 
 	// Check if item exists
 	var existingItem model.CatalogItem
-	err := db.Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, *item.Metadata.Name).Take(&existingItem).Error
+	err := db.Where("org_id = ? AND catalog_uid = ? AND app_name = ?", orgId, catalog.UID, *item.Metadata.Name).Take(&existingItem).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// Create new item
@@ -487,7 +493,7 @@ func (s *CatalogStore) DeleteItem(ctx context.Context, orgId uuid.UUID, catalogN
 		return store.ErrorFromGormError(err)
 	}
 
-	result := db.Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, itemName).Delete(&model.CatalogItem{})
+	result := db.Where("org_id = ? AND catalog_uid = ? AND app_name = ?", orgId, catalog.UID, itemName).Delete(&model.CatalogItem{})
 	if result.Error != nil {
 		return store.ErrorFromGormError(result.Error)
 	}
@@ -498,25 +504,27 @@ func (s *CatalogStore) DeleteItem(ctx context.Context, orgId uuid.UUID, catalogN
 	return nil
 }
 
-func (s *CatalogStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (s *CatalogStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error {
 	db := s.getDB(ctx)
 	if tx != nil {
 		db = tx
 	}
-	result := db.Model(&model.Catalog{}).Where("org_id = ? AND owner = ?", orgId, owner).Updates(map[string]interface{}{
+	result := db.Model(&model.Catalog{}).Where("org_id = ? AND owner_uid = ?", orgId, ownerUID).Updates(map[string]interface{}{
 		"owner":            nil,
+		"owner_uid":        nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})
 	return store.ErrorFromGormError(result.Error)
 }
 
-func (s *CatalogStore) UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (s *CatalogStore) UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error {
 	db := s.getDB(ctx)
 	if tx != nil {
 		db = tx
 	}
-	result := db.Model(&model.CatalogItem{}).Where("org_id = ? AND owner = ?", orgId, owner).Updates(map[string]interface{}{
-		"owner": nil,
+	result := db.Model(&model.CatalogItem{}).Where("org_id = ? AND owner_uid = ?", orgId, ownerUID).Updates(map[string]interface{}{
+		"owner":     nil,
+		"owner_uid": nil,
 	})
 	return store.ErrorFromGormError(result.Error)
 }

@@ -39,6 +39,10 @@ func (m *MockResourceSync) List(ctx context.Context, orgId uuid.UUID, listParams
 func (m *MockResourceSync) WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return fn(ctx)
 }
+func (m *MockResourceSync) LockForDelete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	return uuid.Nil, nil
+}
+
 func (m *MockResourceSync) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
 	return true, nil
 }

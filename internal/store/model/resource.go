@@ -6,6 +6,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"gorm.io/gorm"
 )
 
@@ -28,6 +29,9 @@ type Resource struct {
 
 	// The "kind/name" of the resource owner of this resource.
 	Owner *string `gorm:"index:owner_idx" selector:"metadata.owner"`
+
+	// The UID of the owner. Empty if the owner no longer exists.
+	OwnerUID *uuid.UUID `gorm:"type:uuid"`
 
 	// Labels associated with the resource, used for selecting and querying objects.
 	// Labels are stored as a JSONB object, supporting flexible indexing and querying capabilities.
@@ -73,6 +77,12 @@ func UIDFromAPI(value *string) (uuid.UUID, error) {
 		return uuid.Nil, nil
 	}
 	return uuid.Parse(*value)
+}
+
+// ownerUIDFromAPI returns nil if value is nil.
+func ownerUIDFromAPI(value *string) (*uuid.UUID, error) {
+	uid, err := UIDFromAPI(value)
+	return lo.EmptyableToPtr(uid), err
 }
 
 func (r *Resource) BeforeCreate(tx *gorm.DB) error {
@@ -152,6 +162,14 @@ func (r *Resource) SetOwner(owner *string) {
 	r.Owner = owner
 }
 
+func (r *Resource) GetOwnerUID() *uuid.UUID {
+	return r.OwnerUID
+}
+
+func (r *Resource) SetOwnerUID(uid *uuid.UUID) {
+	r.OwnerUID = uid
+}
+
 func (r *Resource) GetLabels() JSONMap[string, string] {
 	return r.Labels
 }
@@ -177,7 +195,7 @@ func (r *Resource) GetNonNilFieldsFromResource() []string {
 		ret = append(ret, "labels")
 	}
 	if r.GetOwner() != nil {
-		ret = append(ret, "owner")
+		ret = append(ret, "owner", "owner_uid")
 	}
 	if r.GetAnnotations() != nil {
 		ret = append(ret, "annotations")
@@ -205,6 +223,8 @@ type ResourceInterface interface {
 	SetGeneration(*int64)
 	GetOwner() *string
 	SetOwner(*string)
+	GetOwnerUID() *uuid.UUID
+	SetOwnerUID(*uuid.UUID)
 	GetLabels() JSONMap[string, string]
 	SetLabels(JSONMap[string, string])
 	GetAnnotations() JSONMap[string, string]

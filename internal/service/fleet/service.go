@@ -40,7 +40,7 @@ type Service interface {
 	MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string,
 		mutate func(fleet *domain.Fleet) (newImage string, write bool),
 	) (*domain.Fleet, domain.Status)
-	// UnsetOwner clears fleet ownership for the given owner string. Joins an
+	// UnsetOwner clears fleet ownership for the owner with this UID. Joins an
 	// active store transaction from ctx when present (e.g. ResourceSync delete cascade).
-	UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error
+	UnsetOwner(ctx context.Context, orgId, ownerUID uuid.UUID) error
 }

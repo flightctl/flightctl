@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
@@ -40,6 +41,8 @@ var _ = Describe("Catalog item fleet field selector", func() {
 		catalogStore = catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
 		orgID = uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), orgID)).To(Succeed())
+		_, err = catalogStore.Create(ctx, orgID, &domain.Catalog{Metadata: domain.ObjectMeta{Name: lo.ToPtr(domain.DefaultCatalogName)}})
+		Expect(err).NotTo(HaveOccurred())
 		for _, itemName := range []string{"os", "app", "volume", "unused"} {
 			Expect(db.Create(&model.CatalogItem{OrgID: orgID, CatalogName: domain.DefaultCatalogName, AppName: itemName}).Error).To(Succeed())
 		}

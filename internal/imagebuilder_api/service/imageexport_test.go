@@ -109,6 +109,7 @@ func TestCreateImageExport(t *testing.T) {
 
 	// Create the ImageBuild that will be referenced
 	imageBuild := newValidImageBuild("test-image-build")
+	imageBuild.Metadata.Uid = lo.ToPtr("11111111-1111-1111-1111-111111111111")
 	_, err := imageBuildStore.Create(ctx, orgId, &imageBuild)
 	require.NoError(err)
 
@@ -120,6 +121,8 @@ func TestCreateImageExport(t *testing.T) {
 	require.Equal(int32(http.StatusCreated), statusCode(status))
 	require.NotNil(result)
 	require.Equal("test-export", lo.FromPtr(result.Metadata.Name))
+	require.Equal("ImageBuild/test-image-build", lo.FromPtr(result.Metadata.Owner))
+	require.Equal(imageBuild.Metadata.Uid, result.Metadata.OwnerUid)
 }
 
 func TestCreateImageExportDuplicate(t *testing.T) {

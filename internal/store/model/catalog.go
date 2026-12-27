@@ -49,6 +49,10 @@ func NewCatalogFromApiResource(resource *domain.Catalog) (*Catalog, error) {
 		}
 		resourceVersion = &i
 	}
+	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &Catalog{
 		Resource: Resource{
 			Name:            *resource.Metadata.Name,
@@ -56,6 +60,7 @@ func NewCatalogFromApiResource(resource *domain.Catalog) (*Catalog, error) {
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			Generation:      clonePtr(resource.Metadata.Generation),
 			Owner:           clonePtr(resource.Metadata.Owner),
+			OwnerUID:        ownerUID,
 			ResourceVersion: resourceVersion,
 		},
 		Spec:   MakeJSONField(resource.Spec),
@@ -93,6 +98,7 @@ func (c *Catalog) ToApiResource(opts ...APIResourceOption) (*domain.Catalog, err
 			Annotations:       lo.ToPtr(util.EnsureMap(c.Resource.Annotations)),
 			Generation:        clonePtr(c.Generation),
 			Owner:             clonePtr(c.Owner),
+			OwnerUid:          UIDToAPI(lo.FromPtr(c.OwnerUID)),
 			ResourceVersion:   lo.Ternary(c.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(c.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,
@@ -153,16 +159,19 @@ func (c *Catalog) GetStatusAsJson() ([]byte, error) {
 
 // CatalogItem represents a cached catalog item in the database.
 type CatalogItem struct {
-	UID         uuid.UUID                          `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
-	OrgID       uuid.UUID                          `gorm:"type:uuid;not null;uniqueIndex:,composite:org_catalog_name_uq,priority:1"`
-	CatalogName string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:2" selector:"metadata.catalog"`
-	AppName     string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:3" selector:"metadata.name"`
-	Owner       *string                            `gorm:"index" selector:"metadata.owner"`
-	Spec        *JSONField[domain.CatalogItemSpec] `gorm:"type:jsonb"`
-	Labels      JSONMap[string, string]            `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
-	Annotations JSONMap[string, string]            `gorm:"type:jsonb"`
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	UID          uuid.UUID                          `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	OrgID        uuid.UUID                          `gorm:"type:uuid;not null;uniqueIndex:,composite:org_catalog_name_uq,priority:1"`
+	Organization Organization                       `gorm:"foreignKey:OrgID"`
+	CatalogName  string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:2" selector:"metadata.catalog"`
+	CatalogUID   *uuid.UUID                         `gorm:"type:uuid"`
+	AppName      string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:3" selector:"metadata.name"`
+	Owner        *string                            `gorm:"index" selector:"metadata.owner"`
+	OwnerUID     *uuid.UUID                         `gorm:"type:uuid"`
+	Spec         *JSONField[domain.CatalogItemSpec] `gorm:"type:jsonb"`
+	Labels       JSONMap[string, string]            `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
+	Annotations  JSONMap[string, string]            `gorm:"type:jsonb"`
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // ResolveSelector implements selector.SelectorResolver for catalog item fields.
@@ -250,7 +259,9 @@ func (ci *CatalogItem) ToApiResource() *domain.CatalogItem {
 			Name:              lo.ToPtr(ci.AppName),
 			Uid:               UIDToAPI(ci.UID),
 			Catalog:           ci.CatalogName,
+			CatalogUid:        UIDToAPI(lo.FromPtr(ci.CatalogUID)),
 			Owner:             clonePtr(ci.Owner),
+			OwnerUid:          UIDToAPI(lo.FromPtr(ci.OwnerUID)),
 			CreationTimestamp: lo.ToPtr(ci.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(ci.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(ci.Annotations)),
@@ -282,11 +293,16 @@ func NewCatalogItemFromApiResource(orgId uuid.UUID, catalogName string, resource
 		return &CatalogItem{}, nil
 	}
 
+	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &CatalogItem{
 		OrgID:       orgId,
 		CatalogName: catalogName,
 		AppName:     *resource.Metadata.Name,
 		Owner:       clonePtr(resource.Metadata.Owner),
+		OwnerUID:    ownerUID,
 		Spec:        MakeJSONField(resource.Spec),
 		Labels:      lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 		Annotations: lo.FromPtr(resource.Metadata.Annotations),

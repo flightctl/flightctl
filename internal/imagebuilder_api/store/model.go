@@ -237,6 +237,10 @@ func NewImageExportFromDomain(resource *domain.ImageExport) (*ImageExport, error
 		}
 		resourceVersion = &i
 	}
+	ownerUID, err := model.UIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &ImageExport{
 		Resource: model.Resource{
 			Name:            *resource.Metadata.Name,
@@ -244,6 +248,7 @@ func NewImageExportFromDomain(resource *domain.ImageExport) (*ImageExport, error
 			Annotations:     lo.FromPtrOr(resource.Metadata.Annotations, make(map[string]string)),
 			Generation:      resource.Metadata.Generation,
 			Owner:           resource.Metadata.Owner,
+			OwnerUID:        lo.EmptyableToPtr(ownerUID),
 			ResourceVersion: resourceVersion,
 		},
 		Spec:   model.MakeJSONField(resource.Spec),
@@ -281,6 +286,7 @@ func (i *ImageExport) ToDomain() (*domain.ImageExport, error) {
 			Annotations:       lo.ToPtr(util.EnsureMap(i.Resource.Annotations)),
 			Generation:        i.Generation,
 			Owner:             i.Owner,
+			OwnerUid:          model.UIDToAPI(lo.FromPtr(i.OwnerUID)),
 			ResourceVersion:   lo.Ternary(i.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(i.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,

@@ -181,10 +181,10 @@ func (_d *TracedService) StopFleetApplication(ctx context.Context, orgId uuid.UU
 	return fp1, s1
 }
 
-func (_d *TracedService) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) (err error) {
+func (_d *TracedService) UnsetOwner(ctx context.Context, orgId uuid.UUID, ownerUID uuid.UUID) (err error) {
 	ctx, span := startSpan(ctx, "UnsetOwner")
 
-	err = _d.inner.UnsetOwner(ctx, orgId, owner)
+	err = _d.inner.UnsetOwner(ctx, orgId, ownerUID)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())

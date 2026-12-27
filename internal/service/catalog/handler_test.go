@@ -265,7 +265,7 @@ func (f *fakeFleetStore) ListRolloutDeviceSelection(context.Context, uuid.UUID) 
 func (f *fakeFleetStore) ListDisruptionBudgetFleets(context.Context, uuid.UUID) (*domain.FleetList, error) {
 	panic("not implemented")
 }
-func (f *fakeFleetStore) UnsetOwner(context.Context, *gorm.DB, uuid.UUID, string) error {
+func (f *fakeFleetStore) UnsetOwner(context.Context, *gorm.DB, uuid.UUID, uuid.UUID) error {
 	panic("not implemented")
 }
 func (f *fakeFleetStore) UnsetOwnerByKind(context.Context, *gorm.DB, uuid.UUID, string) error {
@@ -297,8 +297,8 @@ type fakeCatalogStore struct {
 	catalogs           map[string]*domain.Catalog
 	items              map[string]*domain.CatalogItem // key: itemKey(catalogName, itemName)
 	err                error
-	lastUnsetOwner     string
-	lastUnsetItemOwner string
+	lastUnsetOwner     uuid.UUID
+	lastUnsetItemOwner uuid.UUID
 }
 
 func newFakeCatalogStore() *fakeCatalogStore {
@@ -402,12 +402,12 @@ func (f *fakeCatalogStore) Count(ctx context.Context, orgId uuid.UUID, listParam
 	return int64(len(f.catalogs)), f.err
 }
 
-func (f *fakeCatalogStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (f *fakeCatalogStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, owner uuid.UUID) error {
 	f.lastUnsetOwner = owner
 	return f.err
 }
 
-func (f *fakeCatalogStore) UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (f *fakeCatalogStore) UnsetItemOwner(ctx context.Context, tx *gorm.DB, orgId, owner uuid.UUID) error {
 	f.lastUnsetItemOwner = owner
 	return f.err
 }
@@ -2251,38 +2251,40 @@ func TestGetCatalogItemDeploymentsPagination(t *testing.T) {
 }
 
 func TestUnsetOwner(t *testing.T) {
+	owner := uuid.New()
 	t.Run("When the store succeeds it should clear ownership for the owner", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
 		orgId := uuid.New()
 
-		err := h.UnsetOwner(context.Background(), orgId, "ResourceSync/rs1")
+		err := h.UnsetOwner(context.Background(), orgId, owner)
 		require.NoError(t, err)
-		require.Equal(t, "ResourceSync/rs1", fakeStore.lastUnsetOwner)
+		require.Equal(t, owner, fakeStore.lastUnsetOwner)
 	})
 
 	t.Run("When the store fails it should return the error", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
 		fakeStore.err = flterrors.ErrResourceNotFound
 
-		err := h.UnsetOwner(context.Background(), uuid.New(), "ResourceSync/rs1")
+		err := h.UnsetOwner(context.Background(), uuid.New(), owner)
 		require.ErrorIs(t, err, flterrors.ErrResourceNotFound)
 	})
 }
 
 func TestUnsetItemOwner(t *testing.T) {
+	owner := uuid.New()
 	t.Run("When the store succeeds it should clear item ownership for the owner", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
 
-		err := h.UnsetItemOwner(context.Background(), uuid.New(), "ResourceSync/rs1")
+		err := h.UnsetItemOwner(context.Background(), uuid.New(), owner)
 		require.NoError(t, err)
-		require.Equal(t, "ResourceSync/rs1", fakeStore.lastUnsetItemOwner)
+		require.Equal(t, owner, fakeStore.lastUnsetItemOwner)
 	})
 
 	t.Run("When the store fails it should return the error", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
 		fakeStore.err = errors.New("unset failed")
 
-		err := h.UnsetItemOwner(context.Background(), uuid.New(), "ResourceSync/rs1")
+		err := h.UnsetItemOwner(context.Background(), uuid.New(), owner)
 		require.EqualError(t, err, "unset failed")
 	})
 }
