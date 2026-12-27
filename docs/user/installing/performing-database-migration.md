@@ -165,7 +165,7 @@ A migration runs in two steps:
 1. **Schema**: One transaction changes the schema and all small tables. If it fails, the database is unchanged. The dry run validates this step.
 2. **Large tables**: Many short transactions fill new columns in the tables that grow with the number of devices, for example devices, enrollment requests, and certificate signing requests. Services that are still running can read and write during this step.
 
-The first upgrade to a version that identifies objects by a unique identifier (UID) needs the second step for all existing devices. The time depends on the number of devices and labels, and on the speed of the database. In a test with 100,000 devices and 1,000,000 labels, it took less than two minutes. The migration logs its progress for each table.
+The first upgrade to a version that identifies objects by a unique identifier (UID) needs the second step for all existing devices. The time depends on the number of devices and labels, and on the speed of the database. In a test with 100,000 devices and 1,000,000 labels, it took about two and a half minutes. The migration logs its progress for each table.
 
 If the second step is interrupted, for example by a timeout or by a transaction that locks a table for more than five minutes, the finished part is kept. The previous version continues to work with the changed schema. Run the upgrade again to continue where the migration stopped.
 
