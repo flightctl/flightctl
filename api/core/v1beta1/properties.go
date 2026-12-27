@@ -19,10 +19,15 @@ func (d *Device) IsManaged() bool {
 	return d != nil && d.Metadata.Owner != nil && len(util.DefaultIfNil(d.Metadata.Owner, "")) > 0
 }
 
-// IsManagedBy() is true if the device is managed by the given fleet.
+// IsManagedBy() is true if the device is managed by the given fleet. When both
+// objects have UIDs it compares them, so a re-created fleet does not own the
+// devices of the fleet whose name it reuses.
 func (d *Device) IsManagedBy(f *Fleet) bool {
 	if f == nil || !d.IsManaged() {
 		return false
+	}
+	if d.Metadata.OwnerUid != nil || f.Metadata.Uid != nil {
+		return d.Metadata.OwnerUid != nil && f.Metadata.Uid != nil && *d.Metadata.OwnerUid == *f.Metadata.Uid
 	}
 	return lo.FromPtr(f.Metadata.Name) == strings.TrimPrefix(lo.FromPtr(d.Metadata.Owner), "Fleet/")
 }

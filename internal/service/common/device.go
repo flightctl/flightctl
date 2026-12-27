@@ -238,45 +238,48 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 		device.Status.Updated.Info = lo.ToPtr(util.DefaultString(agentInfoMessage, "Device is updating to the latest device spec."))
 		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
-	if !device.IsManaged() && !device.IsUpdatedToDeviceSpec() {
-		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
-		baseMessage := domain.DeviceOutOfDateText
-		var errorMessage string
-
-		if updateCondition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceUpdating); updateCondition != nil {
-			if updateCondition.Reason == string(domain.UpdateStateError) && updateCondition.Message != "" {
-				errorMessage = fmt.Sprintf("%s: %s", baseMessage, updateCondition.Message)
-			}
-		}
-
-		if errorMessage == "" {
-			errorMessage = baseMessage + "."
-		}
-
-		device.Status.Updated.Info = lo.ToPtr(errorMessage)
-		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
-	}
-	if device.IsManaged() {
+	managed := device.IsManaged()
+	var f *domain.Fleet
+	if managed {
 		_, fleetName, err := util.GetResourceOwner(device.Metadata.Owner)
 		if err != nil {
 			log.Errorf("Failed to determine owner for device %q: %v", *device.Metadata.Name, err)
 			return false
 		}
-		f, err := fleetStore.Get(ctx, orgId, fleetName, fleetstore.GetWithDeviceSummary(false))
+		f, err = fleetStore.Get(ctx, orgId, fleetName, fleetstore.GetWithDeviceSummary(false))
 		if err != nil {
 			log.Errorf("Failed to get fleet for device %q: %v", *device.Metadata.Name, err)
 			return false
 		}
-		if device.IsUpdatedToFleetSpec(f) {
-			device.Status.Updated.Status = domain.DeviceUpdatedStatusUpToDate
-			device.Status.Updated.Info = lo.ToPtr("Device was updated to the fleet's latest device spec.")
-		} else {
+		managed = device.IsManagedBy(f)
+	}
+	if !managed {
+		if !device.IsUpdatedToDeviceSpec() {
 			device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
-			device.Status.Updated.Info = lo.ToPtr(managedDeviceOutOfDateMessage(device, f))
+			baseMessage := domain.DeviceOutOfDateText
+			var errorMessage string
+
+			if updateCondition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceUpdating); updateCondition != nil {
+				if updateCondition.Reason == string(domain.UpdateStateError) && updateCondition.Message != "" {
+					errorMessage = fmt.Sprintf("%s: %s", baseMessage, updateCondition.Message)
+				}
+			}
+
+			if errorMessage == "" {
+				errorMessage = baseMessage + "."
+			}
+
+			device.Status.Updated.Info = lo.ToPtr(errorMessage)
+			return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 		}
-	} else {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUpToDate
 		device.Status.Updated.Info = lo.ToPtr("Device was updated to the latest device spec.")
+	} else if device.IsUpdatedToFleetSpec(f) {
+		device.Status.Updated.Status = domain.DeviceUpdatedStatusUpToDate
+		device.Status.Updated.Info = lo.ToPtr("Device was updated to the fleet's latest device spec.")
+	} else {
+		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
+		device.Status.Updated.Info = lo.ToPtr(managedDeviceOutOfDateMessage(device, f))
 	}
 
 	// Override UpToDate if the device has an OS target it cannot satisfy.

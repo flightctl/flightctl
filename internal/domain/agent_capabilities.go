@@ -55,7 +55,7 @@ func SupportedAgentCapabilities(status *DeviceStatus) []AgentCapability {
 
 // DeviceHasStagedFleetTemplate reports whether a fleet member is waiting to render its desired template.
 func DeviceHasStagedFleetTemplate(device *Device) bool {
-	if !device.IsManaged() {
+	if !device.IsManaged() || device.Metadata.OwnerUid == nil {
 		return false
 	}
 	annotations := lo.FromPtr(device.Metadata.Annotations)

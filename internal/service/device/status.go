@@ -162,32 +162,38 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 		device.Status.Updated.Info = lo.ToPtr(util.DefaultString(agentInfoMessage, "Device is updating to the latest device spec."))
 		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
-	if !device.IsManaged() && !device.IsUpdatedToDeviceSpec() {
-		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
-		device.Status.Updated.Info = lo.ToPtr(unmanagedDeviceOutOfDateMessage(device))
-		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
-	}
-	if device.IsManaged() {
+	managed := device.IsManaged()
+	var f *domain.Fleet
+	if managed {
 		_, fleetName, err := util.GetResourceOwner(device.Metadata.Owner)
 		if err != nil {
 			log.Errorf("Failed to determine owner for device %q: %v", *device.Metadata.Name, err)
 			return false
 		}
-		f, status := fleets.GetFleet(ctx, orgId, fleetName, domain.GetFleetParams{})
+		var status domain.Status
+		f, status = fleets.GetFleet(ctx, orgId, fleetName, domain.GetFleetParams{})
 		if status.Code != http.StatusOK {
 			log.Errorf("Failed to get fleet for device %q: %v", *device.Metadata.Name, status.Message)
 			return false
 		}
-		if device.IsUpdatedToFleetSpec(f) {
+		managed = device.IsManagedBy(f)
+	}
+	if !managed {
+		if device.IsUpdatedToDeviceSpec() {
 			device.Status.Updated.Status = domain.DeviceUpdatedStatusUpToDate
-			device.Status.Updated.Info = lo.ToPtr("Device was updated to the fleet's latest device spec.")
+			device.Status.Updated.Info = lo.ToPtr("Device was updated to the latest device spec.")
 		} else {
 			device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
-			device.Status.Updated.Info = lo.ToPtr(managedDeviceOutOfDateMessage(device, f))
+			device.Status.Updated.Info = lo.ToPtr(unmanagedDeviceOutOfDateMessage(device))
 		}
-	} else {
+		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
+	}
+	if device.IsUpdatedToFleetSpec(f) {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUpToDate
-		device.Status.Updated.Info = lo.ToPtr("Device was updated to the latest device spec.")
+		device.Status.Updated.Info = lo.ToPtr("Device was updated to the fleet's latest device spec.")
+	} else {
+		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
+		device.Status.Updated.Info = lo.ToPtr(managedDeviceOutOfDateMessage(device, f))
 	}
 
 	return !reflect.DeepEqual(device.Status.Updated, lastUpdated)

@@ -51,6 +51,16 @@ func getOwnerFleet(device *domain.Device) (string, bool, error) {
 	return ownerName, true, nil
 }
 
+// hasFleetOwner reports whether the device has a fleet owner reference with a
+// UID. A name left by a deleted fleet is not ownership of a re-created fleet.
+func hasFleetOwner(device *domain.Device) bool {
+	if device.Metadata.Owner == nil || device.Metadata.OwnerUid == nil {
+		return false
+	}
+	ownerType, _, err := util.GetResourceOwner(device.Metadata.Owner)
+	return err == nil && ownerType == domain.FleetKind
+}
+
 func EmitInternalTaskFailedEvent(ctx context.Context, orgID uuid.UUID, errorMessage string, originalEvent domain.Event, eventSvc event.Service) {
 	reason := originalEvent.Reason
 	message := fmt.Sprintf("%s internal task failed: %s - %s.", originalEvent.InvolvedObject.Kind, reason, errorMessage)

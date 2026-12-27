@@ -807,8 +807,9 @@ func TestRenderDevice_PermanentError(t *testing.T) {
 	ownerStr := fmt.Sprintf("Fleet/%s", fleet)
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{
-			Name:  lo.ToPtr(deviceName),
-			Owner: &ownerStr,
+			Name:     lo.ToPtr(deviceName),
+			Owner:    &ownerStr,
+			OwnerUid: lo.ToPtr(uuid.NewString()),
 			Annotations: &map[string]string{
 				domain.DeviceAnnotationTemplateVersion: templateVersion,
 			},
@@ -856,8 +857,9 @@ func TestCanRenderPendingFleetDevice(t *testing.T) {
 	)
 	heldDevice := &domain.Device{
 		Metadata: domain.ObjectMeta{
-			Name:  lo.ToPtr(deviceName),
-			Owner: lo.ToPtr(domain.FleetKind + "/" + fleetName),
+			Name:     lo.ToPtr(deviceName),
+			Owner:    lo.ToPtr(domain.FleetKind + "/" + fleetName),
+			OwnerUid: lo.ToPtr(uuid.NewString()),
 			Annotations: lo.ToPtr(map[string]string{
 				domain.DeviceAnnotationTemplateVersion:         "v2",
 				domain.DeviceAnnotationFleetRolloutRenderHold:  "v2",
@@ -1020,8 +1022,9 @@ func TestRenderDevice_ExternalError_FleetOwned_NoAnnotations(t *testing.T) {
 	ownerStr := fmt.Sprintf("Fleet/%s", fleet)
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{
-			Name:  lo.ToPtr(deviceName),
-			Owner: &ownerStr,
+			Name:     lo.ToPtr(deviceName),
+			Owner:    &ownerStr,
+			OwnerUid: lo.ToPtr(uuid.NewString()),
 			Annotations: &map[string]string{
 				domain.DeviceAnnotationTemplateVersion: templateVersion,
 			},
@@ -2117,6 +2120,40 @@ func TestRenderDevice_RedundantRolloutSelectionReconcilesFirmwareHold(t *testing
 			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 			require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
+		})
+	}
+}
+
+func TestHasFleetOwner(t *testing.T) {
+	uid := uuid.NewString()
+	for _, tt := range []struct {
+		name     string
+		metadata domain.ObjectMeta
+		want     bool
+	}{
+		{
+			name:     "When the owner is missing it should be false",
+			metadata: domain.ObjectMeta{},
+			want:     false,
+		},
+		{
+			name:     "When the owner has no UID it should be false",
+			metadata: domain.ObjectMeta{Owner: lo.ToPtr("Fleet/fleet")},
+			want:     false,
+		},
+		{
+			name:     "When the owner is not a fleet it should be false",
+			metadata: domain.ObjectMeta{Owner: lo.ToPtr("ResourceSync/sync"), OwnerUid: &uid},
+			want:     false,
+		},
+		{
+			name:     "When the fleet owner has a UID it should be true",
+			metadata: domain.ObjectMeta{Owner: lo.ToPtr("Fleet/fleet"), OwnerUid: &uid},
+			want:     true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hasFleetOwner(&domain.Device{Metadata: tt.metadata}))
 		})
 	}
 }
