@@ -169,7 +169,7 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 	makeHandlerWithAuth := func(validator policyservice.ExpressionValidator, authorizer policyAPIAuthorizer) http.Handler {
 		policies := newService(newStore(), validator)
 		authorizer.static = authz.NewStaticAuthZ(suite.Log)
-		handler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, nil, nil, policies, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
+		handler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, nil, nil, policies, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
 		router := chi.NewRouter()
 		router.Use(auth.CreateAuthZMiddleware(authorizer, suite.Log))
 		specification, err := api.GetSpec()

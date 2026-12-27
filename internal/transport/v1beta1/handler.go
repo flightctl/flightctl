@@ -22,6 +22,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/fleet"
+	instanceservice "github.com/flightctl/flightctl/internal/service/instance"
 	"github.com/flightctl/flightctl/internal/service/labelsyncmapping"
 	"github.com/flightctl/flightctl/internal/service/organization"
 	"github.com/flightctl/flightctl/internal/service/repository"
@@ -45,6 +46,7 @@ type TransportHandler struct {
 	labelsyncmapping          labelsyncmapping.Service
 	enrollmentrequest         enrollmentrequest.Service
 	enrollmentconfig          enrollmentconfig.Service
+	parentconnection          instanceservice.Service
 	event                     event.Service
 	fleet                     fleet.Service
 	organization              organization.Service
@@ -77,6 +79,7 @@ func NewTransportHandler(
 	labelsyncmappingSvc labelsyncmapping.Service,
 	enrollmentrequestSvc enrollmentrequest.Service,
 	enrollmentconfigSvc enrollmentconfig.Service,
+	parentConnectionSvc instanceservice.Service,
 	eventSvc event.Service,
 	fleetSvc fleet.Service,
 	organizationSvc organization.Service,
@@ -99,6 +102,7 @@ func NewTransportHandler(
 		labelsyncmapping:          labelsyncmappingSvc,
 		enrollmentrequest:         enrollmentrequestSvc,
 		enrollmentconfig:          enrollmentconfigSvc,
+		parentconnection:          parentConnectionSvc,
 		event:                     eventSvc,
 		fleet:                     fleetSvc,
 		organization:              organizationSvc,

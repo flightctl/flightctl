@@ -649,6 +649,7 @@ overrides:
       - "**#/paths/~1labelsyncprovenance"
       - "**#/paths/~1events"
       - "**#/paths/~1enrollmentconfig"
+      - "**#/paths/~1parentconnection"
       - "**#/paths/~1organizations"
       - "**#/paths/~1imagepipelines"
       - "**#/paths/~1catalogitems"
