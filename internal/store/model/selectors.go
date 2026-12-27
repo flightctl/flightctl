@@ -55,7 +55,8 @@ var (
 		selector.NewSelectorName("spec.repository"): selector.String,
 		selector.NewSelectorName("spec.type"):       selector.String,
 	}
-	repositorySpecSelectors = selectorToTypeMap{
+	resourceSyncRepositoryUIDSelector = selector.NewSelectorName("repositoryUid")
+	repositorySpecSelectors           = selectorToTypeMap{
 		selector.NewSelectorName("spec.type"): selector.String,
 		selector.NewSelectorName("spec.url"):  selector.String,
 	}
@@ -121,6 +122,18 @@ func (m *Device) ListSelectors() selector.SelectorNameSet {
 	return selector.NewSelectorFieldNameSet().Add(selector.NewSelectorName("metadata.nameOrAlias")).Add(keys...)
 }
 
+// MapSelectorName selects an event by UID with its name, because both are the same.
+func (e *Event) MapSelectorName(name selector.SelectorName) []selector.SelectorName {
+	if name.String() == "metadata.uid" {
+		return []selector.SelectorName{selector.NewSelectorName("metadata.name")}
+	}
+	return nil
+}
+
+func (e *Event) ListSelectors() selector.SelectorNameSet {
+	return selector.NewSelectorFieldNameSet().Add(selector.NewSelectorName("metadata.uid"))
+}
+
 func (m *DeviceLabel) MapSelectorName(name selector.SelectorName) []selector.SelectorName {
 	if strings.EqualFold("metadata.labels.keyOrValue", name.String()) {
 		return []selector.SelectorName{
@@ -166,6 +179,12 @@ func (m *EnrollmentRequest) ListSelectors() selector.SelectorNameSet {
 }
 
 func (m *ResourceSync) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {
+	if name == resourceSyncRepositoryUIDSelector {
+		return &selector.SelectorField{
+			Type:      selector.UUID,
+			FieldName: "(SELECT r.uid FROM repositories r WHERE r.org_id = resource_syncs.org_id AND r.name = resource_syncs.spec->>'repository' AND r.deleted_at IS NULL)",
+		}, nil
+	}
 	if typ, exists := resourceSyncSpecSelectors[name]; exists {
 		return makeJSONBSelectorField(name, typ)
 	}
@@ -177,7 +196,7 @@ func (m *ResourceSync) ListSelectors() selector.SelectorNameSet {
 	for sn := range resourceSyncSpecSelectors {
 		keys = append(keys, sn)
 	}
-	return selector.NewSelectorFieldNameSet().Add(keys...)
+	return selector.NewSelectorFieldNameSet().Add(resourceSyncRepositoryUIDSelector).Add(keys...)
 }
 
 func (m *Repository) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {

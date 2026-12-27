@@ -354,6 +354,16 @@ var imageBuildStatusSelectors = map[selector.SelectorName]selector.SelectorType{
 	selector.NewSelectorName("status.lastSeen"):                selector.Timestamp,
 }
 
+// imageBuildUIDSelector selects image exports and promotions by the UID of their ImageBuild.
+var imageBuildUIDSelector = selector.NewSelectorName("imageBuildUid")
+
+func makeImageBuildUIDSelectorField(table string) *selector.SelectorField {
+	return &selector.SelectorField{
+		Type:      selector.UUID,
+		FieldName: fmt.Sprintf("(SELECT b.uid FROM image_builds b WHERE b.org_id = %[1]s.org_id AND b.name = %[1]s.spec->'source'->>'imageBuildRef' AND b.deleted_at IS NULL)", table),
+	}
+}
+
 // Field selector support for ImageExport
 var imageExportSpecSelectors = map[selector.SelectorName]selector.SelectorType{
 	selector.NewSelectorName("spec.source.imageBuildRef"): selector.String,
@@ -384,6 +394,9 @@ func (i *ImageBuild) ListSelectors() selector.SelectorNameSet {
 
 // ResolveSelector resolves a field selector name to a SelectorField for ImageExport
 func (i *ImageExport) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {
+	if name == imageBuildUIDSelector {
+		return makeImageBuildUIDSelectorField("image_exports"), nil
+	}
 	if typ, exists := imageExportSpecSelectors[name]; exists {
 		return makeImageExportJSONBSelectorField(name, typ)
 	}
@@ -402,7 +415,7 @@ func (i *ImageExport) ListSelectors() selector.SelectorNameSet {
 	for sn := range imageExportStatusSelectors {
 		keys = append(keys, sn)
 	}
-	return selector.NewSelectorFieldNameSet().Add(keys...)
+	return selector.NewSelectorFieldNameSet().Add(imageBuildUIDSelector).Add(keys...)
 }
 
 // makeImageExportJSONBSelectorField creates a SelectorField for JSONB fields in ImageExport
@@ -610,6 +623,9 @@ var imagePromotionStatusSelectors = map[selector.SelectorName]selector.SelectorT
 
 // ResolveSelector resolves a field selector name to a SelectorField for ImagePromotion
 func (i *ImagePromotion) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {
+	if name == imageBuildUIDSelector {
+		return makeImageBuildUIDSelectorField("image_promotions"), nil
+	}
 	if typ, exists := imagePromotionSpecSelectors[name]; exists {
 		return makeImageExportJSONBSelectorField(name, typ)
 	}
@@ -628,7 +644,7 @@ func (i *ImagePromotion) ListSelectors() selector.SelectorNameSet {
 	for sn := range imagePromotionStatusSelectors {
 		keys = append(keys, sn)
 	}
-	return selector.NewSelectorFieldNameSet().Add(keys...)
+	return selector.NewSelectorFieldNameSet().Add(imageBuildUIDSelector).Add(keys...)
 }
 
 // makeImageExportStatusJSONBSelectorField creates a SelectorField for status condition fields in ImageExport

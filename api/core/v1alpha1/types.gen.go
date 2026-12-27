@@ -938,7 +938,7 @@ type GetVulnerabilityImpactParams struct {
 	// Continue An optional parameter to query more results from the server. The value of the parameter must match the value of the 'continue' field in the previous list response.
 	Continue *string `form:"continue,omitempty" json:"continue,omitempty"`
 
-	// FieldSelector Restricts blast-radius rows by device owner before aggregation. Supported key is `owner` (device owner string, for example `owner=Fleet/my-fleet`). Operators include `=`, `==`, `!=`, and set-style `in` / `notin` where applicable.
+	// FieldSelector Restricts blast-radius rows by device owner before aggregation. Supported keys are `owner` (device owner string, for example `owner=Fleet/my-fleet`) and `ownerUid` (unique identifier of the owner). Operators include `=`, `==`, `!=`, and set-style `in` / `notin` where applicable.
 	FieldSelector *string `form:"fieldSelector,omitempty" json:"fieldSelector,omitempty"`
 
 	// SortBy Field to sort blast radius rows by.

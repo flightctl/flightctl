@@ -20,7 +20,7 @@ type Event struct {
 	Details            *JSONField[domain.EventDetails] `gorm:"type:jsonb"`
 	InvolvedObjectName string                          `gorm:"type:string;index:idx_involved_object" selector:"involvedObject.name"`
 	InvolvedObjectKind string                          `gorm:"type:string;index:idx_involved_object" selector:"involvedObject.kind"`
-	InvolvedObjectUID  *uuid.UUID                      `gorm:"type:uuid"`
+	InvolvedObjectUID  *uuid.UUID                      `gorm:"type:uuid" selector:"involvedObject.uid"`
 }
 
 func (e Event) String() string {
