@@ -193,7 +193,7 @@ func (r *Reporter) registerWithRetry(ctx context.Context, identity *model.Instan
 		if err == nil {
 			return nil
 		}
-		if !isTransientRPCError(err) {
+		if isTerminalRegistrationError(err) {
 			return err
 		}
 		if err := r.wait(ctx, r.approvalDelay(attempt)); err != nil {
@@ -202,9 +202,12 @@ func (r *Reporter) registerWithRetry(ctx context.Context, identity *model.Instan
 	}
 }
 
-func isTransientRPCError(err error) bool {
+func isTerminalRegistrationError(err error) bool {
+	if errors.Is(err, ErrUnsupportedVersion) {
+		return true
+	}
 	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Aborted, codes.FailedPrecondition:
+	case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument:
 		return true
 	default:
 		return false
@@ -293,7 +296,7 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 }
 
 func (r *Reporter) Run(ctx context.Context) error {
-	return nil
+	return r.run(ctx)
 }
 
 func (r *Reporter) proposedOrganizations(ctx context.Context) ([]*instancev1.ProposedOrganization, error) {
@@ -468,6 +471,9 @@ func (r *Reporter) recordRPCError(ctx context.Context, rpcErr error) error {
 }
 
 func (r *Reporter) recordError(ctx context.Context, reason string, recordErr error) {
+	if ctx.Err() != nil {
+		return
+	}
 	identity, err := r.deps.Store.GetIdentity(ctx)
 	if err != nil {
 		r.deps.Log.WithError(err).Error("failed to load instance identity while recording an error")

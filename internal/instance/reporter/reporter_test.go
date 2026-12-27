@@ -312,7 +312,9 @@ func newIdentityWithCertificate(t *testing.T) (*model.InstanceIdentity, []byte) 
 		PrivateKey: string(keyPEM),
 		CSR:        []byte("csr"),
 	}
-	return identity, newCertificatePEMForCN(t, key, "instance:"+identity.InstanceID.String())
+	certPEM := newCertificatePEMForCN(t, key, "instance:"+identity.InstanceID.String())
+	identity.Certificate = certPEM
+	return identity, certPEM
 }
 
 func newCertificatePEM(t *testing.T) []byte {

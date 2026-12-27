@@ -3,6 +3,7 @@ package periodic
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/delta_worker/service/deltaprepare"
 	deltapreparestore "github.com/flightctl/flightctl/internal/delta_worker/store/deltaprepare"
+	"github.com/flightctl/flightctl/internal/instance/reporter"
 	periodicmetrics "github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -40,6 +42,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	instancestore "github.com/flightctl/flightctl/internal/store/instance"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -59,6 +62,7 @@ import (
 	"gorm.io/gorm"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/clock"
 )
 
 type Server struct {
@@ -269,17 +273,11 @@ func (s *Server) Run(ctx context.Context) error {
 		defer wg.Done()
 		periodicTaskPublisher.Run(ctx)
 	}()
-
-	if s.cfg.Metrics != nil && s.cfg.Metrics.Enabled {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := tracing.RunMetricsServer(ctx, s.log, s.cfg.Metrics.Address, depSyncMetrics); err != nil {
-				s.log.WithError(err).Error("Metrics server failed")
-				cancel()
-			}
-		}()
+	if err := s.startInstanceReporter(ctx, &wg, organizationSvc); err != nil {
+		return err
 	}
+
+	s.startMetricsServer(ctx, &wg, cancel, depSyncMetrics)
 
 	if secretInformerClientset != nil {
 		secretSync := tasks.NewDependencySyncSecret(s.log, dependencyrefSvc, eventSvc, syncstateSvc, s.cfg.Periodic.ReleaseNamespace, depSyncMetrics)
@@ -313,4 +311,55 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func (s *Server) startInstanceReporter(ctx context.Context, wg *sync.WaitGroup, organizations organizationservice.Service) error {
+	reporterCfg := reporter.Config{Enabled: false}
+	if s.cfg.InstanceReporting != nil {
+		cfg, err := reporter.LoadConfig(*s.cfg.InstanceReporting)
+		if err != nil {
+			if cfg.Enabled {
+				s.log.WithError(err).Error("Failed to load instance reporting credentials; retrying")
+				reporterCfg = cfg
+			} else {
+				s.log.WithError(err).Error("Invalid instance reporting configuration; reporting disabled")
+			}
+		} else {
+			reporterCfg = cfg
+		}
+	}
+	instanceReporter, err := reporter.New(reporterCfg, reporter.Dependencies{
+		Store:         instancestore.NewStore(s.db, s.log.WithField("pkg", "instance-store")),
+		Organizations: organizations,
+		Clients:       reporter.NewClientFactory(),
+		Clock:         clock.RealClock{},
+		Rand:          rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(time.Now().UnixNano()))), //nolint:gosec // G404: jitter only
+		Log:           s.log.WithField("pkg", "instance-reporter"),
+	})
+	if err != nil {
+		return fmt.Errorf("create instance reporter: %w", err)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := instanceReporter.Run(ctx); err != nil {
+			s.log.WithError(err).Error("Instance reporter stopped")
+		}
+	}()
+	return nil
+}
+
+func (s *Server) startMetricsServer(ctx context.Context, wg *sync.WaitGroup, cancel context.CancelFunc, depSyncMetrics *periodicmetrics.DependencySyncCollector) {
+	if s.cfg.Metrics == nil || !s.cfg.Metrics.Enabled {
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := tracing.RunMetricsServer(ctx, s.log, s.cfg.Metrics.Address, depSyncMetrics); err != nil {
+			s.log.WithError(err).Error("Metrics server failed")
+			cancel()
+		}
+	}()
 }

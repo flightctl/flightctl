@@ -110,7 +110,7 @@ func TestServerRejectsInstanceCertificateForRegistration(t *testing.T) {
 
 func TestServerRejectsBootstrapCertificateForChannel(t *testing.T) {
 	server := reportertest.NewServer(t)
-	instanceID, _, _ := registerAndApprove(t, server)
+	registerAndApprove(t, server)
 
 	conn := dialBootstrap(t, server)
 	defer conn.Close()
@@ -122,9 +122,6 @@ func TestServerRejectsBootstrapCertificateForChannel(t *testing.T) {
 	client := instancev1.NewInstanceServiceClient(conn)
 	stream, err := client.InstanceChannel(ctx)
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
-		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: &instancev1.Hello{InstanceId: instanceID}},
-	}))
 	_, err = stream.Recv()
 	require.Error(t, err)
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -143,9 +140,6 @@ func TestServerRejectsUnregisteredInstanceCertificateForChannel(t *testing.T) {
 	client := instancev1.NewInstanceServiceClient(conn)
 	stream, err := client.InstanceChannel(ctx)
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
-		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: &instancev1.Hello{InstanceId: uuid.NewString()}},
-	}))
 	_, err = stream.Recv()
 	require.Error(t, err)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))

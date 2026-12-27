@@ -1,0 +1,595 @@
+package reporter
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"time"
+
+	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/store/model"
+	flightctlcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/flightctl/flightctl/pkg/poll"
+	"github.com/flightctl/flightctl/pkg/version"
+	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"k8s.io/utils/clock"
+)
+
+type terminalChannelError struct {
+	err error
+}
+
+func (e *terminalChannelError) Error() string { return e.err.Error() }
+func (e *terminalChannelError) Unwrap() error { return e.err }
+
+var errHandshakeTimeout = errors.New("timed out waiting for parent welcome")
+
+type channelMessageResult struct {
+	msg *instancev1.InstanceChannelMessage
+	err error
+}
+
+func (r *Reporter) run(ctx context.Context) error {
+	if !r.cfg.Enabled {
+		return r.writeNotConfigured(ctx)
+	}
+	if err := r.ensureLoadableConfig(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+
+	identity, err := r.EnsureIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	if len(identity.Certificate) == 0 {
+		if len(r.cfg.BootstrapCertificate.Certificate) == 0 {
+			err := fmt.Errorf("instance is not approved and no bootstrap certificate is configured")
+			r.recordError(ctx, "BootstrapMissing", err)
+			return err
+		}
+		resp, err := r.WaitForApproval(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if resp.GetState() == instancev1.RegistrationState_REGISTRATION_STATE_REJECTED {
+			return nil
+		}
+		identity, err = r.deps.Store.GetIdentity(ctx)
+		if err != nil {
+			return err
+		}
+		if identity == nil || len(identity.Certificate) == 0 {
+			err := fmt.Errorf("approved instance has no certificate")
+			r.recordError(ctx, "CertificateMissing", err)
+			return err
+		}
+	}
+
+	if err := r.ensureConfiguredState(ctx, identity); err != nil {
+		return err
+	}
+	return r.runChannelWithReconnect(ctx, identity)
+}
+
+func (r *Reporter) writeNotConfigured(ctx context.Context) error {
+	state, err := r.deps.Store.GetExportState(ctx)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		state = &model.InstanceExportState{ID: model.InstanceExportStateRowID}
+	}
+	state.Configured = false
+	state.State = domain.ParentConnectionStateNotConfigured
+	state.DisplayName = ""
+	state.ParentURL = ""
+	state.ReportIntervalSeconds = 0
+	state.LastReportTime = nil
+	state.LastErrorTime = nil
+	state.LastErrorReason = ""
+	state.LastErrorMessage = ""
+	state.CertificateExpirationTime = nil
+	state.Organizations.Data = nil
+	state.RefusedItemCount = 0
+	state.RefusedItems.Data = nil
+	return r.deps.Store.SaveExportState(ctx, state)
+}
+
+func (r *Reporter) ensureLoadableConfig(ctx context.Context) error {
+	if r.cfg.Source == nil {
+		return nil
+	}
+	for attempt := 1; ; attempt++ {
+		cfg, err := LoadConfig(*r.cfg.Source)
+		if err == nil {
+			cfg.Source = r.cfg.Source
+			cfg.ApprovalPoll = r.cfg.ApprovalPoll
+			cfg.ReportPoll = r.cfg.ReportPoll
+			r.cfg = cfg
+			return nil
+		}
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "ConfigurationError", err)
+		if waitErr := r.wait(ctx, r.reportDelay(attempt)); waitErr != nil {
+			return waitErr
+		}
+	}
+}
+
+func (r *Reporter) ensureConfiguredState(ctx context.Context, identity *model.InstanceIdentity) error {
+	state, err := r.loadState(ctx, identity)
+	if err != nil {
+		return err
+	}
+	state.Configured = true
+	state.DisplayName = r.cfg.DisplayName
+	state.ParentURL = r.cfg.ParentURL
+	state.ReportIntervalSeconds = int(durationSeconds(r.cfg.ReportInterval))
+	if certificate, err := flightctlcrypto.ParsePEMCertificate(identity.Certificate); err == nil {
+		state.CertificateExpirationTime = &certificate.NotAfter
+	}
+	switch state.State {
+	case "", domain.ParentConnectionStateNotConfigured, domain.ParentConnectionStatePending, domain.ParentConnectionStateRejected:
+		state.State = domain.ParentConnectionStateDisconnected
+	}
+	return r.deps.Store.SaveExportState(ctx, state)
+}
+
+func (r *Reporter) runChannelWithReconnect(ctx context.Context, identity *model.InstanceIdentity) error {
+	attempt := 1
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		connected, err := r.runChannel(ctx, identity)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		var terminal *terminalChannelError
+		if errors.Is(err, ErrUnsupportedVersion) || errors.As(err, &terminal) {
+			return err
+		}
+		switch status.Code(err) {
+		case codes.Unauthenticated, codes.PermissionDenied, codes.InvalidArgument:
+			return err
+		}
+		if connected {
+			attempt = 1
+		}
+		delay := r.reportDelay(attempt)
+		attempt++
+		if waitErr := r.wait(ctx, delay); waitErr != nil {
+			return nil
+		}
+		if latest, loadErr := r.deps.Store.GetIdentity(ctx); loadErr == nil && latest != nil {
+			identity = latest
+		}
+	}
+}
+
+func (r *Reporter) runChannel(ctx context.Context, identity *model.InstanceIdentity) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	client, stream, organizations, err := r.openChannel(ctx, identity)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = client.Close() }()
+	defer func() { _ = stream.CloseSend() }()
+
+	return r.runHeartbeatLoop(ctx, stream, identity, organizations)
+}
+
+func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIdentity) (Client, instancev1.InstanceService_InstanceChannelClient, []*instancev1.ProposedOrganization, error) {
+	cert, err := tls.X509KeyPair(identity.Certificate, []byte(identity.PrivateKey))
+	if err != nil {
+		err := fmt.Errorf("load instance certificate: %w", err)
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "CertificateInvalid", err)
+		return nil, nil, nil, &terminalChannelError{err: err}
+	}
+	leaf, err := flightctlcrypto.ParsePEMCertificate(identity.Certificate)
+	if err != nil {
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "CertificateInvalid", err)
+		return nil, nil, nil, &terminalChannelError{err: err}
+	}
+	now := r.deps.Clock.Now()
+	if now.After(leaf.NotAfter) {
+		err := fmt.Errorf("instance certificate expired at %s", leaf.NotAfter.Format(time.RFC3339))
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "CertificateExpired", err)
+		return nil, nil, nil, &terminalChannelError{err: err}
+	}
+	if now.Before(leaf.NotBefore) {
+		err := fmt.Errorf("instance certificate is not valid before %s", leaf.NotBefore.Format(time.RFC3339))
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "CertificateNotYetValid", err)
+		return nil, nil, nil, err
+	}
+
+	client, err := r.deps.Clients.NewClient(r.cfg.ParentURL, r.cfg.CABundle, cert)
+	if err != nil {
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "ClientConfiguration", err)
+		return nil, nil, nil, &terminalChannelError{err: err}
+	}
+
+	stream, err := client.OpenChannel(ctx)
+	if err != nil {
+		_ = client.Close()
+		r.markDisconnected(ctx)
+		return nil, nil, nil, r.recordRPCError(ctx, err)
+	}
+
+	organizations, err := r.proposedOrganizations(ctx)
+	if err != nil {
+		_ = client.Close()
+		if ctx.Err() != nil {
+			return nil, nil, nil, ctx.Err()
+		}
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "OrganizationsUnavailable", err)
+		return nil, nil, nil, err
+	}
+
+	hello := &instancev1.Hello{
+		InstanceId:           identity.InstanceID.String(),
+		ProductVersion:       version.Get().String(),
+		CadenceSeconds:       durationSeconds(r.cfg.ReportInterval),
+		Features:             []string{},
+		Organizations:        &instancev1.OrganizationList{Organizations: organizations},
+		InstancesBelow:       &instancev1.InstanceList{},
+		LastReportId:         "",
+		SynchronizedGrantIds: []string{},
+	}
+	if err := stream.Send(&instancev1.InstanceChannelMessage{
+		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: hello},
+	}); err != nil {
+		_ = client.Close()
+		if ctx.Err() != nil {
+			return nil, nil, nil, ctx.Err()
+		}
+		r.markDisconnected(ctx)
+		return nil, nil, nil, r.recordRPCError(ctx, err)
+	}
+
+	msg, err := r.receiveHandshake(ctx, stream)
+	if err != nil {
+		_ = client.Close()
+		r.markDisconnected(ctx)
+		if ctx.Err() != nil {
+			return nil, nil, nil, ctx.Err()
+		}
+		if errors.Is(err, errHandshakeTimeout) {
+			r.recordError(ctx, "HandshakeTimeout", err)
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, r.recordRPCError(ctx, err)
+	}
+
+	var welcome *instancev1.Welcome
+	switch payload := msg.GetPayload().(type) {
+	case *instancev1.InstanceChannelMessage_Welcome:
+		welcome = payload.Welcome
+	case *instancev1.InstanceChannelMessage_Error:
+		channelErr := payload.Error
+		err := fmt.Errorf("parent error %s: %s", channelErr.GetCode(), channelErr.GetMessage())
+		_ = client.Close()
+		r.markDisconnected(ctx)
+		r.recordError(ctx, channelErr.GetCode(), err)
+		if channelErr.GetRetryable() {
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, &terminalChannelError{err: err}
+	default:
+		err := fmt.Errorf("expected welcome from parent, got %T", msg.GetPayload())
+		_ = client.Close()
+		r.markDisconnected(ctx)
+		r.recordError(ctx, "ProtocolError", err)
+		return nil, nil, nil, &terminalChannelError{err: err}
+	}
+	if err := r.applyGrants(ctx, identity, organizations, welcome.GetGrants()); err != nil {
+		_ = client.Close()
+		return nil, nil, nil, err
+	}
+	return client, stream, organizations, nil
+}
+
+func (r *Reporter) runHeartbeatLoop(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization) (bool, error) {
+	incoming := make(chan *instancev1.InstanceChannelMessage, 1)
+	errCh := make(chan error, 1)
+	go r.readChannel(ctx, stream, incoming, errCh)
+
+	stable := false
+	lastOrganizations := organizations
+	reportID, err := r.sendHeartbeat(ctx, stream, organizations, false)
+	if err != nil {
+		if ctx.Err() != nil {
+			return stable, nil
+		}
+		r.markDisconnected(ctx)
+		return stable, r.recordRPCError(ctx, err)
+	}
+	inFlight := reportID != ""
+	timer := r.deps.Clock.NewTimer(r.cfg.ReportInterval)
+	defer timer.Stop()
+	ackTimeout := r.responseTimeout()
+	ackTimer := r.deps.Clock.NewTimer(ackTimeout)
+	stopTimer(ackTimer)
+	defer ackTimer.Stop()
+	var ackC <-chan time.Time
+	if inFlight {
+		resetTimer(ackTimer, ackTimeout)
+		ackC = ackTimer.C()
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return stable, nil
+		case err := <-errCh:
+			if ctx.Err() != nil {
+				return stable, nil
+			}
+			r.markDisconnected(ctx)
+			return stable, r.recordRPCError(ctx, err)
+		case <-ackC:
+			if ctx.Err() != nil {
+				return stable, nil
+			}
+			err := fmt.Errorf("report acknowledgement timed out")
+			r.markDisconnected(ctx)
+			r.recordError(ctx, "ReportAckTimeout", err)
+			return stable, err
+		case msg := <-incoming:
+			if ctx.Err() != nil {
+				return stable, nil
+			}
+			acked, err := r.handleChannelMessage(ctx, identity, lastOrganizations, msg, reportID)
+			if err != nil {
+				r.markDisconnected(ctx)
+				return stable, err
+			}
+			if acked {
+				stable = true
+				inFlight = false
+				reportID = ""
+				stopTimer(ackTimer)
+				ackC = nil
+				resetTimer(timer, r.cfg.ReportInterval)
+			}
+		case <-timer.C():
+			if ctx.Err() != nil {
+				return stable, nil
+			}
+			if !inFlight {
+				currentOrganizations, orgErr := r.proposedOrganizations(ctx)
+				includeOrganizations := false
+				if orgErr != nil {
+					r.recordError(ctx, "OrganizationsUnavailable", orgErr)
+				} else {
+					includeOrganizations = !sameOrganizations(currentOrganizations, lastOrganizations)
+					if includeOrganizations {
+						lastOrganizations = currentOrganizations
+					}
+				}
+				id, err := r.sendHeartbeat(ctx, stream, currentOrganizations, includeOrganizations)
+				if err != nil {
+					if ctx.Err() != nil {
+						return stable, nil
+					}
+					r.markDisconnected(ctx)
+					return stable, r.recordRPCError(ctx, err)
+				}
+				reportID = id
+				inFlight = id != ""
+				if inFlight {
+					resetTimer(ackTimer, ackTimeout)
+					ackC = ackTimer.C()
+				}
+			}
+			resetTimer(timer, r.cfg.ReportInterval)
+		}
+	}
+}
+
+func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, incoming chan<- *instancev1.InstanceChannelMessage, errCh chan<- error) {
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			select {
+			case errCh <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case incoming <- msg:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (r *Reporter) sendHeartbeat(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, organizations []*instancev1.ProposedOrganization, includeOrganizations bool) (string, error) {
+	report := &instancev1.Report{
+		ReportId:             uuid.NewString(),
+		SentAt:               timestamppb.New(r.deps.Clock.Now()),
+		LastReportId:         "",
+		StoreId:              false,
+		SynchronizedGrantIds: []string{},
+	}
+	if includeOrganizations {
+		report.OrganizationList = &instancev1.OrganizationList{Organizations: organizations}
+	}
+	if err := stream.Send(&instancev1.InstanceChannelMessage{
+		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
+	}); err != nil {
+		return "", err
+	}
+	return report.ReportId, nil
+}
+
+func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, msg *instancev1.InstanceChannelMessage, inFlightReportID string) (bool, error) {
+	switch payload := msg.GetPayload().(type) {
+	case *instancev1.InstanceChannelMessage_Welcome:
+		return false, r.applyGrants(ctx, identity, organizations, payload.Welcome.GetGrants())
+	case *instancev1.InstanceChannelMessage_GrantSet:
+		return false, r.applyGrants(ctx, identity, organizations, payload.GrantSet)
+	case *instancev1.InstanceChannelMessage_ReportAck:
+		ack := payload.ReportAck
+		if inFlightReportID == "" || ack.GetReportId() != inFlightReportID {
+			err := fmt.Errorf("unexpected report acknowledgement %q", ack.GetReportId())
+			r.recordError(ctx, "ProtocolError", err)
+			return false, &terminalChannelError{err: err}
+		}
+		return true, r.markConnected(ctx, identity)
+	case *instancev1.InstanceChannelMessage_Error:
+		channelErr := payload.Error
+		err := fmt.Errorf("parent error %s: %s", channelErr.GetCode(), channelErr.GetMessage())
+		r.recordError(ctx, channelErr.GetCode(), err)
+		if channelErr.GetRetryable() {
+			return false, err
+		}
+		return false, &terminalChannelError{err: err}
+	case *instancev1.InstanceChannelMessage_Command,
+		*instancev1.InstanceChannelMessage_RepairCheckResult,
+		*instancev1.InstanceChannelMessage_RepairEntries,
+		*instancev1.InstanceChannelMessage_RenewalResponse:
+		return false, nil
+	default:
+		err := fmt.Errorf("unexpected message from parent: %T", payload)
+		r.recordError(ctx, "ProtocolError", err)
+		return false, &terminalChannelError{err: err}
+	}
+}
+
+func (r *Reporter) applyGrants(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, grants *instancev1.GrantSet) error {
+	statuses := make([]domain.ParentConnectionOrganization, 0, len(organizations))
+	for _, organization := range organizations {
+		status := "NotAccepted"
+		if grants != nil {
+			for _, grant := range grants.GetGrants() {
+				if grant.GetChildOrgId() == organization.GetId() {
+					status = "Reported"
+					break
+				}
+			}
+		}
+		statuses = append(statuses, domain.ParentConnectionOrganization{
+			ID:          organization.GetId(),
+			DisplayName: organization.GetDisplayName(),
+			Status:      status,
+		})
+	}
+	state, err := r.loadState(ctx, identity)
+	if err != nil {
+		return err
+	}
+	state.Organizations = model.JSONField[[]domain.ParentConnectionOrganization]{Data: statuses}
+	return r.deps.Store.SaveExportState(ctx, state)
+}
+
+func (r *Reporter) markConnected(ctx context.Context, identity *model.InstanceIdentity) error {
+	state, err := r.loadState(ctx, identity)
+	if err != nil {
+		return err
+	}
+	now := r.deps.Clock.Now()
+	state.Configured = true
+	state.State = domain.ParentConnectionStateConnected
+	state.LastReportTime = &now
+	state.LastErrorTime = nil
+	state.LastErrorReason = ""
+	state.LastErrorMessage = ""
+	return r.deps.Store.SaveExportState(ctx, state)
+}
+
+func (r *Reporter) markDisconnected(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	state, err := r.deps.Store.GetExportState(ctx)
+	if err != nil {
+		r.deps.Log.WithError(err).Error("failed to load instance state while marking disconnected")
+		return
+	}
+	if state == nil {
+		state = &model.InstanceExportState{ID: model.InstanceExportStateRowID}
+	}
+	state.Configured = true
+	state.State = domain.ParentConnectionStateDisconnected
+	if err := r.deps.Store.SaveExportState(ctx, state); err != nil {
+		r.deps.Log.WithError(err).Error("failed to persist disconnected state")
+	}
+}
+
+func (r *Reporter) receiveHandshake(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient) (*instancev1.InstanceChannelMessage, error) {
+	resultCh := make(chan channelMessageResult, 1)
+	go func() {
+		msg, err := stream.Recv()
+		resultCh <- channelMessageResult{msg: msg, err: err}
+	}()
+	timer := r.deps.Clock.NewTimer(r.responseTimeout())
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C():
+		return nil, errHandshakeTimeout
+	case result := <-resultCh:
+		return result.msg, result.err
+	}
+}
+
+func (r *Reporter) responseTimeout() time.Duration {
+	timeout := 3 * r.cfg.ReportInterval
+	if timeout < time.Second {
+		timeout = time.Second
+	}
+	if timeout > time.Minute {
+		timeout = time.Minute
+	}
+	return timeout
+}
+
+func (r *Reporter) reportDelay(attempt int) time.Duration {
+	delay := poll.CalculateBackoffDelay(&r.cfg.ReportPoll, attempt)
+	if r.cfg.ReportPoll.MaxDelay > 0 && delay > r.cfg.ReportPoll.MaxDelay {
+		return r.cfg.ReportPoll.MaxDelay
+	}
+	return delay
+}
+
+func resetTimer(timer clock.Timer, duration time.Duration) {
+	stopTimer(timer)
+	timer.Reset(duration)
+}
+
+func stopTimer(timer clock.Timer) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C():
+		default:
+		}
+	}
+}

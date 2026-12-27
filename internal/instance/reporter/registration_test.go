@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/protoadapt"
+	"k8s.io/utils/clock"
 )
 
 func TestRegisterPersistsPendingState(t *testing.T) {
@@ -247,6 +248,51 @@ func TestReporterUsesReplacementBootstrapCertificate(t *testing.T) {
 	require.Equal(t, identity.CSR, reloadedIdentity.CSR)
 	_, err = second.Register(context.Background())
 	require.NoError(t, err)
+}
+
+func TestReporterOverTLSReportsHeartbeat(t *testing.T) {
+	server := reportertest.NewServer(t)
+	bootstrapCertPEM, bootstrapKeyPEM := server.NewClientCertificate(t, "bootstrap:test")
+	bootstrapCert, err := tls.X509KeyPair(bootstrapCertPEM, bootstrapKeyPEM)
+	require.NoError(t, err)
+
+	store := &fakeStore{}
+	r := newTestReporter(t, store, nil, nil)
+	r.cfg.ParentURL = "https://" + server.Addr()
+	r.cfg.CABundle = server.CABundle()
+	r.cfg.BootstrapCertificate = bootstrapCert
+	r.cfg.ApprovalPoll = fastPoll()
+	r.cfg.ReportPoll = fastPoll()
+	r.cfg.ReportInterval = 20 * time.Millisecond
+	r.deps.Clients = NewClientFactory()
+
+	identity, err := r.EnsureIdentity(context.Background())
+	require.NoError(t, err)
+	_, err = r.Register(context.Background())
+	require.NoError(t, err)
+
+	server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
+	resp, err := waitForApprovalWithFakeClock(t, r)
+	require.NoError(t, err)
+	require.Equal(t, instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, resp.GetState())
+
+	// The approved certificate uses real time, so run the channel with a real clock.
+	r.deps.Clock = clock.RealClock{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(ctx)
+	}()
+
+	require.Eventually(t, func() bool {
+		return len(server.Reports()) > 0
+	}, 5*time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+	require.Equal(t, identity.InstanceID, store.identity.InstanceID)
+	require.NotNil(t, store.state)
+	require.Equal(t, domain.ParentConnectionStateConnected, store.state.State)
 }
 
 func TestReporterOverTLSReportsUnsupportedVersion(t *testing.T) {
