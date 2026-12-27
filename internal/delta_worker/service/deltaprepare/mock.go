@@ -122,9 +122,9 @@ func (mr *MockServiceMockRecorder) GetDeltaPrepareByID(ctx, id any, opts ...any)
 }
 
 // GetLatestDeltaPrepareForResource mocks base method.
-func (m *MockService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, opts ...deltaprepare.PrepareGetOption) (*model.DeltaPrepare, error) {
+func (m *MockService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, opts ...deltaprepare.PrepareGetOption) (*model.DeltaPrepare, error) {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, orgID, kind, name}
+	varargs := []any{ctx, orgID, kind, name, objectUID}
 	for _, a := range opts {
 		varargs = append(varargs, a)
 	}
@@ -135,9 +135,9 @@ func (m *MockService) GetLatestDeltaPrepareForResource(ctx context.Context, orgI
 }
 
 // GetLatestDeltaPrepareForResource indicates an expected call of GetLatestDeltaPrepareForResource.
-func (mr *MockServiceMockRecorder) GetLatestDeltaPrepareForResource(ctx, orgID, kind, name any, opts ...any) *gomock.Call {
+func (mr *MockServiceMockRecorder) GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, objectUID any, opts ...any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, orgID, kind, name}, opts...)
+	varargs := append([]any{ctx, orgID, kind, name, objectUID}, opts...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLatestDeltaPrepareForResource", reflect.TypeOf((*MockService)(nil).GetLatestDeltaPrepareForResource), varargs...)
 }
 

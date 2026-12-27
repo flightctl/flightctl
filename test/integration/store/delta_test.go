@@ -403,7 +403,7 @@ var _ = Describe("Delta stores", func() {
 			prep := fleetPrepare("myfleet", nil)
 			Expect(deltaPrepareStore.CreateDeltaPrepare(ctx, prep)).To(Succeed())
 
-			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "myfleet", deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "myfleet", nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(got).ToNot(BeNil())
 			Expect(got.ID).To(Equal(prep.ID))
@@ -411,7 +411,7 @@ var _ = Describe("Delta stores", func() {
 		})
 
 		It("should return nil when no waiting row exists", func() {
-			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "missing", deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "missing", nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(got).To(BeNil())
 		})
@@ -425,18 +425,18 @@ var _ = Describe("Delta stores", func() {
 			failed.Status = model.DeltaPrepareFailed
 			Expect(deltaPrepareStore.CreateDeltaPrepare(ctx, failed)).To(Succeed())
 
-			gotComplete, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "done", deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			gotComplete, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "done", nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(gotComplete).To(BeNil())
 
-			gotFailed, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "failed", deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			gotFailed, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "failed", nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(gotFailed).To(BeNil())
 		})
 
 		It("should not return a waiting row of a different kind", func() {
 			Expect(deltaPrepareStore.CreateDeltaPrepare(ctx, fleetPrepare("shared", nil))).To(Succeed())
-			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.DeviceKind, "shared", deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			got, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.DeviceKind, "shared", nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(got).To(BeNil())
 		})
@@ -550,10 +550,10 @@ var _ = Describe("Delta stores", func() {
 			_, err := deltaPrepareStore.GetDeltaPrepareByID(ctx, uuid.Nil)
 			Expect(err).To(MatchError("prepare ID is required"))
 
-			_, err = deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, "", "myfleet")
+			_, err = deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, "", "myfleet", nil)
 			Expect(err).To(MatchError("prepare resource lookup requires kind and name"))
 
-			_, err = deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "")
+			_, err = deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, "", nil)
 			Expect(err).To(MatchError("prepare resource lookup requires kind and name"))
 		})
 	})

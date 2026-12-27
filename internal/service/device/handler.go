@@ -495,7 +495,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 // requiring the caller's resourceVersion to match. Ownership is re-verified against the
 // freshly-loaded device on every retry attempt (not a stale caller-held snapshot), so a
 // concurrent owner change is still caught. Labels are never touched.
-func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status) {
+func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status) {
 	var held bool
 	var oldConditions, newConditions []domain.Condition
 	result, before, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
@@ -507,8 +507,8 @@ func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid
 		if err := rejectDecommissionedDevice(current); err != nil {
 			return err
 		}
-		if util.DefaultIfNil(current.Metadata.Owner, "") != util.DefaultIfNil(expectedOwner, "") {
-			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
+		if err := requireOwner(current, expectedOwner); err != nil {
+			return err
 		}
 		if domain.DeviceRequiresFirmwareHold(current) {
 			held = true
@@ -541,6 +541,18 @@ func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
+// requireOwner returns a conflict if the device has another owner, also if only the UID differs.
+func requireOwner(device *domain.Device, expected *domain.OwnerRef) error {
+	current, err := domain.OwnerOf(&device.Metadata)
+	if err != nil {
+		return err
+	}
+	if lo.FromPtr(current) != lo.FromPtr(expected) {
+		return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
+	}
+	return nil
+}
+
 // SetDeviceOwner sets or clears (owner nil) only the owner, and returns a conflict if the
 // device has another owner than expected or if the new owner does not exist. It is verified
 // against the freshly-loaded device on every retry attempt. Spec/Labels/Annotations are never
@@ -554,12 +566,8 @@ func (h *DeviceServiceHandler) SetDeviceOwner(ctx context.Context, orgId uuid.UU
 		if err := rejectDecommissionedDevice(m.Device); err != nil {
 			return err
 		}
-		current, err := domain.OwnerOf(&m.Device.Metadata)
-		if err != nil {
+		if err := requireOwner(m.Device, expected); err != nil {
 			return err
-		}
-		if lo.FromPtr(current) != lo.FromPtr(expected) {
-			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
 		domain.SetOwner(&m.Device.Metadata, owner)
 		return nil
@@ -1031,8 +1039,8 @@ func (h *DeviceServiceHandler) ReplaceServiceOwnedStatus(ctx context.Context, or
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
-func (h *DeviceServiceHandler) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, domain.Status) {
-	matched, err := h.deviceStore.ClearDeltaPreparingIfCurrent(ctx, orgID, name, generation)
+func (h *DeviceServiceHandler) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, domain.Status) {
+	matched, err := h.deviceStore.ClearDeltaPreparingIfCurrent(ctx, orgID, name, uid, generation)
 	return matched, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
@@ -1756,8 +1764,8 @@ func managedLabelMapReplacement(patch domain.PatchRequest) ([]string, bool) {
 	return explicitRemovals, hasReplacement
 }
 
-func (h *DeviceServiceHandler) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error {
-	return h.deviceStore.SetOutOfDate(ctx, orgId, owner)
+func (h *DeviceServiceHandler) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error {
+	return h.deviceStore.SetOutOfDate(ctx, orgId, fleetUID)
 }
 
 func (h *DeviceServiceHandler) UpdateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) error {
@@ -2200,8 +2208,8 @@ func (h *DeviceServiceHandler) CountDevices(ctx context.Context, orgId uuid.UUID
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, nil)
 }
 
-func (h *DeviceServiceHandler) UnmarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) domain.Status {
-	err := h.deviceStore.UnmarkRolloutSelection(ctx, orgId, fleetName)
+func (h *DeviceServiceHandler) UnmarkDevicesRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) domain.Status {
+	err := h.deviceStore.UnmarkRolloutSelection(ctx, orgId, fleetUID)
 	return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, nil)
 }
 
@@ -2214,8 +2222,8 @@ func (h *DeviceServiceHandler) MarkDevicesRolloutSelection(ctx context.Context, 
 	return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, nil)
 }
 
-func (h *DeviceServiceHandler) GetDeviceCompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status) {
-	result, err := h.deviceStore.CompletionCounts(ctx, orgId, owner, templateVersion, updateTimeout)
+func (h *DeviceServiceHandler) GetDeviceCompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status) {
+	result, err := h.deviceStore.CompletionCounts(ctx, orgId, fleetUID, templateVersion, updateTimeout)
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, nil)
 }
 

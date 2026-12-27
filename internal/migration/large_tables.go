@@ -17,17 +17,17 @@ const (
 )
 
 // largeTable is a table, with the tables that depend on it, that is too large
-// to be changed while it is locked.
+// to be changed while it is locked, or that refers to such a table.
 type largeTable struct {
 	name       string
-	names      schema.Index        // keeps the names unique without the primary key
+	names      *schema.Index       // keeps the names unique without the primary key
 	references []schema.Reference  // triggers fill them from the first step on
 	keys       []schema.ForeignKey // of references that can lose their object before change
 	change     func(change *schema.Change) error
 }
 
 // largeTables are changed in this order.
-var largeTables = []largeTable{devices}
+var largeTables = []largeTable{devices, dependencyRefs, deltaPrepares}
 
 // prepareLargeTables creates the indexes that AutoMigrate would otherwise
 // create while the tables are locked.
@@ -35,10 +35,10 @@ func prepareLargeTables(ctx context.Context, db *gorm.DB, log logrus.FieldLogger
 	db = db.WithContext(ctx)
 	change := schema.ChangeOnline(db, log, schema.DefaultLockPolicy)
 	for _, table := range largeTables {
-		if !db.Migrator().HasTable(table.name) {
+		if table.names == nil || !db.Migrator().HasTable(table.name) {
 			continue
 		}
-		if err := change.EnsureIndex(table.names); err != nil {
+		if err := change.EnsureIndex(*table.names); err != nil {
 			return fmt.Errorf("prepare %s: %w", table.name, err)
 		}
 	}

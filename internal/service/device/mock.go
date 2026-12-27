@@ -61,18 +61,18 @@ func (mr *MockServiceMockRecorder) AcknowledgeFirmwarePolicy(ctx, orgId, name, r
 }
 
 // ClearDeltaPreparingIfCurrent mocks base method.
-func (m *MockService) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, domain.Status) {
+func (m *MockService) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, domain.Status) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ClearDeltaPreparingIfCurrent", ctx, orgID, name, generation)
+	ret := m.ctrl.Call(m, "ClearDeltaPreparingIfCurrent", ctx, orgID, name, uid, generation)
 	ret0, _ := ret[0].(bool)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }
 
 // ClearDeltaPreparingIfCurrent indicates an expected call of ClearDeltaPreparingIfCurrent.
-func (mr *MockServiceMockRecorder) ClearDeltaPreparingIfCurrent(ctx, orgID, name, generation any) *gomock.Call {
+func (mr *MockServiceMockRecorder) ClearDeltaPreparingIfCurrent(ctx, orgID, name, uid, generation any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearDeltaPreparingIfCurrent", reflect.TypeOf((*MockService)(nil).ClearDeltaPreparingIfCurrent), ctx, orgID, name, generation)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearDeltaPreparingIfCurrent", reflect.TypeOf((*MockService)(nil).ClearDeltaPreparingIfCurrent), ctx, orgID, name, uid, generation)
 }
 
 // CountDevices mocks base method.
@@ -194,18 +194,18 @@ func (mr *MockServiceMockRecorder) GetDevice(ctx, orgId, name any) *gomock.Call 
 }
 
 // GetDeviceCompletionCounts mocks base method.
-func (m *MockService) GetDeviceCompletionCounts(ctx context.Context, orgId uuid.UUID, owner, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status) {
+func (m *MockService) GetDeviceCompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetDeviceCompletionCounts", ctx, orgId, owner, templateVersion, updateTimeout)
+	ret := m.ctrl.Call(m, "GetDeviceCompletionCounts", ctx, orgId, fleetUID, templateVersion, updateTimeout)
 	ret0, _ := ret[0].([]domain.DeviceCompletionCount)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }
 
 // GetDeviceCompletionCounts indicates an expected call of GetDeviceCompletionCounts.
-func (mr *MockServiceMockRecorder) GetDeviceCompletionCounts(ctx, orgId, owner, templateVersion, updateTimeout any) *gomock.Call {
+func (mr *MockServiceMockRecorder) GetDeviceCompletionCounts(ctx, orgId, fleetUID, templateVersion, updateTimeout any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeviceCompletionCounts", reflect.TypeOf((*MockService)(nil).GetDeviceCompletionCounts), ctx, orgId, owner, templateVersion, updateTimeout)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeviceCompletionCounts", reflect.TypeOf((*MockService)(nil).GetDeviceCompletionCounts), ctx, orgId, fleetUID, templateVersion, updateTimeout)
 }
 
 // GetDeviceLastSeen mocks base method.
@@ -329,7 +329,7 @@ func (mr *MockServiceMockRecorder) HealthcheckDevices(ctx, orgId, names any) *go
 }
 
 // HoldDeviceForFirmware mocks base method.
-func (m *MockService) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, sourceHasFirmware bool) (bool, domain.Status) {
+func (m *MockService) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, sourceHasFirmware bool) (bool, domain.Status) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "HoldDeviceForFirmware", ctx, orgId, name, expectedOwner, sourceHasFirmware)
 	ret0, _ := ret[0].(bool)
@@ -508,7 +508,7 @@ func (mr *MockServiceMockRecorder) ReplaceDeviceRepositoryRefsIfCurrent(ctx, org
 }
 
 // ReplaceDeviceSpec mocks base method.
-func (m *MockService) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status) {
+func (m *MockService) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx, orgId, name, expectedOwner, spec, setAnnotations, deleteAnnotations}
 	for _, a := range options {
@@ -631,17 +631,17 @@ func (mr *MockServiceMockRecorder) SetDeviceServiceConditions(ctx, orgId, name, 
 }
 
 // SetOutOfDate mocks base method.
-func (m *MockService) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (m *MockService) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetOutOfDate", ctx, orgId, owner)
+	ret := m.ctrl.Call(m, "SetOutOfDate", ctx, orgId, fleetUID)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // SetOutOfDate indicates an expected call of SetOutOfDate.
-func (mr *MockServiceMockRecorder) SetOutOfDate(ctx, orgId, owner any) *gomock.Call {
+func (mr *MockServiceMockRecorder) SetOutOfDate(ctx, orgId, fleetUID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOutOfDate", reflect.TypeOf((*MockService)(nil).SetOutOfDate), ctx, orgId, owner)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOutOfDate", reflect.TypeOf((*MockService)(nil).SetOutOfDate), ctx, orgId, fleetUID)
 }
 
 // StartDeviceApplication mocks base method.
@@ -675,17 +675,17 @@ func (mr *MockServiceMockRecorder) StopDeviceApplication(ctx, orgId, name, appNa
 }
 
 // UnmarkDevicesRolloutSelection mocks base method.
-func (m *MockService) UnmarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) domain.Status {
+func (m *MockService) UnmarkDevicesRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) domain.Status {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UnmarkDevicesRolloutSelection", ctx, orgId, fleetName)
+	ret := m.ctrl.Call(m, "UnmarkDevicesRolloutSelection", ctx, orgId, fleetUID)
 	ret0, _ := ret[0].(domain.Status)
 	return ret0
 }
 
 // UnmarkDevicesRolloutSelection indicates an expected call of UnmarkDevicesRolloutSelection.
-func (mr *MockServiceMockRecorder) UnmarkDevicesRolloutSelection(ctx, orgId, fleetName any) *gomock.Call {
+func (mr *MockServiceMockRecorder) UnmarkDevicesRolloutSelection(ctx, orgId, fleetUID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnmarkDevicesRolloutSelection", reflect.TypeOf((*MockService)(nil).UnmarkDevicesRolloutSelection), ctx, orgId, fleetName)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnmarkDevicesRolloutSelection", reflect.TypeOf((*MockService)(nil).UnmarkDevicesRolloutSelection), ctx, orgId, fleetUID)
 }
 
 // UpdateDevice mocks base method.

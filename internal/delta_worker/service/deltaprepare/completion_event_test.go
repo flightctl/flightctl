@@ -6,6 +6,7 @@ import (
 	"github.com/flightctl/flightctl/internal/delta_worker/model"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,6 +18,7 @@ func TestPrepareCompletionEventRoundTrip(t *testing.T) {
 		OrgID:                 orgID,
 		Kind:                  domain.FleetKind,
 		Name:                  "fleet-1",
+		ObjectUID:             lo.ToPtr(uuid.New()),
 		TemplateVersion:       &tv,
 		SourceResourceVersion: 7,
 		ResourceVersion:       3,
@@ -32,6 +34,7 @@ func TestPrepareCompletionEventRoundTrip(t *testing.T) {
 	require.Equal(t, prepare.OrgID, parsed.OrgID)
 	require.Equal(t, prepare.Kind, parsed.Kind)
 	require.Equal(t, prepare.Name, parsed.Name)
+	require.Equal(t, prepare.ObjectUID, parsed.ObjectUID)
 	require.Equal(t, prepare.TemplateVersion, parsed.TemplateVersion)
 	require.Equal(t, prepare.SourceResourceVersion, parsed.SourceResourceVersion)
 	require.Equal(t, model.DeltaPrepareComplete, parsed.Status)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
@@ -31,7 +30,7 @@ func WithPackageModeMemberProbe(deviceSvc deviceservice.Service) PackageModeTemp
 // hasPackageModeMember reports whether a fleet owns at least one device that
 // the guard would protect.
 //
-// The query asks for a single device matching the fleet's owner reference and
+// The query asks for a single device matching the UID of the fleet and
 // the server-managed OS-mode label, both of which are indexed, so its cost
 // does not grow with the size of the fleet. It is scoped to orgID, so one
 // organization's devices never answer another organization's question.
@@ -40,9 +39,9 @@ func WithPackageModeMemberProbe(deviceSvc deviceservice.Service) PackageModeTemp
 // package-mode device enrolls after the migration has completed is not
 // revisited, because the migration is one-shot; guarding it then requires an
 // explicit rerun.
-func (t *PackageModeFleetTemplateMigrationTask) hasPackageModeMember(ctx context.Context, orgID uuid.UUID, fleetName string) (bool, error) {
+func (t *PackageModeFleetTemplateMigrationTask) hasPackageModeMember(ctx context.Context, orgID uuid.UUID, fleet *domain.Fleet) (bool, error) {
 	devices, status := t.deviceSvc.ListDevices(ctx, orgID, domain.ListDevicesParams{
-		FieldSelector: lo.ToPtr("metadata.owner=" + util.ResourceOwner(domain.FleetKind, fleetName)),
+		FieldSelector: lo.ToPtr("metadata.ownerUid=" + lo.FromPtr(fleet.Metadata.Uid)),
 		LabelSelector: lo.ToPtr(osModeLabelKey + "=" + string(domain.OsModePackage)),
 		Limit:         lo.ToPtr(int32(1)),
 	}, nil)

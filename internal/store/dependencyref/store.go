@@ -17,7 +17,7 @@ type Store interface {
 	InitialMigration(ctx context.Context) error
 	Upsert(ctx context.Context, orgID uuid.UUID, ref *model.DependencyRef) error
 	ListByRefType(ctx context.Context, orgID uuid.UUID, refType string) ([]model.DependencyRef, error)
-	DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error
+	DeleteOfMissingFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error
 	DeleteByDevice(ctx context.Context, orgID uuid.UUID, deviceName string) error
 	ReplaceByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error
 	ReplaceDeviceRefsByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error
@@ -70,8 +70,11 @@ func (s *DependencyRefStore) ListByRefType(ctx context.Context, orgID uuid.UUID,
 	return refs, nil
 }
 
-func (s *DependencyRefStore) DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error {
-	result := s.getDB(ctx).Where("org_id = ? AND fleet_name = ?", orgID, fleetName).Delete(&model.DependencyRef{})
+// DeleteOfMissingFleet deletes the refs of fleets that had this name and no longer exist.
+func (s *DependencyRefStore) DeleteOfMissingFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error {
+	result := s.getDB(ctx).Where("org_id = ? AND fleet_name = ?", orgID, fleetName).
+		Where("NOT EXISTS (SELECT 1 FROM fleets f WHERE f.org_id = dependency_refs.org_id AND f.uid = dependency_refs.fleet_uid)").
+		Delete(&model.DependencyRef{})
 	if result.Error != nil {
 		return storeutil.ErrorFromGormError(result.Error)
 	}
@@ -155,7 +158,7 @@ func (s *DependencyRefStore) BulkUpsertDeviceRefs(ctx context.Context, orgID uui
 	}
 	return s.getDB(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "org_id"}, {Name: "resource_key"}, {Name: "fleet_name"}, {Name: "device_name"}},
-		DoUpdates: clause.AssignmentColumns([]string{"revision", "ref_type", "repository_name", "config_provider_name", "config_provider_names"}),
+		DoUpdates: clause.AssignmentColumns([]string{"fleet_uid", "revision", "ref_type", "repository_name", "config_provider_name", "config_provider_names"}),
 	}).Create(&refs).Error
 }
 
@@ -184,19 +187,19 @@ func (s *DependencyRefStore) ListDueGitDependencies(ctx context.Context, orgID u
 		Joins("LEFT JOIN sync_states ss ON ss.org_id = dr.org_id AND ss.resource_key = dr.resource_key").
 		Joins("LEFT JOIN repositories r ON r.org_id = dr.org_id AND r.name = dr.repository_name").
 		Joins("LEFT JOIN ("+
-			"SELECT first_seen_device.org_id, first_seen_device.device_name, first_seen_device.owner, "+
+			"SELECT first_seen_device.org_id, first_seen_device.device_name, first_seen_device.owner_uid, "+
 			"rendered_ref->>'configProviderName' AS config_provider_name, "+
 			"rendered_ref->>'fingerprint' AS fingerprint "+
 			"FROM ("+
-			"SELECT DISTINCT d.org_id, d.name AS device_name, d.owner "+
+			"SELECT DISTINCT d.org_id, d.name AS device_name, d.owner_uid "+
 			"FROM dependency_refs dr0 "+
 			"LEFT JOIN sync_states ss0 ON ss0.org_id = dr0.org_id AND ss0.resource_key = dr0.resource_key "+
-			"JOIN devices d ON d.org_id = dr0.org_id AND d.deleted_at IS NULL AND ((dr0.device_name <> '' AND d.name = dr0.device_name) OR (dr0.device_name = '' AND dr0.fleet_name <> '' AND d.owner = CONCAT('Fleet/', dr0.fleet_name))) "+
+			"JOIN devices d ON d.org_id = dr0.org_id AND d.deleted_at IS NULL AND ((dr0.device_name <> '' AND d.name = dr0.device_name) OR (dr0.device_name = '' AND d.owner_uid = dr0.fleet_uid)) "+
 			"WHERE dr0.org_id = ? AND dr0.ref_type = 'git' AND dr0.revision NOT LIKE ? AND (ss0.fingerprint IS NULL OR ss0.fingerprint = '') AND (ss0.last_checked_at IS NULL OR ss0.last_checked_at + ? * INTERVAL '1 second' < NOW())"+
 			") AS first_seen_device "+
 			"JOIN devices d ON d.org_id = first_seen_device.org_id AND d.name = first_seen_device.device_name AND d.deleted_at IS NULL "+
 			"CROSS JOIN LATERAL jsonb_array_elements(COALESCE(d.service_conditions->'dependencySync'->'configRefs', '[]'::jsonb)) AS rendered_ref"+
-			") AS rendered_ref ON (ss.fingerprint IS NULL OR ss.fingerprint = '') AND rendered_ref.org_id = dr.org_id AND ((dr.device_name <> '' AND rendered_ref.device_name = dr.device_name) OR (dr.device_name = '' AND dr.fleet_name <> '' AND rendered_ref.owner = CONCAT('Fleet/', dr.fleet_name))) AND (rendered_ref.config_provider_name = dr.config_provider_name OR rendered_ref.config_provider_name = ANY(COALESCE(dr.config_provider_names, ARRAY[]::text[])))", orgID, "%{{%", pollInterval.Seconds()).
+			") AS rendered_ref ON (ss.fingerprint IS NULL OR ss.fingerprint = '') AND rendered_ref.org_id = dr.org_id AND ((dr.device_name <> '' AND rendered_ref.device_name = dr.device_name) OR (dr.device_name = '' AND rendered_ref.owner_uid = dr.fleet_uid)) AND (rendered_ref.config_provider_name = dr.config_provider_name OR rendered_ref.config_provider_name = ANY(COALESCE(dr.config_provider_names, ARRAY[]::text[])))", orgID, "%{{%", pollInterval.Seconds()).
 		Where("dr.org_id = ?", orgID).
 		Where("dr.ref_type = 'git'").
 		Where("dr.revision NOT LIKE ?", "%{{%").

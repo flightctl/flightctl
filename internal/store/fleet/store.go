@@ -15,7 +15,6 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/store/selector"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -133,7 +132,7 @@ func NewFleetStore(db *gorm.DB, log logrus.FieldLogger) *FleetStore {
 // matches validation and its source resource marker is not newer than the
 // prepare. The preparing condition prevents a redelivered completion event
 // from claiming the same resource twice.
-func (s *FleetStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error) {
+func (s *FleetStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error) {
 	var fleet model.Fleet
 	result := s.getDB(ctx).Raw(`
 		UPDATE fleets
@@ -158,6 +157,7 @@ func (s *FleetStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, 
 			) - @source_resource_version_annotation - @source_generation_annotation
 		WHERE org_id = @org_id
 		  AND name = @name
+		  AND uid = COALESCE(CAST(@uid AS uuid), uid)
 		  AND deleted_at IS NULL
 		  AND CASE
 				WHEN annotations->>@source_resource_version_annotation ~ '^[0-9]+$'
@@ -178,6 +178,7 @@ func (s *FleetStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, 
 	`, map[string]interface{}{
 		"org_id":                             orgID,
 		"name":                               name,
+		"uid":                                uid,
 		"template_version":                   templateVersion,
 		"template_version_annotation":        domain.FleetAnnotationTemplateVersion,
 		"source_resource_version":            fmt.Sprintf("%d", sourceResourceVersion),
@@ -450,7 +451,7 @@ func (s *FleetStore) Get(ctx context.Context, orgId uuid.UUID, name string, opts
 
 	if options.withDeviceSummary {
 		summary = &domain.DevicesSummary{Total: fleet.DeviceCount}
-		err := s.addStatusSummary(ctx, orgId, name, summary)
+		err := s.addStatusSummary(ctx, orgId, fleet.UID, summary)
 		if err != nil {
 			return nil, err
 		}
@@ -461,9 +462,9 @@ func (s *FleetStore) Get(ctx context.Context, orgId uuid.UUID, name string, opts
 	return apiFleet, nil
 }
 
-func (s *FleetStore) addStatusSummary(ctx context.Context, orgId uuid.UUID, fleetName string, summary *domain.DevicesSummary) error {
+func (s *FleetStore) addStatusSummary(ctx context.Context, orgId, fleetUID uuid.UUID, summary *domain.DevicesSummary) error {
 	fs, err := selector.NewFieldSelectorFromMap(
-		map[string]string{"metadata.owner": util.ResourceOwner(domain.FleetKind, fleetName)})
+		map[string]string{"metadata.ownerUid": fleetUID.String()})
 	if err != nil {
 		return err
 	}
@@ -515,7 +516,7 @@ type fleetWithCount struct {
 
 func fleetSelectStr(withDeviceSummary bool) string {
 	return lo.Ternary(withDeviceSummary,
-		fmt.Sprintf("*, (select count(*) from devices where org_id = fleets.org_id and owner = CONCAT('%s/', fleets.name)) as device_count", domain.FleetKind),
+		"*, (select count(*) from devices where org_id = fleets.org_id and owner_uid = fleets.uid) as device_count",
 		"*")
 }
 
@@ -536,9 +537,8 @@ func (s *FleetStore) ListRolloutDeviceSelection(ctx context.Context, orgId uuid.
                            (annotations ? '%s' or
                                  main_query.tv <> COALESCE(annotations ->> '%s', '') or
                            		 status -> 'config' ->> 'renderedVersion' <> COALESCE(annotations ->> '%s', '')) and
-                           		 org_id = ? and owner = CONCAT('%s/', main_query.name) limit 1)`,
-		domain.FleetAnnotationTemplateVersion, domain.DeviceAnnotationSelectedForRollout, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationRenderedVersion,
-		domain.FleetKind), orgId, gorm.Expr("?"), orgId).Scan(&fleets).Error
+                           		 org_id = ? and owner_uid = main_query.uid limit 1)`,
+		domain.FleetAnnotationTemplateVersion, domain.DeviceAnnotationSelectedForRollout, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationRenderedVersion), orgId, gorm.Expr("?"), orgId).Scan(&fleets).Error
 	if err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
@@ -560,11 +560,10 @@ func (s *FleetStore) ListDisruptionBudgetFleets(ctx context.Context, orgId uuid.
              org_id = ? and
              deleted_at is null and
              exists
-                 (select 1 from devices where deleted_at is null and org_id = ? and owner = CONCAT('%s/', main_query.name) and
+                 (select 1 from devices where deleted_at is null and org_id = ? and owner_uid = main_query.uid and
 					main_query.tv = annotations ->> '%s' and
                     main_query.tv <> COALESCE(annotations ->> '%s', '') limit 1)`,
-		domain.FleetAnnotationTemplateVersion,
-		domain.FleetKind, domain.DeviceAnnotationTemplateVersion, domain.DeviceAnnotationRenderedTemplateVersion), orgId, orgId).Scan(&fleets).Error
+		domain.FleetAnnotationTemplateVersion, domain.DeviceAnnotationTemplateVersion, domain.DeviceAnnotationRenderedTemplateVersion), orgId, orgId).Scan(&fleets).Error
 	if err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
@@ -629,7 +628,7 @@ func (s *FleetStore) List(ctx context.Context, orgId uuid.UUID, listParams store
 				f.Fleet.Status.Data.DevicesSummary = &domain.DevicesSummary{}
 			}
 			f.Fleet.Status.Data.DevicesSummary.Total = f.DeviceCount
-			err = s.addStatusSummary(ctx, orgId, f.Fleet.Name, f.Fleet.Status.Data.DevicesSummary)
+			err = s.addStatusSummary(ctx, orgId, f.Fleet.UID, f.Fleet.Status.Data.DevicesSummary)
 			if err != nil {
 				return nil, err
 			}

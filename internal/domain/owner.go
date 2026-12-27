@@ -2,8 +2,19 @@ package domain
 
 import (
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
+
+// UIDOf returns the UID of a stored resource. The zero UID, which no resource
+// has, stands for a missing one.
+func UIDOf(meta *ObjectMeta) uuid.UUID {
+	uid, err := uuid.Parse(lo.FromPtr(meta.Uid))
+	if err != nil {
+		return uuid.Nil
+	}
+	return uid
+}
 
 // OwnerRef identifies the owner of a resource.
 type OwnerRef struct {

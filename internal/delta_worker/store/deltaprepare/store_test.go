@@ -19,6 +19,37 @@ func TestNewStore_ReturnsNonNilStore(t *testing.T) {
 	require.NotNil(t, NewStore(nil, logrus.New()))
 }
 
+func TestCreateOrReplaceWaitingDeltaPrepare_WhenTheObjectWasCreatedAgainItShouldAdmitItsPrepare(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:recreated?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	prepareStore := NewStore(db, logrus.New())
+	ctx := context.Background()
+	require.NoError(t, prepareStore.InitialMigration(ctx))
+	orgID := uuid.New()
+	admit := func(objectUID uuid.UUID, sourceResourceVersion int64) PrepareAdmission {
+		admission, err := prepareStore.CreateOrReplaceWaitingDeltaPrepare(ctx, &model.DeltaPrepare{
+			OrgID: orgID, Kind: "Fleet", Name: "fleet-1", ObjectUID: &objectUID, SourceResourceVersion: sourceResourceVersion,
+		})
+		require.NoError(t, err)
+		return admission
+	}
+	deletedUID, createdUID := uuid.New(), uuid.New()
+	deleted := admit(deletedUID, 50)
+	require.True(t, deleted.Accepted)
+
+	created := admit(createdUID, 2)
+
+	require.True(t, created.Accepted)
+	require.Equal(t, createdUID, *created.Prepare.ObjectUID)
+	stored, err := prepareStore.GetDeltaPrepareByID(ctx, deleted.Prepare.ID)
+	require.NoError(t, err)
+	require.Equal(t, model.DeltaPrepareFailed, stored.Status)
+	latest, err := prepareStore.GetLatestDeltaPrepareForResource(ctx, orgID, "Fleet", "fleet-1", &createdUID)
+	require.NoError(t, err)
+	require.Equal(t, created.Prepare.ID, latest.ID)
+	require.False(t, admit(createdUID, 1).Accepted)
+}
+
 func TestListWaitingPastDeadline_WhenLimitIsOutOfRangeItShouldError(t *testing.T) {
 	t.Parallel()
 	s := NewStore(nil, logrus.New())
@@ -260,7 +291,7 @@ func TestGetLatestDeltaPrepareForResource_WhenOrgIDIsDefaultItShouldFilterByOrgI
 	require.NoError(t, prepareStore.CreateDeltaPrepare(ctx, defaultOrgPrepare))
 	require.NoError(t, prepareStore.CreateDeltaPrepare(ctx, otherOrgPrepare))
 
-	got, err := prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "fleet", "same-name")
+	got, err := prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "fleet", "same-name", nil)
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, defaultOrgPrepare.ID, got.ID)
@@ -273,9 +304,9 @@ func TestGetDeltaPrepareLookups_WhenRequiredSelectorFieldsAreMissingItShouldErro
 	_, err := prepareStore.GetDeltaPrepareByID(ctx, uuid.Nil)
 	require.EqualError(t, err, "prepare ID is required")
 
-	_, err = prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "", "some-name")
+	_, err = prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "", "some-name", nil)
 	require.EqualError(t, err, "prepare resource lookup requires kind and name")
 
-	_, err = prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "fleet", "")
+	_, err = prepareStore.GetLatestDeltaPrepareForResource(ctx, uuid.Nil, "fleet", "", nil)
 	require.EqualError(t, err, "prepare resource lookup requires kind and name")
 }

@@ -267,10 +267,10 @@ func TestFleetRolloutsLogic_FullDelayDeviceRenderPropagation(t *testing.T) {
 			// This will be called during the device update process, allowing us to verify propagation
 			var capturedDelayDeviceRender bool
 			mockDeviceSvc.EXPECT().ReplaceDeviceSpec(gomock.Any(), gomock.Any(), "test-device", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, _ ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
+				func(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, _ ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
 					// Debug: Print the expected owner when ReplaceDeviceSpec is called
 					if expectedOwner != nil {
-						t.Logf("ReplaceDeviceSpec called with expected owner: %s", *expectedOwner)
+						t.Logf("ReplaceDeviceSpec called with expected owner: %v", *expectedOwner)
 					} else {
 						t.Logf("ReplaceDeviceSpec called with expected owner: nil")
 					}
@@ -282,7 +282,7 @@ func TestFleetRolloutsLogic_FullDelayDeviceRenderPropagation(t *testing.T) {
 					} else {
 						t.Logf("No delayDeviceRender value found in context")
 					}
-					return &domain.Device{Metadata: domain.ObjectMeta{Name: &name, Owner: expectedOwner}, Spec: &spec}, domain.Status{Code: http.StatusOK}
+					return testDevice, domain.Status{Code: http.StatusOK}
 				})
 
 			// Create FleetRolloutsLogic instance
@@ -354,7 +354,7 @@ func TestFleetRolloutsLogic_DelayDeviceRenderPropagationThroughContext(t *testin
 			logic := NewFleetRolloutsLogic(log, mockFleetSvc, mockTemplateVersionSvc, mockDeviceSvc, mockDependencyRefSvc, orgId, event)
 
 			// Set the owner field to match the device owner
-			logic.owner = "fleet/test-fleet"
+			logic.owner = domain.OwnerRef{Kind: "fleet", Name: "test-fleet"}
 
 			// Create test device with matching owner
 			device := createTestDevice("test-device", "fleet/test-fleet")
@@ -364,7 +364,7 @@ func TestFleetRolloutsLogic_DelayDeviceRenderPropagationThroughContext(t *testin
 			var capturedRenderHold string
 			var deletedRenderHold bool
 			mockDeviceSvc.EXPECT().ReplaceDeviceSpec(gomock.Any(), gomock.Any(), "test-device", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, _ ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
+				func(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, _ ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
 					// Extract the delayDeviceRender value from context
 					if delayValue, ok := ctx.Value(consts.DelayDeviceRenderCtxKey).(bool); ok {
 						capturedDelayDeviceRender = delayValue
@@ -422,10 +422,10 @@ func TestFleetRolloutsLogic_updateDeviceToFleetTemplate_TemplateRenderingFailure
 		}
 		mockDeviceSvc := deviceservice.NewMockService(ctrl)
 		logic := NewFleetRolloutsLogic(log, nil, nil, mockDeviceSvc, nil, orgId, event)
-		logic.owner = lo.FromPtr(util.SetResourceOwner(domain.FleetKind, fleetName))
+		logic.owner = domain.OwnerRef{Kind: domain.FleetKind, Name: fleetName}
 
 		deviceName := "test-device"
-		ownerStr := logic.owner
+		ownerStr := util.ResourceOwner(logic.owner.Kind, logic.owner.Name)
 		device := &domain.Device{
 			Metadata: domain.ObjectMeta{
 				Name:  &deviceName,
@@ -509,14 +509,14 @@ func TestFleetRolloutsLogic_updateDeviceToFleetTemplate_AtomicReferenceRepair(t 
 			}
 			mockDeviceSvc := deviceservice.NewMockService(ctrl)
 			logic := NewFleetRolloutsLogic(log, nil, nil, mockDeviceSvc, nil, orgId, event)
-			logic.owner = lo.FromPtr(util.SetResourceOwner(domain.FleetKind, fleetName))
+			logic.owner = domain.OwnerRef{Kind: domain.FleetKind, Name: fleetName}
 
 			annotations := map[string]string{
 				domain.DeviceAnnotationTemplateVersion:         tt.templateVersion,
 				domain.DeviceAnnotationRenderedTemplateVersion: tt.renderedVersion,
 			}
 			deviceName := "test-device"
-			ownerStr := logic.owner
+			ownerStr := util.ResourceOwner(logic.owner.Kind, logic.owner.Name)
 			device := &domain.Device{
 				Metadata: domain.ObjectMeta{
 					Name:        &deviceName,
@@ -1288,8 +1288,8 @@ func TestRolloutFleetPage_UpsertDeviceRefs(t *testing.T) {
 			if name == "device-2" {
 				branch = "feature-b"
 			}
-			mockDeviceSvc.EXPECT().ReplaceDeviceSpec(gomock.Any(), orgId, name, &owner, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ uuid.UUID, deviceName string, _ *string, _ domain.DeviceSpec, _ map[string]string, _ []string, options ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
+			mockDeviceSvc.EXPECT().ReplaceDeviceSpec(gomock.Any(), orgId, name, &domain.OwnerRef{Kind: domain.FleetKind, Name: fleetName}, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ uuid.UUID, deviceName string, _ *domain.OwnerRef, _ domain.DeviceSpec, _ map[string]string, _ []string, options ...deviceservice.SpecUpdateOptions) (*domain.Device, domain.Status) {
 					require.Len(t, options, 1)
 					require.NotNil(t, options[0].FleetDependencyRefs)
 					refs := *options[0].FleetDependencyRefs
@@ -1308,7 +1308,7 @@ func TestRolloutFleetPage_UpsertDeviceRefs(t *testing.T) {
 			deviceSvc:          mockDeviceSvc,
 			dependencyrefSvc:   mockDependencyRefSvc,
 			orgId:              orgId,
-			owner:              owner,
+			owner:              domain.OwnerRef{Kind: domain.FleetKind, Name: fleetName},
 			event: domain.Event{
 				InvolvedObject: domain.ObjectReference{Name: fleetName},
 			},

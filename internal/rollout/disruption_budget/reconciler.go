@@ -94,7 +94,7 @@ func (r *reconciler) getFleetCounts(ctx context.Context, orgId uuid.UUID, fleet 
 	groupBy := lo.FromPtr(fleet.Spec.RolloutPolicy.DisruptionBudget.GroupBy)
 
 	listParams := domain.ListDevicesParams{
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", util.ResourceOwner(domain.FleetKind, lo.FromPtr(fleet.Metadata.Name)))),
+		FieldSelector: lo.ToPtr("metadata.ownerUid=" + lo.FromPtr(fleet.Metadata.Uid)),
 	}
 	counts, status := r.deviceSvc.CountDevicesByLabels(ctx, orgId, listParams, nil, groupBy)
 	if status.Code != http.StatusOK {
@@ -130,7 +130,7 @@ func (r *reconciler) reconcileSelectionDevices(ctx context.Context, orgId uuid.U
 		}.String(),
 	}, ","))
 	listParams := domain.ListDevicesParams{
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", util.ResourceOwner(domain.FleetKind, lo.FromPtr(fleet.Metadata.Name)))),
+		FieldSelector: lo.ToPtr("metadata.ownerUid=" + lo.FromPtr(fleet.Metadata.Uid)),
 	}
 	if len(key) > 0 {
 		// The list of labels is converted to MatchExpressions.  In case that the label does not exist

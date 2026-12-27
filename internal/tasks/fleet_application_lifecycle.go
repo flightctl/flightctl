@@ -10,7 +10,6 @@ import (
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -66,10 +65,9 @@ func (f FleetApplicationLifecycleLogic) SyncFleet(ctx context.Context) error {
 		return fmt.Errorf("failed to decode application lifecycle changed details for fleet %s/%s: %w", f.orgId, fleetName, err)
 	}
 
-	owner := util.SetResourceOwner(domain.FleetKind, fleetName)
 	listParams := domain.ListDevicesParams{
 		Limit:         lo.ToPtr(int32(f.itemsPerPage)),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *owner)),
+		FieldSelector: lo.ToPtr(ownedBy(fleet)),
 	}
 
 	failureCount := 0

@@ -22,6 +22,7 @@ func TestPopulateDependencyRefs_Fleet(t *testing.T) {
 	okStatus := domain.Status{Code: http.StatusOK}
 	orgId := uuid.New()
 	fleetName := "test-fleet"
+	fleetUID := uuid.New()
 
 	t.Run("When fleet has non-parameterized git and HTTP config it should create fleet-level refs", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -36,7 +37,7 @@ func TestPopulateDependencyRefs_Fleet(t *testing.T) {
 		suffix := "/config.yaml"
 
 		fleet := &domain.Fleet{
-			Metadata: domain.ObjectMeta{Name: &fleetName},
+			Metadata: domain.ObjectMeta{Name: &fleetName, Uid: lo.ToPtr(fleetUID.String())},
 			Spec: domain.FleetSpec{
 				Template: struct {
 					Metadata *domain.ObjectMeta "json:\"metadata,omitempty\""
@@ -78,6 +79,7 @@ func TestPopulateDependencyRefs_Fleet(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "git", gitRef.RefType)
 		assert.Equal(t, &fleetName, gitRef.FleetName)
+		assert.Equal(t, &fleetUID, gitRef.FleetUID)
 
 		expectedHTTPKey := "http:http-repo/config.yaml"
 		httpRef, ok := refsByResourceKey[expectedHTTPKey]

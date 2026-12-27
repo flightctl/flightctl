@@ -1117,7 +1117,7 @@ func TestCountDevices(t *testing.T) {
 
 func TestUnmarkDevicesRolloutSelection(t *testing.T) {
 	_, _, svc := newTestHandler()
-	status := svc.UnmarkDevicesRolloutSelection(context.Background(), uuid.New(), "myfleet")
+	status := svc.UnmarkDevicesRolloutSelection(context.Background(), uuid.New(), uuid.New())
 	require.Equal(t, int32(http.StatusOK), status.Code)
 }
 
@@ -1129,7 +1129,7 @@ func TestMarkDevicesRolloutSelection(t *testing.T) {
 
 func TestGetDeviceCompletionCounts(t *testing.T) {
 	_, _, svc := newTestHandler()
-	result, status := svc.GetDeviceCompletionCounts(context.Background(), uuid.New(), "owner", "tv1", nil)
+	result, status := svc.GetDeviceCompletionCounts(context.Background(), uuid.New(), uuid.New(), "tv1", nil)
 	require.Equal(t, int32(http.StatusOK), status.Code)
 	require.NotNil(t, result)
 }
@@ -1194,7 +1194,7 @@ func TestGetDeviceLastSeen(t *testing.T) {
 
 func TestSetOutOfDate(t *testing.T) {
 	_, _, svc := newTestHandler()
-	err := svc.SetOutOfDate(context.Background(), uuid.New(), "owner")
+	err := svc.SetOutOfDate(context.Background(), uuid.New(), uuid.New())
 	require.NoError(t, err)
 }
 

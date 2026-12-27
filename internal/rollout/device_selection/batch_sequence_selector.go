@@ -57,8 +57,8 @@ func (q *querySelectorParts) withSelectedForRollout() *querySelectorParts {
 	return q
 }
 
-func (q *querySelectorParts) withOwner(fleetName string) *querySelectorParts {
-	q.fieldSelectorList = append(q.fieldSelectorList, "metadata.owner"+"="+util.ResourceOwner(domain.FleetKind, fleetName))
+func (q *querySelectorParts) withOwner(fleet *domain.Fleet) *querySelectorParts {
+	q.fieldSelectorList = append(q.fieldSelectorList, "metadata.ownerUid="+lo.FromPtr(fleet.Metadata.Uid))
 	return q
 }
 
@@ -319,7 +319,7 @@ func (b *batchSequenceSelector) CurrentSelection(ctx context.Context) (Selection
 }
 
 func (b *batchSequenceSelector) UnmarkRolloutSelection(ctx context.Context) error {
-	return common.ApiStatusToErr(b.deviceSvc.UnmarkDevicesRolloutSelection(ctx, b.orgId, b.fleetName))
+	return common.ApiStatusToErr(b.deviceSvc.UnmarkDevicesRolloutSelection(ctx, b.orgId, domain.UIDOf(&b.fleet.Metadata)))
 }
 
 func (b *batchSequenceSelector) Reset(ctx context.Context) error {
@@ -360,9 +360,8 @@ func (b *batchSelection) IsRolledOut(ctx context.Context) (bool, error) {
 	// A rolled out device is one that its template version is the same as the expected template version
 	// A rolled out batch is a batch that for every of its devices there is no device that its template
 	// version is not equal to the expected template version
-	newQuerySelectorParts().withOwner(b.fleetName).withSelectedForRollout().withoutRolledOut(b.templateVersionName).listParams()
 	listParams, annotationSelector := newQuerySelectorParts().
-		withOwner(b.fleetName).
+		withOwner(b.fleet).
 		withSelectedForRollout().
 		withoutRolledOut(b.templateVersionName).
 		listParams()
@@ -466,7 +465,7 @@ func (b *batchSelection) isTimedOut(c domain.DeviceCompletionCount) bool {
 
 // IsComplete checks is the total number of devices in a batch is the same as the number of completed
 func (b *batchSelection) IsComplete(ctx context.Context) (bool, error) {
-	counts, status := b.deviceSvc.GetDeviceCompletionCounts(ctx, b.orgId, util.ResourceOwner(domain.FleetKind, b.fleetName), b.templateVersionName, &b.updateTimeout)
+	counts, status := b.deviceSvc.GetDeviceCompletionCounts(ctx, b.orgId, domain.UIDOf(&b.fleet.Metadata), b.templateVersionName, &b.updateTimeout)
 	if status.Code != http.StatusOK {
 		return false, common.ApiStatusToErr(status)
 	}
@@ -506,7 +505,7 @@ func (b *batchSelection) completionReport(counts []domain.DeviceCompletionCount)
 }
 
 func (b *batchSelection) SetCompletionReport(ctx context.Context) error {
-	counts, status := b.deviceSvc.GetDeviceCompletionCounts(ctx, b.orgId, util.ResourceOwner(domain.FleetKind, b.fleetName), b.templateVersionName, &b.updateTimeout)
+	counts, status := b.deviceSvc.GetDeviceCompletionCounts(ctx, b.orgId, domain.UIDOf(&b.fleet.Metadata), b.templateVersionName, &b.updateTimeout)
 	if status.Code != http.StatusOK {
 		return common.ApiStatusToErr(status)
 	}
@@ -529,7 +528,7 @@ func (b *batchSelection) SetCompletionReport(ctx context.Context) error {
 
 func (b *batchSelection) batchCounts(ctx context.Context) (int, int, error) {
 	parts := newQuerySelectorParts().
-		withOwner(b.fleetName).
+		withOwner(b.fleet).
 		withLabelSelector(b.batch.Selector)
 	listParams, annotationSelector := parts.listParams()
 	total, status := b.deviceSvc.CountDevices(ctx, b.orgId, listParams, annotationSelector)
@@ -574,7 +573,7 @@ func (b *batchSelection) calculateLimit(ctx context.Context) (*int, error) {
 }
 
 func (b *batchSelection) unmark(ctx context.Context) error {
-	return common.ApiStatusToErr(b.deviceSvc.UnmarkDevicesRolloutSelection(ctx, b.orgId, b.fleetName))
+	return common.ApiStatusToErr(b.deviceSvc.UnmarkDevicesRolloutSelection(ctx, b.orgId, domain.UIDOf(&b.fleet.Metadata)))
 }
 
 func (b *batchSelection) markBatchSelection(ctx context.Context) error {
@@ -590,7 +589,7 @@ func (b *batchSelection) markBatchSelection(ctx context.Context) error {
 		return nil
 	}
 	listParams, annotationSelector := newQuerySelectorParts().
-		withOwner(b.fleetName).
+		withOwner(b.fleet).
 		withLabelSelector(b.batch.Selector).
 		withoutRolledOut(b.templateVersionName).
 		withoutDisconnected().
@@ -600,7 +599,7 @@ func (b *batchSelection) markBatchSelection(ctx context.Context) error {
 
 func (b *batchSelection) markRemainingDevices(ctx context.Context) error {
 	listParams, annotationSelector := newQuerySelectorParts().
-		withOwner(b.fleetName).
+		withOwner(b.fleet).
 		withoutRolledOut(b.templateVersionName).
 		listParams()
 	return common.ApiStatusToErr(b.deviceSvc.MarkDevicesRolloutSelection(ctx, b.orgId, listParams, annotationSelector, nil))
@@ -608,7 +607,7 @@ func (b *batchSelection) markRemainingDevices(ctx context.Context) error {
 
 func (b *batchSelection) Devices(ctx context.Context) (*domain.DeviceList, error) {
 	listParams, annotationSelector := newQuerySelectorParts().
-		withOwner(b.fleetName).
+		withOwner(b.fleet).
 		withSelectedForRollout().
 		listParams()
 	result, status := b.deviceSvc.ListDevices(ctx, b.orgId, listParams, annotationSelector)

@@ -36,7 +36,7 @@ var _ = Describe("Atomic firmware rollout safeguards", func() {
 	AfterEach(func() { suite.Teardown() })
 	write := func() api.Status {
 		replacement := refs("old", "new-ref")
-		_, status := suite.Device.ReplaceDeviceSpec(suite.Ctx, suite.OrgID, deviceName, lo.ToPtr(owner), api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:new"}}, map[string]string{domain.DeviceAnnotationTemplateVersion: "new-version"}, nil, deviceservice.SpecUpdateOptions{FleetDependencyRefs: &replacement})
+		_, status := suite.Device.ReplaceDeviceSpec(suite.Ctx, suite.OrgID, deviceName, &domain.OwnerRef{Kind: domain.FleetKind, Name: "old"}, api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:new"}}, map[string]string{domain.DeviceAnnotationTemplateVersion: "new-version"}, nil, deviceservice.SpecUpdateOptions{FleetDependencyRefs: &replacement})
 		return status
 	}
 	storedRefs := func() []model.DependencyRef {

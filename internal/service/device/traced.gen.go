@@ -57,10 +57,10 @@ func (_d *TracedDeviceService) AcknowledgeFirmwarePolicy(ctx context.Context, or
 	return s1
 }
 
-func (_d *TracedDeviceService) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (b1 bool, s1 domain.Status) {
+func (_d *TracedDeviceService) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (b1 bool, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ClearDeltaPreparingIfCurrent")
 
-	b1, s1 = _d.inner.ClearDeltaPreparingIfCurrent(ctx, orgID, name, generation)
+	b1, s1 = _d.inner.ClearDeltaPreparingIfCurrent(ctx, orgID, name, uid, generation)
 	endSpan(span, s1)
 	return b1, s1
 }
@@ -133,10 +133,10 @@ func (_d *TracedDeviceService) GetDevice(ctx context.Context, orgId uuid.UUID, n
 	return dp1, s1
 }
 
-func (_d *TracedDeviceService) GetDeviceCompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) (da1 []domain.DeviceCompletionCount, s1 domain.Status) {
+func (_d *TracedDeviceService) GetDeviceCompletionCounts(ctx context.Context, orgId uuid.UUID, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) (da1 []domain.DeviceCompletionCount, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetDeviceCompletionCounts")
 
-	da1, s1 = _d.inner.GetDeviceCompletionCounts(ctx, orgId, owner, templateVersion, updateTimeout)
+	da1, s1 = _d.inner.GetDeviceCompletionCounts(ctx, orgId, fleetUID, templateVersion, updateTimeout)
 	endSpan(span, s1)
 	return da1, s1
 }
@@ -209,7 +209,7 @@ func (_d *TracedDeviceService) HealthcheckDevices(ctx context.Context, orgId uui
 	return err
 }
 
-func (_d *TracedDeviceService) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, sourceHasFirmware bool) (b1 bool, s1 domain.Status) {
+func (_d *TracedDeviceService) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, sourceHasFirmware bool) (b1 bool, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "HoldDeviceForFirmware")
 
 	b1, s1 = _d.inner.HoldDeviceForFirmware(ctx, orgId, name, expectedOwner, sourceHasFirmware)
@@ -305,7 +305,7 @@ func (_d *TracedDeviceService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.
 	return r1, s1
 }
 
-func (_d *TracedDeviceService) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (dp1 *domain.Device, s1 domain.Status) {
+func (_d *TracedDeviceService) ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (dp1 *domain.Device, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ReplaceDeviceSpec")
 
 	dp1, s1 = _d.inner.ReplaceDeviceSpec(ctx, orgId, name, expectedOwner, spec, setAnnotations, deleteAnnotations, options...)
@@ -373,10 +373,10 @@ func (_d *TracedDeviceService) SetDeviceServiceConditions(ctx context.Context, o
 	return s1
 }
 
-func (_d *TracedDeviceService) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) (err error) {
+func (_d *TracedDeviceService) SetOutOfDate(ctx context.Context, orgId uuid.UUID, fleetUID uuid.UUID) (err error) {
 	ctx, span := startSpan(ctx, "SetOutOfDate")
 
-	err = _d.inner.SetOutOfDate(ctx, orgId, owner)
+	err = _d.inner.SetOutOfDate(ctx, orgId, fleetUID)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())
@@ -401,10 +401,10 @@ func (_d *TracedDeviceService) StopDeviceApplication(ctx context.Context, orgId 
 	return dp1, s1
 }
 
-func (_d *TracedDeviceService) UnmarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) (s1 domain.Status) {
+func (_d *TracedDeviceService) UnmarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetUID uuid.UUID) (s1 domain.Status) {
 	ctx, span := startSpan(ctx, "UnmarkDevicesRolloutSelection")
 
-	s1 = _d.inner.UnmarkDevicesRolloutSelection(ctx, orgId, fleetName)
+	s1 = _d.inner.UnmarkDevicesRolloutSelection(ctx, orgId, fleetUID)
 	endSpan(span, s1)
 	return s1
 }

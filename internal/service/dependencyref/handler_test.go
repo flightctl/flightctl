@@ -56,7 +56,7 @@ func (f *fakeDependencyRefStore) ListByRefType(_ context.Context, _ uuid.UUID, r
 	return f.refsByType, nil
 }
 
-func (f *fakeDependencyRefStore) DeleteByFleet(_ context.Context, _ uuid.UUID, fleetName string) error {
+func (f *fakeDependencyRefStore) DeleteOfMissingFleet(_ context.Context, _ uuid.UUID, fleetName string) error {
 	f.deletedFleet = fleetName
 	return f.err
 }

@@ -36,7 +36,7 @@ func (s *recordingStore) GetDeltaPrepareByID(context.Context, uuid.UUID, ...delt
 	return s.prepare, nil
 }
 
-func (s *recordingStore) GetLatestDeltaPrepareForResource(_ context.Context, orgID uuid.UUID, kind, name string, _ ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
+func (s *recordingStore) GetLatestDeltaPrepareForResource(_ context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, _ ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
 	s.gets++
 	s.resourceOrg = orgID
 	s.resourceKind = kind
@@ -72,7 +72,7 @@ func TestServiceDelegatesPrepareOperations(t *testing.T) {
 	require.Same(t, prepare, got)
 
 	resourceOrg := uuid.Nil
-	got, err = h.GetLatestDeltaPrepareForResource(ctx, resourceOrg, "fleet", "example")
+	got, err = h.GetLatestDeltaPrepareForResource(ctx, resourceOrg, "fleet", "example", nil)
 	require.NoError(t, err)
 	require.Same(t, prepare, got)
 	require.Equal(t, resourceOrg, store.resourceOrg)
@@ -107,7 +107,7 @@ func (s *errorStore) CreateOrReplaceWaitingDeltaPrepare(context.Context, *model.
 func (s *errorStore) GetDeltaPrepareByID(context.Context, uuid.UUID, ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
 	return nil, s.err
 }
-func (s *errorStore) GetLatestDeltaPrepareForResource(context.Context, uuid.UUID, string, string, ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
+func (s *errorStore) GetLatestDeltaPrepareForResource(context.Context, uuid.UUID, string, string, *uuid.UUID, ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
 	return nil, s.err
 }
 func (s *errorStore) ListDeltaPrepares(context.Context, []uuid.UUID) ([]model.DeltaPrepare, error) {

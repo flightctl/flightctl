@@ -6,11 +6,9 @@ import (
 	"net/http"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 )
 
@@ -61,7 +59,7 @@ func (h *DeviceServiceHandler) holdForFirmware(ctx context.Context, orgId uuid.U
 	return existing, merged, nil
 }
 
-func (h *DeviceServiceHandler) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, sourceHasFirmware bool) (bool, domain.Status) {
+func (h *DeviceServiceHandler) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, sourceHasFirmware bool) (bool, domain.Status) {
 	var held bool
 	var oldConditions, newConditions []domain.Condition
 	result, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
@@ -72,8 +70,8 @@ func (h *DeviceServiceHandler) HoldDeviceForFirmware(ctx context.Context, orgId 
 		if err := rejectDecommissionedDevice(m.Device); err != nil {
 			return err
 		}
-		if util.DefaultIfNil(m.Device.Metadata.Owner, "") != util.DefaultIfNil(expectedOwner, "") {
-			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
+		if err := requireOwner(m.Device, expectedOwner); err != nil {
+			return err
 		}
 		if !sourceHasFirmware && !domain.DeviceRequiresFirmwareHold(m.Device) {
 			return store.ErrMutateSkipWrite

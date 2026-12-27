@@ -421,7 +421,7 @@ var _ = Describe("Rollout disruption budget test", func() {
 			_, _, err = deviceStore.UpdateStatus(ctx, orgID, acknowledged, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(batch.IsComplete(ctx)).To(BeTrue())
-			counts, status := deviceSvc.GetDeviceCompletionCounts(ctx, orgID, "Fleet/"+FleetName, tvName, nil)
+			counts, status := deviceSvc.GetDeviceCompletionCounts(ctx, orgID, domain.UIDOf(&fleet.Metadata), tvName, nil)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 			Expect(counts).To(HaveLen(1))
 			Expect(counts[0].Count).To(Equal(int64(1)))

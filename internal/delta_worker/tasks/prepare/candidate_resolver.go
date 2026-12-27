@@ -16,10 +16,10 @@ import (
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	"github.com/flightctl/flightctl/internal/tasks"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
@@ -34,6 +34,7 @@ type DeltaCandidateResult struct {
 	Skip       bool
 	Superseded bool
 	Fleet      *domain.Fleet
+	ObjectUID  *uuid.UUID // of the fleet or device
 }
 
 type Resolver struct {
@@ -84,7 +85,7 @@ func (r *Resolver) DeltaCandidates(ctx context.Context, ev worker_client.EventWi
 	}
 
 	if (repositories == nil || len(repositories.Items) == 0) && generateTask.WriteSpecFromConfig(r.Config) == nil {
-		return DeltaCandidateResult{Skip: true, Fleet: fleet}, nil
+		return DeltaCandidateResult{Skip: true, Fleet: fleet, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))}, nil
 	}
 
 	switch ev.Event.InvolvedObject.Kind {
@@ -154,12 +155,11 @@ func (r *Resolver) currentFleetTemplateVersion(ctx context.Context, ev worker_cl
 
 func (r *Resolver) candidatesForFleetEvent(ctx context.Context, ev worker_client.EventWithOrgId, tv *domain.TemplateVersion, fleet *domain.Fleet) (DeltaCandidateResult, error) {
 	if fleet.Spec.RolloutPolicy != nil && fleet.Spec.RolloutPolicy.DeltaGeneration != nil && fleet.Spec.RolloutPolicy.DeltaGeneration.GenerateDelta != nil && !*fleet.Spec.RolloutPolicy.DeltaGeneration.GenerateDelta {
-		return DeltaCandidateResult{Skip: true, Fleet: fleet}, nil
+		return DeltaCandidateResult{Skip: true, Fleet: fleet, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))}, nil
 	}
 
 	limit := int32(tasks.ItemsPerPage)
-	owner := util.SetResourceOwner(domain.FleetKind, ev.Event.InvolvedObject.Name)
-	fieldSelector := fmt.Sprintf("metadata.owner=%s,status.systemInfo.deltaEligible=true", *owner)
+	fieldSelector := fmt.Sprintf("metadata.ownerUid=%s,status.systemInfo.deltaEligible=true", lo.FromPtr(fleet.Metadata.Uid))
 	params := domain.ListDevicesParams{Limit: &limit, FieldSelector: &fieldSelector}
 
 	seen := make(map[DeltaCandidate]struct{})
@@ -167,10 +167,10 @@ func (r *Resolver) candidatesForFleetEvent(ctx context.Context, ev worker_client
 	for {
 		list, status := r.DeviceService.ListDevices(ctx, ev.OrgId, params, nil)
 		if status.Code != http.StatusOK {
-			return DeltaCandidateResult{}, fmt.Errorf("list devices for owner %s: %s", *owner, status.Message)
+			return DeltaCandidateResult{}, fmt.Errorf("list devices of fleet %s: %s", ev.Event.InvolvedObject.Name, status.Message)
 		}
 		if list == nil {
-			return DeltaCandidateResult{}, fmt.Errorf("list devices for owner %s returned no response", *owner)
+			return DeltaCandidateResult{}, fmt.Errorf("list devices of fleet %s returned no response", ev.Event.InvolvedObject.Name)
 		}
 
 		for i := range list.Items {
@@ -193,9 +193,9 @@ func (r *Resolver) candidatesForFleetEvent(ctx context.Context, ev worker_client
 		params.Continue = list.Metadata.Continue
 	}
 	if len(candidates) == 0 {
-		return DeltaCandidateResult{Skip: true, Fleet: fleet}, nil
+		return DeltaCandidateResult{Skip: true, Fleet: fleet, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))}, nil
 	}
-	return DeltaCandidateResult{Candidates: candidates, Fleet: fleet}, nil
+	return DeltaCandidateResult{Candidates: candidates, Fleet: fleet, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))}, nil
 }
 
 func (r *Resolver) candidatesForDeviceEvent(ctx context.Context, ev worker_client.EventWithOrgId) (DeltaCandidateResult, error) {
@@ -229,7 +229,7 @@ func (r *Resolver) candidatesForDeviceEvent(ctx context.Context, ev worker_clien
 		return DeltaCandidateResult{Superseded: true}, nil
 	}
 	if !deviceEligible(device) {
-		return DeltaCandidateResult{Skip: true}, nil
+		return DeltaCandidateResult{Skip: true, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&device.Metadata))}, nil
 	}
 
 	candidates, err := r.candidatesForDevice(ctx, ev.OrgId, device, nil)
@@ -237,9 +237,9 @@ func (r *Resolver) candidatesForDeviceEvent(ctx context.Context, ev worker_clien
 		return DeltaCandidateResult{}, err
 	}
 	if len(candidates) == 0 {
-		return DeltaCandidateResult{Skip: true}, nil
+		return DeltaCandidateResult{Skip: true, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&device.Metadata))}, nil
 	}
-	return DeltaCandidateResult{Candidates: dedupCandidates(candidates)}, nil
+	return DeltaCandidateResult{Candidates: dedupCandidates(candidates), ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&device.Metadata))}, nil
 }
 
 func prepareEventTemplateVersion(ev worker_client.EventWithOrgId) (*string, error) {

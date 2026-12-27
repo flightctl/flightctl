@@ -9,7 +9,7 @@ import (
 
 var devices = largeTable{
 	name:       "devices",
-	names:      schema.Index{Name: "idx_devices_org_name_uq", Table: "devices", Columns: []string{"org_id", "name"}, Unique: true},
+	names:      &schema.Index{Name: "idx_devices_org_name_uq", Table: "devices", Columns: []string{"org_id", "name"}, Unique: true},
 	references: append([]schema.Reference{deviceOwner}, deviceNameReferences...),
 	keys:       []schema.ForeignKey{deviceOwnerKey},
 	change:     identifyDevices,

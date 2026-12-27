@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -32,6 +33,7 @@ var _ = Describe("DependencyRefStore", func() {
 		orgId              uuid.UUID
 		dependencyRefStore dependencyrefstore.Store
 		deviceStore        devicestore.Store
+		fleetStore         fleetstore.Store
 		repositoryStore    repositorystore.Store
 		syncStateStore     syncstatestore.Store
 		organizationStore  organizationstore.Store
@@ -48,6 +50,7 @@ var _ = Describe("DependencyRefStore", func() {
 		Expect(err).NotTo(HaveOccurred())
 		dependencyRefStore = dependencyrefstore.NewDependencyRefStore(db, log.WithField("pkg", "dependencyref-store"))
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
+		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		repositoryStore = repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		syncStateStore = syncstatestore.NewSyncStateStore(db, log.WithField("pkg", "syncstate-store"))
 		organizationStore = organizationstore.NewOrganizationStore(db)
@@ -172,7 +175,7 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(dependencyRefStore.Upsert(ctx, orgId, ref2)).To(Succeed())
 			Expect(dependencyRefStore.Upsert(ctx, orgId, ref3)).To(Succeed())
 
-			err := dependencyRefStore.DeleteByFleet(ctx, orgId, "fleet-1")
+			err := dependencyRefStore.DeleteOfMissingFleet(ctx, orgId, "fleet-1")
 			Expect(err).ToNot(HaveOccurred())
 
 			gitRefs, err := dependencyRefStore.ListByRefType(ctx, orgId, "git")
@@ -183,6 +186,27 @@ var _ = Describe("DependencyRefStore", func() {
 			httpRefs, err := dependencyRefStore.ListByRefType(ctx, orgId, "http")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(httpRefs).To(BeEmpty())
+		})
+	})
+
+	Context("When a fleet was deleted and created again", func() {
+		It("should keep the refs of the new fleet and delete those of the old one", func() {
+			testutil.CreateTestFleet(ctx, fleetStore, orgId, "fleet-1", nil, nil)
+			ref := func(key string, fleetUID *uuid.UUID) *model.DependencyRef {
+				return &model.DependencyRef{OrgID: orgId, ResourceKey: key, FleetName: lo.ToPtr("fleet-1"), DeviceName: lo.ToPtr(""), RefType: "git", FleetUID: fleetUID}
+			}
+			Expect(dependencyRefStore.Upsert(ctx, orgId, ref("git:old/main", lo.ToPtr(uuid.New())))).To(Succeed())
+			Expect(dependencyRefStore.Upsert(ctx, orgId, ref("git:new/main", nil))).To(Succeed())
+
+			Expect(dependencyRefStore.DeleteOfMissingFleet(ctx, orgId, "fleet-1")).To(Succeed())
+
+			refs, err := dependencyRefStore.ListByRefType(ctx, orgId, "git")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].ResourceKey).To(Equal("git:new/main"))
+			fleet, err := fleetStore.Get(ctx, orgId, "fleet-1")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(refs[0].FleetUID.String()).To(Equal(*fleet.Metadata.Uid))
 		})
 	})
 
@@ -211,7 +235,7 @@ var _ = Describe("DependencyRefStore", func() {
 
 	Context("When deleting by fleet for a non-existent fleet", func() {
 		It("should succeed without error", func() {
-			err := dependencyRefStore.DeleteByFleet(ctx, orgId, "nonexistent")
+			err := dependencyRefStore.DeleteOfMissingFleet(ctx, orgId, "nonexistent")
 			Expect(err).ToNot(HaveOccurred())
 		})
 	})
@@ -566,6 +590,7 @@ var _ = Describe("DependencyRefStore", func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 
+			testutil.CreateTestFleet(ctx, fleetStore, orgId, "fleet-a", nil, nil)
 			oldFingerprint := "old-commit"
 			oldCommaFingerprint := "old-comma-commit"
 			otherFingerprint := "unrelated-fingerprint"

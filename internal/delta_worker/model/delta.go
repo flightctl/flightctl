@@ -40,11 +40,12 @@ func (DeltaGeneration) TableName() string {
 }
 
 type DeltaPrepare struct {
-	ID                      uuid.UUID `gorm:"type:uuid;primaryKey"`
-	OrgID                   uuid.UUID `gorm:"type:uuid;index"`
-	Kind                    string    `gorm:"type:text"`
-	Name                    string    `gorm:"type:text"`
-	TemplateVersion         *string   `gorm:"type:text"`
+	ID                      uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	OrgID                   uuid.UUID  `gorm:"type:uuid;index"`
+	Kind                    string     `gorm:"type:text"`
+	Name                    string     `gorm:"type:text"`
+	ObjectUID               *uuid.UUID `gorm:"type:uuid"` // nil if the fleet or device no longer exists
+	TemplateVersion         *string    `gorm:"type:text"`
 	Generation              *int64
 	SourceResourceVersion   int64
 	Deadline                *time.Time

@@ -179,11 +179,33 @@ func TestDeltaPrepareDeadlinePoll(t *testing.T) {
 		assert.Empty(t, rec.events)
 	})
 
+	t.Run("When the fleet was created again it should CAS-fail without emit", func(t *testing.T) {
+		tvSvc := templateversionservice.NewMockService(gomock.NewController(t))
+		tvSvc.EXPECT().GetLatestTemplateVersion(gomock.Any(), orgId, "fleet-1").Return(&domain.TemplateVersion{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("tv-1"), OwnerUid: lo.ToPtr(uuid.NewString())},
+		}, domain.StatusOK())
+		rec := &deadlineEventRecorder{}
+		store := &fakeDeadlineStore{waiting: []model.DeltaPrepare{{
+			ID:              uuid.New(),
+			OrgID:           orgId,
+			Kind:            domain.FleetKind,
+			Name:            "fleet-1",
+			ObjectUID:       lo.ToPtr(uuid.New()),
+			TemplateVersion: lo.ToPtr("tv-1"),
+			Status:          model.DeltaPrepareWaiting,
+		}}}
+
+		(&DeltaPrepareDeadline{log: log, deltaStore: store, tvSvc: tvSvc, eventSvc: rec}).Poll(context.Background())
+
+		assert.Equal(t, model.DeltaPrepareFailed, store.waiting[0].Status)
+		assert.Empty(t, rec.events)
+	})
+
 	t.Run("When a device prepare is past deadline it should clear device status and emit completion", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		deviceSvc := deviceservice.NewMockService(ctrl)
 		generation := int64(7)
-		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, "device-1", generation).Return(true, domain.StatusOK())
+		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, "device-1", gomock.Any(), generation).Return(true, domain.StatusOK())
 		rec := &deadlineEventRecorder{}
 		prep := model.DeltaPrepare{
 			ID:                    uuid.New(),
@@ -208,7 +230,7 @@ func TestDeltaPrepareDeadlinePoll(t *testing.T) {
 	t.Run("When a device prepare has a stale generation it should not emit completion", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		deviceSvc := deviceservice.NewMockService(ctrl)
-		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, "device-1", int64(6)).Return(false, domain.StatusOK())
+		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, "device-1", gomock.Any(), int64(6)).Return(false, domain.StatusOK())
 		rec := &deadlineEventRecorder{}
 		prep := model.DeltaPrepare{
 			ID:                    uuid.New(),

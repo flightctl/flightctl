@@ -18,7 +18,6 @@ import (
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -83,7 +82,7 @@ func (t *DeltaPrepareDeadline) failExpired(ctx context.Context, prep *model.Delt
 		if prep.Generation == nil {
 			return t.markFailed(ctx, prep)
 		}
-		matched, status := t.deviceSvc.ClearDeltaPreparingIfCurrent(ctx, prep.OrgID, prep.Name, *prep.Generation)
+		matched, status := t.deviceSvc.ClearDeltaPreparingIfCurrent(ctx, prep.OrgID, prep.Name, prep.ObjectUID, *prep.Generation)
 		if status.Code != http.StatusOK {
 			return fmt.Errorf("clearing device preparing status: %s", status.Message)
 		}
@@ -185,7 +184,7 @@ func (t *DeltaPrepareDeadline) identityMatches(ctx context.Context, prep *model.
 			}
 			return false, fmt.Errorf("getting latest template version for fleet %s: %s", prep.Name, status.Message)
 		}
-		if tv == nil {
+		if tv == nil || (prep.ObjectUID != nil && prep.ObjectUID.String() != lo.FromPtr(tv.Metadata.OwnerUid)) {
 			return false, nil
 		}
 		return equalStringPtr(prep.TemplateVersion, tv.Metadata.Name), nil
@@ -224,7 +223,7 @@ func (t *DeltaPrepareDeadline) emitFleetResume(ctx context.Context, prep *model.
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("setting fleet template version annotation: %s", status.Message)
 	}
-	if err := t.deviceSvc.SetOutOfDate(ctx, prep.OrgID, util.ResourceOwner(domain.FleetKind, prep.Name)); err != nil {
+	if err := t.deviceSvc.SetOutOfDate(ctx, prep.OrgID, domain.UIDOf(&fleet.Metadata)); err != nil {
 		return err
 	}
 	immediate := fleet.Spec.RolloutPolicy == nil || fleet.Spec.RolloutPolicy.DeviceSelection == nil
