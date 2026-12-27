@@ -978,11 +978,16 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 	Context("Device ownership enforcement", func() {
 		seedOwnedDevice := func(deviceName string) {
 			GinkgoHelper()
+			fleetName := "fleet-" + deviceName
+			fleet, fleetStatus := suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(fleetName)},
+			})
+			Expect(fleetStatus.Code).To(Equal(int32(201)))
 			device := api.Device{
 				Metadata: api.ObjectMeta{
 					Name:     lo.ToPtr(deviceName),
-					Owner:    lo.ToPtr("Fleet/f1"),
-					OwnerUid: lo.ToPtr(uuid.NewString()),
+					Owner:    lo.ToPtr("Fleet/" + fleetName),
+					OwnerUid: fleet.Metadata.Uid,
 				},
 				Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "img"}},
 			}
