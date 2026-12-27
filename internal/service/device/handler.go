@@ -144,6 +144,21 @@ func ReplaceDeviceFromUntrusted(ctx context.Context, svc Service, orgId uuid.UUI
 	return svc.ReplaceDevice(ctx, orgId, name, device, fieldsToUnset, enforceOwnership, enforceCapabilities)
 }
 
+// GetRenderedDeviceWithRedactedCredentials returns the rendered device with
+// registry credentials redacted for user-facing API callers. Agents and
+// internal service callers should use Service.GetRenderedDevice directly.
+func GetRenderedDeviceWithRedactedCredentials(ctx context.Context, svc Service, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, domain.Status) {
+	device, status := svc.GetRenderedDevice(ctx, orgId, name, params)
+	if device == nil {
+		return nil, status
+	}
+	redacted, err := redactRenderedCredentials(device)
+	if err != nil {
+		return nil, domain.StatusInternalServerError("failed to redact rendered device credentials")
+	}
+	return redacted, status
+}
+
 func (h *DeviceServiceHandler) CreateDevice(ctx context.Context, orgId uuid.UUID, device domain.Device) (*domain.Device, domain.Status) {
 	if device.Spec != nil && device.Spec.Decommissioning != nil {
 		h.log.WithError(flterrors.ErrDecommission).Error("attempt to create decommissioned device")

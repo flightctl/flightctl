@@ -153,3 +153,6 @@ type Version = v1beta1.Version
 // ========== Secure String ==========
 
 type SecureString = v1beta1.SecureString
+
+// MaskedValuePlaceholder is substituted for secrets in user-facing API responses.
+const MaskedValuePlaceholder = v1beta1.MaskedValuePlaceholder
