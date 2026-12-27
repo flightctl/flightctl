@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/google/uuid"
@@ -406,6 +407,58 @@ func TestPatchDeviceCannotWriteFirmwareStatus(t *testing.T) {
 	require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
 	assert.Contains(t, status.Message, "status is immutable")
 	assert.Equal(t, before.Status, f.stored(t).Status)
+}
+
+func TestPublicPatchDeviceStatusCannotWriteFirmware(t *testing.T) {
+	ctx := contextutil.WithPublicV1Beta1(context.Background())
+
+	t.Run("When a public patch writes the firmware status it should reject it without side effects", func(t *testing.T) {
+		f := newStatusFixture(t, outstandingFirmwareStatus(t))
+		before := f.stored(t)
+
+		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo", domain.PatchRequest{{Op: "replace", Path: "/status/firmware/attempt/phase", Value: "Succeeded"}}, false)
+
+		require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+		assert.Contains(t, status.Message, "status.firmware is not supported")
+		assert.Equal(t, before.Status, f.stored(t).Status)
+	})
+
+	t.Run("When a public patch replaces the status with firmware it should reject it without side effects", func(t *testing.T) {
+		f := newStatusFixture(t, outstandingFirmwareStatus(t))
+		before := f.stored(t)
+		value := statusValueWithoutFirmware()
+		value["firmware"] = map[string]any{"bootID": "other"}
+
+		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo", domain.PatchRequest{{Op: "replace", Path: "/status", Value: value}}, false)
+
+		require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+		assert.Contains(t, status.Message, "status.firmware is not supported")
+		assert.Equal(t, before.Status, f.stored(t).Status)
+	})
+
+	t.Run("When a public patch replaces the status without firmware it should keep the stored firmware", func(t *testing.T) {
+		f := newStatusFixture(t, outstandingFirmwareStatus(t))
+		before := f.stored(t)
+
+		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo", domain.PatchRequest{{Op: "replace", Path: "/status", Value: statusValueWithoutFirmware()}}, false)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		after := f.stored(t)
+		assert.Equal(t, "quay.io/example/os:patched", after.Status.Os.Image)
+		assert.Equal(t, before.Status.Firmware, after.Status.Firmware)
+	})
+
+	t.Run("When a public patch removes the status it should keep the stored firmware", func(t *testing.T) {
+		f := newStatusFixture(t, outstandingFirmwareStatus(t))
+		before := f.stored(t)
+
+		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo", domain.PatchRequest{{Op: "remove", Path: "/status"}}, false)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		after := f.stored(t)
+		require.NotNil(t, after.Status)
+		assert.Equal(t, before.Status.Firmware, after.Status.Firmware)
+	})
 }
 
 // olderBudgetFirmwareStatus is a stored firmware status whose attempt error

@@ -369,6 +369,36 @@ var _ = Describe("Firmware public API containment", func() {
 			Expect(stored.Spec).To(Equal(created.Spec))
 			Expect(h.eventCount()).To(Equal(beforeEvents))
 		})
+
+		It("When a device patch removes the spec it should preserve the stored firmware", func() {
+			h.seedDevice("dev-a", func(device *api.Device) {
+				device.Spec.Firmware = containmentFirmware()
+				device.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/example/os:1"}
+			})
+
+			code, response := h.send(http.MethodPatch, "/devices/dev-a", `[{"op":"remove","path":"/spec"}]`)
+			Expect(code).To(Equal(http.StatusOK), response)
+			Expect(response).ToNot(ContainSubstring(`"firmware"`))
+
+			stored := h.storedDevice("dev-a")
+			Expect(stored.Spec).ToNot(BeNil())
+			Expect(stored.Spec.Firmware).To(Equal(containmentFirmware()))
+		})
+
+		It("When a device patch replaces the spec with an empty object it should preserve the stored firmware", func() {
+			h.seedDevice("dev-a", func(device *api.Device) {
+				device.Spec.Firmware = containmentFirmware()
+				device.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/example/os:1"}
+			})
+
+			code, response := h.send(http.MethodPatch, "/devices/dev-a", `[{"op":"replace","path":"/spec","value":{}}]`)
+			Expect(code).To(Equal(http.StatusOK), response)
+			Expect(response).ToNot(ContainSubstring(`"firmware"`))
+
+			stored := h.storedDevice("dev-a")
+			Expect(stored.Spec).ToNot(BeNil())
+			Expect(stored.Spec.Firmware).To(Equal(containmentFirmware()))
+		})
 	})
 
 	Context("public fleet writes", func() {
@@ -585,6 +615,41 @@ var _ = Describe("Firmware public API containment", func() {
 			Entry("device firmware hold", int32(http.StatusConflict), api.DeviceSpecValidReasonFirmwareUnsupported, "device rendering does not support firmware state"),
 			Entry("fleet firmware hold", int32(http.StatusConflict), api.FleetValidReasonFirmwareRenderingUnsupported, "fleet rendering does not support firmware state"),
 		)
+	})
+
+	Context("public status writes", func() {
+		It("When a status patch writes firmware it should reject it without changing the stored status", func() {
+			h.seedDevice("dev-a", func(device *api.Device) {
+				status := api.NewDeviceStatus()
+				status.Firmware = containmentFirmwareStatus()
+				device.Status = &status
+			})
+			before := h.storedDevice("dev-a")
+
+			code, response := h.send(http.MethodPatch, "/devices/dev-a/status", `[{"op":"replace","path":"/status/firmware","value":{"bootID":"other"}}]`)
+			Expect(code).To(Equal(http.StatusBadRequest), response)
+			Expect(strings.ToLower(response)).ToNot(ContainSubstring("firmware"))
+
+			after := h.storedDevice("dev-a")
+			Expect(after.Status).To(Equal(before.Status))
+		})
+
+		It("When a status patch changes ordinary fields it should preserve the stored firmware", func() {
+			h.seedDevice("dev-a", func(device *api.Device) {
+				status := api.NewDeviceStatus()
+				status.Firmware = containmentFirmwareStatus()
+				device.Status = &status
+			})
+			before := h.storedDevice("dev-a")
+
+			code, response := h.send(http.MethodPatch, "/devices/dev-a/status", `[{"op":"replace","path":"/status/os/image","value":"quay.io/example/os:patched"}]`)
+			Expect(code).To(Equal(http.StatusOK), response)
+			Expect(response).ToNot(ContainSubstring(`"firmware"`))
+
+			after := h.storedDevice("dev-a")
+			Expect(after.Status.Firmware).To(Equal(before.Status.Firmware))
+			Expect(after.Status.Os.Image).To(Equal("quay.io/example/os:patched"))
+		})
 	})
 
 	Context("non-firmware public behavior", func() {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
@@ -315,6 +316,60 @@ const (
 )
 
 const deviceFirmwareStatusPatchPath = "/status/firmware"
+
+// FirmwareStatusPatchTargetsFirmware reports whether a JSON Patch request
+// writes the firmware status directly, through an enclosing object, or by
+// copying/moving it. Enclosing writes that do not carry a firmware member are
+// ordinary status updates, not firmware writes.
+func FirmwareStatusPatchTargetsFirmware(patch domain.PatchRequest) bool {
+	for _, operation := range patch {
+		if operation.Path == deviceFirmwareStatusPatchPath || strings.HasPrefix(operation.Path, deviceFirmwareStatusPatchPath+"/") {
+			return true
+		}
+		if relative, ok := firmwareStatusRelativePath(operation.Path); ok && patchValueContainsFirmware(operation.Value, relative) {
+			return true
+		}
+	}
+	return false
+}
+
+func firmwareStatusRelativePath(target string) (string, bool) {
+	if target == "" {
+		return strings.TrimPrefix(deviceFirmwareStatusPatchPath, "/"), true
+	}
+	target = strings.TrimSuffix(target, "/")
+	if target == "" || !strings.HasPrefix(deviceFirmwareStatusPatchPath, target+"/") {
+		return "", false
+	}
+	return strings.TrimPrefix(deviceFirmwareStatusPatchPath, target+"/"), true
+}
+
+func patchValueContainsFirmware(value any, pointer string) bool {
+	if value == nil {
+		return false
+	}
+	current := value
+	for _, token := range strings.Split(pointer, "/") {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		next, found := object[token]
+		if !found {
+			for key, candidate := range object {
+				if strings.EqualFold(key, token) {
+					next, found = candidate, true
+					break
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+		current = next
+	}
+	return true
+}
 
 // CheckFirmwareAttemptRetained rejects a firmware status that would erase an
 // outstanding attempt of the stored status: no firmware status, one without an

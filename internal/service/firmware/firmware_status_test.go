@@ -904,3 +904,62 @@ func TestOutstandingFirmwareAttemptIdentity(t *testing.T) {
 		require.Equal(t, FirmwareStatusOmitted, outcome)
 	})
 }
+
+func TestFirmwareStatusPatchTargetsFirmware(t *testing.T) {
+	tests := []struct {
+		name  string
+		patch domain.PatchRequest
+		want  bool
+	}{
+		{
+			name:  "When the patch writes the firmware status it should report a firmware write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status/firmware", Value: map[string]any{}}},
+			want:  true,
+		},
+		{
+			name:  "When the patch writes below the firmware status it should report a firmware write",
+			patch: domain.PatchRequest{{Op: "add", Path: "/status/firmware/attempt/phase", Value: "Succeeded"}},
+			want:  true,
+		},
+		{
+			name:  "When an enclosing status value contains firmware it should report a firmware write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status", Value: map[string]any{"firmware": map[string]any{}}}},
+			want:  true,
+		},
+		{
+			name:  "When an enclosing document value contains firmware with different casing it should report a firmware write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "", Value: map[string]any{"status": map[string]any{"Firmware": map[string]any{}}}}},
+			want:  true,
+		},
+		{
+			name:  "When an enclosing status value omits firmware it should allow the write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status", Value: map[string]any{"os": map[string]any{}}}},
+		},
+		{
+			name:  "When an enclosing value is not an object it should allow the write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status", Value: "invalid"}},
+		},
+		{
+			name:  "When an enclosing value is null it should allow the write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status", Value: nil}},
+		},
+		{
+			name:  "When the patch targets another status field it should allow the write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status/os/image", Value: "quay.io/example/os:2"}},
+		},
+		{
+			name:  "When the patch removes an enclosing status it should allow the write",
+			patch: domain.PatchRequest{{Op: "remove", Path: "/status"}},
+		},
+		{
+			name:  "When the patch targets a non-ancestor it should allow the write",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/metadata", Value: map[string]any{"firmware": map[string]any{}}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, FirmwareStatusPatchTargetsFirmware(tt.patch))
+		})
+	}
+}

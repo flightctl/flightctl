@@ -45,6 +45,38 @@ func TestPreserveOmittedFirmware(t *testing.T) {
 	})
 }
 
+func TestPreserveOmittedFirmwareOnPatch(t *testing.T) {
+	stored := &domain.DeviceSpec{Firmware: newTestFirmware(t)}
+
+	t.Run("When a patch removes the enclosing spec it should keep the stored firmware", func(t *testing.T) {
+		effective := PreserveOmittedFirmwareOnPatch(nil, stored)
+
+		require.NotNil(t, effective)
+		assert.Same(t, stored.Firmware, effective.Firmware)
+	})
+
+	t.Run("When a patch replaces the enclosing spec it should keep the stored firmware", func(t *testing.T) {
+		incoming := &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "quay.io/example/os:2"}}
+
+		effective := PreserveOmittedFirmwareOnPatch(incoming, stored)
+
+		require.NotNil(t, effective)
+		assert.Same(t, stored.Firmware, effective.Firmware)
+		assert.Equal(t, incoming.Os, effective.Os)
+		assert.Nil(t, incoming.Firmware)
+	})
+
+	t.Run("When stored state has no firmware it should stay absent", func(t *testing.T) {
+		assert.Nil(t, PreserveOmittedFirmwareOnPatch(nil, &domain.DeviceSpec{}))
+	})
+
+	t.Run("When a patch writes firmware it should be used unchanged", func(t *testing.T) {
+		incoming := &domain.DeviceSpec{Firmware: newTestFirmware(t)}
+
+		assert.Same(t, incoming, PreserveOmittedFirmwareOnPatch(incoming, stored))
+	})
+}
+
 func TestFirmwareRemovedByPatch(t *testing.T) {
 	tests := []struct {
 		name  string

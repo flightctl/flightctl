@@ -126,7 +126,8 @@ func (h *TransportHandler) PatchDeviceStatus(w http.ResponseWriter, r *http.Requ
 	}
 
 	domainPatch := h.converter.Common().PatchRequestToDomain(patch)
-	body, status := h.device.PatchDeviceStatus(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainPatch, false)
+	ctx := contextutil.WithPublicV1Beta1(r.Context())
+	body, status := h.device.PatchDeviceStatus(ctx, transport.OrgIDFromContext(ctx), name, domainPatch, false)
 	h.setDeviceResponse(w, body, status)
 }
 

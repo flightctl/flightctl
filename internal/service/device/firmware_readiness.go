@@ -9,6 +9,7 @@ import (
 
 var (
 	errFirmwareReadinessNotReportedByDevice = errors.New("firmware acquisition readiness must be reported by the Device")
+	errFirmwareStatusUnsupportedPublic      = errors.New("status.firmware is not supported in v1beta1")
 )
 
 func reportsAcquisitionReady(report *domain.FirmwareStatus) bool {

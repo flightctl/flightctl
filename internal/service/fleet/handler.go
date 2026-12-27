@@ -402,11 +402,11 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 		// The public contract cannot express firmware. Discard any value an
 		// ancestor patch may have carried and keep the stored intent.
 		patched.Spec.Template.Spec.Firmware = nil
-		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
+		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmwareOnPatch(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
 	} else if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
 		// Only an explicit removal withdraws the template firmware; any other
 		// patch that leaves it absent keeps the stored firmware.
-		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
+		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmwareOnPatch(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
 		return nil, errors.Join(errs...)

@@ -1111,13 +1111,9 @@ func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, cu
 func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool, firmwareEnabled bool) (*domain.Device, bool, error) {
 	// ClassifyFirmwareStatusPatch distinguishes an omitted firmware field from an
 	// explicit null or an invalid value before the private JSON patch is applied.
-	firmwareOutcome := firmware.FirmwareStatusOmitted
-	var err error
-	if firmwareEnabled {
-		firmwareOutcome, err = firmware.ClassifyFirmwareStatusPatch(current, patch)
-		if err != nil {
-			return nil, false, err
-		}
+	firmwareOutcome, publicAPI, err := classifyStatusPatchFirmware(ctx, current, patch, firmwareEnabled)
+	if err != nil {
+		return nil, false, err
 	}
 	now := time.Now()
 	patched := &domain.Device{}
@@ -1179,7 +1175,9 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := preserveEnrollmentCredentialStatusOnPatch(current, patched, patch, refreshLastSeen); err != nil {
 		return nil, false, err
 	}
-	if firmwareEnabled {
+	if publicAPI {
+		preservePublicFirmwareStatus(current, patched)
+	} else if firmwareEnabled {
 		if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
 			return nil, false, err
 		}
@@ -1193,6 +1191,36 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
 	return patched, adapterApplied, nil
+}
+
+func classifyStatusPatchFirmware(ctx context.Context, current *domain.Device, patch domain.PatchRequest, firmwareEnabled bool) (firmware.FirmwareStatusPatchOutcome, bool, error) {
+	if contextutil.IsPublicV1Beta1(ctx) {
+		if firmware.FirmwareStatusPatchTargetsFirmware(patch) {
+			return firmware.FirmwareStatusOmitted, true, errFirmwareStatusUnsupportedPublic
+		}
+		return firmware.FirmwareStatusOmitted, true, nil
+	}
+	if !firmwareEnabled {
+		return firmware.FirmwareStatusOmitted, false, nil
+	}
+	outcome, err := firmware.ClassifyFirmwareStatusPatch(current, patch)
+	return outcome, false, err
+}
+
+// preservePublicFirmwareStatus keeps the private status the public contract
+// cannot express, even when a patch replaces or removes the enclosing status.
+func preservePublicFirmwareStatus(current, patched *domain.Device) {
+	stored := storedFirmwareStatus(current)
+	if stored == nil {
+		if patched.Status != nil {
+			patched.Status.Firmware = nil
+		}
+		return
+	}
+	if patched.Status == nil {
+		patched.Status = &domain.DeviceStatus{}
+	}
+	patched.Status.Firmware = stored
 }
 
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
@@ -1706,11 +1734,11 @@ func applyDevicePatch(ctx context.Context, current *domain.Device, patch domain.
 		if patched.Spec != nil {
 			patched.Spec.Firmware = nil
 		}
-		patched.Spec = firmware.PreserveOmittedFirmware(patched.Spec, current.Spec)
+		patched.Spec = firmware.PreserveOmittedFirmwareOnPatch(patched.Spec, current.Spec)
 	} else if !firmware.FirmwareRemovedByPatch(patch, firmware.DeviceFirmwarePatchPath) {
 		// Only an explicit removal withdraws the firmware; any other patch that
 		// leaves it absent keeps the stored firmware.
-		patched.Spec = firmware.PreserveOmittedFirmware(patched.Spec, current.Spec)
+		patched.Spec = firmware.PreserveOmittedFirmwareOnPatch(patched.Spec, current.Spec)
 	}
 	if current.Status != nil && patched.Status != nil {
 		patched.Status.LastSeen = current.Status.LastSeen

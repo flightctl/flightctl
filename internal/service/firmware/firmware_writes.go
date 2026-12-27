@@ -49,6 +49,22 @@ func PreserveOmittedFirmware(spec, stored *domain.DeviceSpec) *domain.DeviceSpec
 	return &effective
 }
 
+// PreserveOmittedFirmwareOnPatch preserves firmware for a JSON Patch request
+// that does not explicitly remove it. Unlike a replacement, a patch may remove
+// or null the enclosing spec; the private firmware intent must survive that
+// because only an explicit removal at the firmware path withdraws it.
+func PreserveOmittedFirmwareOnPatch(spec, stored *domain.DeviceSpec) *domain.DeviceSpec {
+	if stored == nil || stored.Firmware == nil || (spec != nil && spec.Firmware != nil) {
+		return spec
+	}
+	effective := domain.DeviceSpec{}
+	if spec != nil {
+		effective = *spec
+	}
+	effective.Firmware = stored.Firmware
+	return &effective
+}
+
 // FirmwareRemovedByPatch reports whether a JSON Patch request explicitly
 // removes the desired firmware at path, the only request that withdraws
 // firmware management. Setting the firmware, or an object that encloses it, to
