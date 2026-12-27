@@ -29,6 +29,7 @@ import (
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	instancestore "github.com/flightctl/flightctl/internal/store/instance"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
@@ -166,6 +167,9 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 		return err
 	}
 	if err := organizationstore.NewOrganizationStore(tx).InitialMigration(ctx); err != nil {
+		return err
+	}
+	if err := instancestore.NewStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
 	}
 	if err := authproviderstore.NewAuthProviderStore(tx, log).InitialMigration(ctx); err != nil {

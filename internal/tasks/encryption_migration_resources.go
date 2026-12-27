@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -419,6 +420,76 @@ func (r *enrollmentHookNotifySecretMigratableRow) Persist(ctx context.Context) e
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("%w: encryption migration concurrent update for %s/%s/%d",
 			flterrors.ErrResourceVersionConflict, r.row.OrgID, r.row.DeviceName, r.row.ActionIndex)
+	}
+	return nil
+}
+
+type instanceIdentityEncryptionResource struct {
+	db      *gorm.DB
+	mgr     *encryption.Manager
+	handler encryption.ModelEncryptHandler
+}
+
+func newInstanceIdentityEncryptionResource(db *gorm.DB, mgr *encryption.Manager) *instanceIdentityEncryptionResource {
+	return &instanceIdentityEncryptionResource{
+		db:      db,
+		mgr:     mgr,
+		handler: model.EncryptionHandlers()[model.InstanceIdentityKind],
+	}
+}
+
+func (r *instanceIdentityEncryptionResource) Kind() string {
+	return model.InstanceIdentityKind
+}
+
+func (r *instanceIdentityEncryptionResource) NextPage(ctx context.Context, orgID uuid.UUID, afterName string, limit int) ([]EncryptionMigratableRow, error) {
+	if orgID != uuid.Nil || limit <= 0 {
+		return nil, nil
+	}
+	name := strconv.Itoa(model.InstanceIdentityRowID)
+	if afterName != "" && afterName >= name {
+		return nil, nil
+	}
+	var row model.InstanceIdentity
+	result := r.db.WithContext(ctx).Take(&row, "id = ?", model.InstanceIdentityRowID)
+	if result.Error != nil {
+		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, result.Error
+	}
+	return []EncryptionMigratableRow{&instanceIdentityMigratableRow{
+		db:      r.db,
+		mgr:     r.mgr,
+		handler: r.handler,
+		row:     &row,
+	}}, nil
+}
+
+type instanceIdentityMigratableRow struct {
+	db      *gorm.DB
+	mgr     *encryption.Manager
+	handler encryption.ModelEncryptHandler
+	row     *model.InstanceIdentity
+}
+
+func (r *instanceIdentityMigratableRow) OrgID() uuid.UUID { return uuid.Nil }
+func (r *instanceIdentityMigratableRow) Name() string     { return strconv.Itoa(r.row.ID) }
+
+func (r *instanceIdentityMigratableRow) Migrate(ctx context.Context, encrypt encryption.EncryptFunc) (bool, []string, error) {
+	return migrateModelRow(ctx, r.row, model.InstanceIdentityKind, encrypt, r.mgr, r.handler)
+}
+
+func (r *instanceIdentityMigratableRow) Persist(ctx context.Context) error {
+	result := r.db.WithContext(ctx).Model(r.row).
+		Where("id = ?", r.row.ID).
+		Select("PrivateKey", "UpdatedAt").
+		Updates(r.row)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return flterrors.ErrResourceNotFound
 	}
 	return nil
 }
