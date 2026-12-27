@@ -513,10 +513,10 @@ func (h *TestHarness) StartAgent() {
 
 	// The agent shares this process with the specs, so a fatal log must stop only
 	// the agent. Otherwise it kills the whole parallel Ginkgo process.
-	// An agent that is already stopping may still run one more sync, so its exit
-	// is not reported.
+	// After a reboot request the agent may still run one more sync before it
+	// stops, so that exit is not reported.
 	agentLog.ExitFunc = func(int) {
-		if ctx.Err() == nil {
+		if !h.agentRebooted.Load() {
 			h.agentExited.Store(true)
 		}
 		cancel()
