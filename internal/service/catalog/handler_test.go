@@ -86,7 +86,7 @@ func (f *fakeDeviceStore) Mutate(context.Context, uuid.UUID, string, *domain.Dev
 func (f *fakeDeviceStore) UpdateStatus(context.Context, uuid.UUID, *domain.Device, *domain.Device, ...devicestore.UpdateStatusOption) (*domain.Device, *domain.Device, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) ClearDeltaPreparingIfCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
+func (f *fakeDeviceStore) ClearDeltaPreparingIfCurrent(context.Context, uuid.UUID, string, *uuid.UUID, int64) (bool, error) {
 	panic("not implemented")
 }
 
@@ -141,7 +141,7 @@ func (f *fakeDeviceStore) GetRepositoryRefs(context.Context, uuid.UUID, string) 
 func (f *fakeDeviceStore) RemoveConflictPausedAnnotation(context.Context, uuid.UUID, store.ListParams) (int64, []string, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) SetOutOfDate(context.Context, uuid.UUID, string) error {
+func (f *fakeDeviceStore) SetOutOfDate(context.Context, uuid.UUID, uuid.UUID) error {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) ListConnectivityChanged(context.Context, uuid.UUID, store.ListParams, time.Time) (*domain.DeviceList, error) {
@@ -156,13 +156,13 @@ func (f *fakeDeviceStore) GetWithTimestampAndStash(context.Context, uuid.UUID, s
 func (f *fakeDeviceStore) Count(context.Context, uuid.UUID, store.ListParams) (int64, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) UnmarkRolloutSelection(context.Context, uuid.UUID, string) error {
+func (f *fakeDeviceStore) UnmarkRolloutSelection(context.Context, uuid.UUID, uuid.UUID) error {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) MarkRolloutSelection(context.Context, uuid.UUID, store.ListParams, *int) error {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) CompletionCounts(context.Context, uuid.UUID, string, string, *time.Duration) ([]domain.DeviceCompletionCount, error) {
+func (f *fakeDeviceStore) CompletionCounts(context.Context, uuid.UUID, uuid.UUID, string, *time.Duration) ([]domain.DeviceCompletionCount, error) {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) CountByLabels(context.Context, uuid.UUID, store.ListParams, []string) ([]map[string]any, error) {

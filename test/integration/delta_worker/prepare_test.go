@@ -188,7 +188,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 
 			Expect(p.Prepare(ctx, fleetPrepareEvent(orgId, fleetName, tvName))).To(Succeed())
 
-			waiting, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, fleetName, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+			waiting, err := deltaPrepareStore.GetLatestDeltaPrepareForResource(ctx, orgId, domain.FleetKind, fleetName, nil, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(waiting).ToNot(BeNil())
 			Expect(waiting.Status).To(Equal(model.DeltaPrepareWaiting))
@@ -240,7 +240,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 		It("should clear an older marker", func() {
 			setPreparingMarker("10")
 
-			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, tvName, 11)
+			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, nil, tvName, 11)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(updated).ToNot(BeNil())
 			Expect(domain.FindStatusCondition(updated.Status.Conditions, domain.ConditionTypeFleetDeltaPreparing)).To(BeNil())
@@ -252,7 +252,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 		It("should not clear a newer marker", func() {
 			setPreparingMarker("12")
 
-			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, tvName, 11)
+			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, nil, tvName, 11)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(updated).To(BeNil())
 
@@ -271,7 +271,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, tvName, 11)
+			updated, err := fleets.ResumeDeltaIfCurrent(ctx, orgId, fleetName, nil, tvName, 11)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(updated).To(BeNil())
 			current, err := fleets.Get(ctx, orgId, fleetName)
@@ -298,8 +298,8 @@ var _ = Describe("PrepareDeltas persist", func() {
 		deviceSvc := deviceservice.NewMockService(ctrl)
 		eventSvc := eventservice.NewMockService(ctrl)
 		var current model.DeltaPrepare
-		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, name, *old.Generation).
-			DoAndReturn(func(callCtx context.Context, callOrg uuid.UUID, callName string, generation int64) (bool, domain.Status) {
+		deviceSvc.EXPECT().ClearDeltaPreparingIfCurrent(gomock.Any(), orgId, name, gomock.Any(), *old.Generation).
+			DoAndReturn(func(callCtx context.Context, callOrg uuid.UUID, callName string, callUID *uuid.UUID, generation int64) (bool, domain.Status) {
 				replacement, _, _, err := devices.Mutate(callCtx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 					m.Device.Spec.Os.Image = "quay.io/acme/os:v2"
 					return nil
@@ -309,7 +309,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 				current.Generation = replacement.Metadata.Generation
 				Expect(status.SetPreparing(callCtx, &current, 0, 1)).To(Succeed())
 				realService := deviceservice.NewDeviceServiceHandler(devices, nil, fleets, nil, nil, "", log)
-				return realService.ClearDeltaPreparingIfCurrent(callCtx, callOrg, callName, generation)
+				return realService.ClearDeltaPreparingIfCurrent(callCtx, callOrg, callName, callUID, generation)
 			})
 		deadline := tasks.NewDeltaPrepareDeadline(log, deltapreparestore.NewStore(db, log), deltaprepare.NewServiceHandler(deltaPrepareStore, nil), nil, deviceSvc, nil, eventSvc)
 		deadline.Poll(ctx)

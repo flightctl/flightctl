@@ -20,7 +20,6 @@ import (
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -99,7 +98,7 @@ type FleetRolloutsLogic struct {
 	orgId              uuid.UUID
 	event              domain.Event
 	itemsPerPage       int
-	owner              string
+	owner              domain.OwnerRef
 }
 
 func NewFleetRolloutsLogic(log logrus.FieldLogger, fleetSvc fleetservice.Service, templateversionSvc templateversionservice.Service, deviceSvc deviceservice.Service, dependencyrefSvc dependencyrefservice.Service, orgId uuid.UUID, event domain.Event) FleetRolloutsLogic {
@@ -131,12 +130,11 @@ func (f FleetRolloutsLogic) RolloutFleet(ctx context.Context) error {
 		return fmt.Errorf("failed to get templateVersion: %s", status.Message)
 	}
 
-	owner := util.SetResourceOwner(domain.FleetKind, f.event.InvolvedObject.Name)
-	f.owner = *owner
+	f.owner = fleetRef(fleet)
 
 	listParams := domain.ListDevicesParams{
 		Limit:         lo.ToPtr(int32(ItemsPerPage)),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *owner)),
+		FieldSelector: lo.ToPtr(ownedBy(fleet)),
 	}
 	annotationFilter := []string{
 		domain.MatchExpression{
@@ -236,7 +234,6 @@ func (f FleetRolloutsLogic) RolloutDevice(ctx context.Context) error {
 	if !isFleetOwner {
 		return nil
 	}
-	f.owner = *device.Metadata.Owner
 
 	templateVersion, status := f.templateversionSvc.GetLatestTemplateVersion(ctx, f.orgId, ownerName)
 	if status.Code != http.StatusOK {
@@ -246,6 +243,11 @@ func (f FleetRolloutsLogic) RolloutDevice(ctx context.Context) error {
 	fleet, status := f.fleetSvc.GetFleet(ctx, f.orgId, ownerName, domain.GetFleetParams{})
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("failed to get fleet: %s", status.Message)
+	}
+	f.owner = fleetRef(fleet)
+	if !f.ownsDevice(device) {
+		f.log.Infof("Device %s belongs to a deleted fleet with the name %s, skipping rollout", f.event.InvolvedObject.Name, ownerName)
+		return nil
 	}
 
 	if err := f.syncFleetApplicationLifecycleDefault(ctx, device, fleet); err != nil {
@@ -332,6 +334,7 @@ func (f FleetRolloutsLogic) updateDeviceToFleetTemplate(ctx context.Context, dev
 		return nil, fmt.Errorf("failed validating device spec for %s/%s: %w", f.orgId, *device.Metadata.Name, errors.Join(verrs...))
 	}
 
+	linkToFleet(depRefs, f.owner)
 	f.log.Infof("Rolling out device %s/%s to templateVersion %s", f.orgId, *device.Metadata.Name, *templateVersion.Metadata.Name)
 	// Write Spec and templateVersion in the same Replace so a Spec ResourceUpdated
 	// render already sees the annotation, and RV-race owner checks still run on
@@ -1061,6 +1064,11 @@ func (f FleetRolloutsLogic) replaceHTTPConfigParameters(device *domain.Device, c
 	return &newConfigItem, refs, nil
 }
 
+func (f FleetRolloutsLogic) ownsDevice(device *domain.Device) bool {
+	owner, err := domain.OwnerOf(&device.Metadata)
+	return err == nil && lo.FromPtr(owner) == f.owner
+}
+
 func (f FleetRolloutsLogic) updateDeviceInStore(ctx context.Context, device *domain.Device, newDeviceSpec *domain.DeviceSpec, templateVersionName string, delayDeviceRender bool, refs []model.DependencyRef) error {
 	var status domain.Status
 	setAnnotations := map[string]string{domain.DeviceAnnotationTemplateVersion: templateVersionName}
@@ -1071,7 +1079,7 @@ func (f FleetRolloutsLogic) updateDeviceInStore(ctx context.Context, device *dom
 		deleteAnnotations = append(deleteAnnotations, domain.DeviceAnnotationFleetRolloutRenderHold)
 	}
 	for i := 0; i < 10; i++ {
-		if device.Metadata.Owner == nil || *device.Metadata.Owner != f.owner {
+		if !f.ownsDevice(device) {
 			return fmt.Errorf("device owner changed, skipping rollout")
 		}
 		newCtx := context.WithValue(ctx, consts.DelayDeviceRenderCtxKey, delayDeviceRender)

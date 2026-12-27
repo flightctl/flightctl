@@ -98,12 +98,12 @@ type Store interface {
 	GetLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*time.Time, error)
 
 	// Used internally
-	ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, error)
+	ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, error)
 	OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error
 	ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error)
 	GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error)
 	RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error)
-	SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error
+	SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error
 	ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error)
 	GetWithTimestamp(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error)
 	// GetWithTimestampAndStash loads the device with LastSeen and its
@@ -112,9 +112,9 @@ type Store interface {
 
 	// Used only by rollout
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
-	UnmarkRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) error
+	UnmarkRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) error
 	MarkRolloutSelection(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, limit *int) error
-	CompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error)
+	CompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error)
 	CountByLabels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, groupBy []string) ([]map[string]any, error)
 	Summary(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.DevicesSummary, error)
 
@@ -444,20 +444,20 @@ func NewDeviceStore(db *gorm.DB, log logrus.FieldLogger) *DeviceStore {
 }
 
 // ResumeDeltaIfCurrent clears the device's delta-preparing state only when
-// its desired spec generation still matches the prepare. The preparing condition is
+// its desired spec generation and its UID, if known, still match the prepare. The preparing condition is
 // part of the predicate so a redelivered completion event cannot claim the
 // same resource twice.
-func (s *DeviceStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, error) {
-	return s.clearDeltaPreparingIfCurrent(ctx, orgID, name, generation, true)
+func (s *DeviceStore) ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, error) {
+	return s.clearDeltaPreparingIfCurrent(ctx, orgID, name, uid, generation, true)
 }
 
 // ClearDeltaPreparingIfCurrent also matches an already-cleared marker, allowing
 // a deadline retry to recover its resume event after a process failure.
-func (s *DeviceStore) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, error) {
-	return s.clearDeltaPreparingIfCurrent(ctx, orgID, name, generation, false)
+func (s *DeviceStore) ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, error) {
+	return s.clearDeltaPreparingIfCurrent(ctx, orgID, name, uid, generation, false)
 }
 
-func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64, requirePreparing bool) (bool, error) {
+func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64, requirePreparing bool) (bool, error) {
 	if generation <= 0 {
 		return false, nil
 	}
@@ -480,6 +480,7 @@ func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uu
 			resource_version = resource_version + 1
 		WHERE org_id = @org_id
 		  AND name = @name
+		  AND uid = COALESCE(CAST(@uid AS uuid), uid)
 		  AND deleted_at IS NULL
 		  AND generation = @generation
 		  AND (NOT @require_preparing OR EXISTS (
@@ -490,6 +491,7 @@ func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uu
 	`, map[string]interface{}{
 		"org_id":            orgID,
 		"name":              name,
+		"uid":               uid,
 		"generation":        generation,
 		"require_preparing": requirePreparing,
 		"condition_type":    string(domain.ConditionTypeDeviceDeltaPreparing),
@@ -2096,7 +2098,7 @@ var capabilityBlockedSQL = fmt.Sprintf(`COALESCE(service_conditions->'conditions
 // - updating_reason: it is the reason field from a condition having type 'Updating'
 // - same_rendered_version: it is the result of comparison for equality between the annotation 'device-controller/renderedVersion' and the field 'status.config.renderedVersion', and is false for a device held because of its firmware state (see firmwareHoldSQL), which stays in the counts but never completes successfully
 // - update_timed_out: it is a boolean value indicating if the update of the device has been timed out
-func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
+func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
 	var (
 		results            []domain.DeviceCompletionCount
 		updateTimeoutValue any
@@ -2119,13 +2121,13 @@ func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, own
 						    LIMIT 1
 							) subquery ON TRUE
 						     where
-						        org_id = ? and owner = ? and annotations ? '%s' and deleted_at is null and not %s
+						        org_id = ? and owner_uid = ? and annotations ? '%s' and deleted_at is null and not %s
 						        group by same_rendered_version, updating_reason, same_template_version, update_timed_out`,
 		domain.DeviceAnnotationRenderedVersion, firmwareHoldSQL, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationSelectedForRollout, capabilityBlockedSQL),
 		templateVersion,
 		updateTimeoutValue,
 		orgId,
-		owner,
+		fleetUID,
 		gorm.Expr("?")).Scan(&results).Error
 	if err != nil {
 		return nil, store.ErrorFromGormError(err)
@@ -2133,9 +2135,9 @@ func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, own
 	return results, nil
 }
 
-func (s *DeviceStore) unmarkRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) (bool, error) {
-	err := s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? and owner = ? and annotations ? ?",
-		orgId, util.ResourceOwner(domain.FleetKind, fleetName), gorm.Expr("?"), domain.DeviceAnnotationSelectedForRollout).Updates(map[string]any{
+func (s *DeviceStore) unmarkRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) (bool, error) {
+	err := s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? and owner_uid = ? and annotations ? ?",
+		orgId, fleetUID, gorm.Expr("?"), domain.DeviceAnnotationSelectedForRollout).Updates(map[string]any{
 		"annotations":      gorm.Expr("annotations - ?", domain.DeviceAnnotationSelectedForRollout),
 		"resource_version": gorm.Expr("resource_version + 1"),
 	}).Error
@@ -2147,9 +2149,9 @@ func (s *DeviceStore) unmarkRolloutSelection(ctx context.Context, orgId uuid.UUI
 }
 
 // UnmarkRolloutSelection unmarks all previously marked devices for rollout in a fleet
-func (s *DeviceStore) UnmarkRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) error {
+func (s *DeviceStore) UnmarkRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return store.RetryUpdate(func() (bool, error) {
-		return s.unmarkRolloutSelection(ctx, orgId, fleetName)
+		return s.unmarkRolloutSelection(ctx, orgId, fleetUID)
 	})
 }
 
@@ -2463,9 +2465,9 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 	return false, willBeConflictPaused, nil
 }
 
-func (s *DeviceStore) setOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) (bool, error) {
-	err := s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? AND owner = ? AND (status->'updated'->>'status' = ?)",
-		orgId, owner, domain.DeviceUpdatedStatusUpToDate).Updates(map[string]any{
+func (s *DeviceStore) setOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) (bool, error) {
+	err := s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? AND owner_uid = ? AND (status->'updated'->>'status' = ?)",
+		orgId, fleetUID, domain.DeviceUpdatedStatusUpToDate).Updates(map[string]any{
 		"status": gorm.Expr(`jsonb_set(jsonb_set(status, '{updated,status}', to_jsonb(?::text)),'{updated,info}', to_jsonb(?::text))`,
 			domain.DeviceUpdatedStatusOutOfDate, domain.DeviceOutOfSyncWithFleetText),
 		"resource_version": gorm.Expr("resource_version + 1"),
@@ -2476,9 +2478,9 @@ func (s *DeviceStore) setOutOfDate(ctx context.Context, orgId uuid.UUID, owner s
 	return false, nil
 }
 
-func (s *DeviceStore) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (s *DeviceStore) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return store.RetryUpdate(func() (bool, error) {
-		return s.setOutOfDate(ctx, orgId, owner)
+		return s.setOutOfDate(ctx, orgId, fleetUID)
 	})
 }
 

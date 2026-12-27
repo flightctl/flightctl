@@ -37,6 +37,7 @@ type prepareIdentity struct {
 	templateVersion *string
 	generation      *int64
 	resourceVersion int64
+	objectUID       *uuid.UUID
 }
 
 func NewHandler(
@@ -95,6 +96,7 @@ func (p *Handler) Prepare(ctx context.Context, ev worker_client.EventWithOrgId) 
 	if result.Superseded {
 		return nil
 	}
+	identity.objectUID = result.ObjectUID
 	if result.Skip {
 		return p.finishSkip(ctx, ev.OrgId, kind, name, identity)
 	}
@@ -193,7 +195,7 @@ func (p *Handler) isCurrentPrepare(ctx context.Context, orgID uuid.UUID, kind, n
 	// This is an optimistic read, not a database lock. The admission
 	// transaction has already committed and released its row lock; this check
 	// only prevents stale work from continuing after a newer prepare replaces it.
-	current, err := p.prepareService.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
+	current, err := p.prepareService.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, identity.objectUID, deltapreparestore.WithPrepareStatus(model.DeltaPrepareWaiting))
 	if err != nil {
 		return false, err
 	}
@@ -210,6 +212,7 @@ func (p *Handler) admitPrepare(ctx context.Context, orgId uuid.UUID, kind, name 
 		OrgID:                 orgId,
 		Kind:                  kind,
 		Name:                  name,
+		ObjectUID:             identity.objectUID,
 		TemplateVersion:       identity.templateVersion,
 		Generation:            identity.generation,
 		SourceResourceVersion: identity.resourceVersion,
@@ -235,7 +238,7 @@ func (p *Handler) admitPrepare(ctx context.Context, orgId uuid.UUID, kind, name 
 }
 
 func (p *Handler) finishSkip(ctx context.Context, orgId uuid.UUID, kind, name string, identity prepareIdentity) error {
-	latest, err := p.prepareService.GetLatestDeltaPrepareForResource(ctx, orgId, kind, name)
+	latest, err := p.prepareService.GetLatestDeltaPrepareForResource(ctx, orgId, kind, name, identity.objectUID)
 	if err != nil {
 		return err
 	}
@@ -244,6 +247,7 @@ func (p *Handler) finishSkip(ctx context.Context, orgId uuid.UUID, kind, name st
 			OrgID:                 orgId,
 			Kind:                  kind,
 			Name:                  name,
+			ObjectUID:             identity.objectUID,
 			TemplateVersion:       identity.templateVersion,
 			Generation:            identity.generation,
 			SourceResourceVersion: identity.resourceVersion,
@@ -270,6 +274,7 @@ func (p *Handler) finishSkip(ctx context.Context, orgId uuid.UUID, kind, name st
 		OrgID:                 orgId,
 		Kind:                  kind,
 		Name:                  name,
+		ObjectUID:             identity.objectUID,
 		TemplateVersion:       identity.templateVersion,
 		Generation:            identity.generation,
 		SourceResourceVersion: identity.resourceVersion,

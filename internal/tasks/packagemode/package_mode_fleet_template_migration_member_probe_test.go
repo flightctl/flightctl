@@ -8,7 +8,6 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -134,9 +133,11 @@ func TestMigrationProbesTheExactFleetAndOrganization(t *testing.T) {
 	deviceSvc := deviceservice.NewMockService(ctrl)
 	checkpoints := newFakeCheckpoints()
 	orgID := uuid.New()
+	fleet := fleetWithImage("edge-fleet", "quay.io/org/os:v2")
+	fleet.Metadata.Uid = lo.ToPtr(uuid.NewString())
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-		Return(fleetList(nil, fleetWithImage("edge-fleet", "quay.io/org/os:v2")), domain.StatusOK())
+		Return(fleetList(nil, fleet), domain.StatusOK())
 
 	var params domain.ListDevicesParams
 	deviceSvc.EXPECT().ListDevices(gomock.Any(), orgID, gomock.Any(), gomock.Nil()).
@@ -151,7 +152,7 @@ func TestMigrationProbesTheExactFleetAndOrganization(t *testing.T) {
 	require.NoError(t, err)
 	task.Poll(context.Background(), orgID)
 
-	require.Equal(t, "metadata.owner="+util.ResourceOwner(domain.FleetKind, "edge-fleet"), lo.FromPtr(params.FieldSelector))
+	require.Equal(t, "metadata.ownerUid="+*fleet.Metadata.Uid, lo.FromPtr(params.FieldSelector))
 	require.Equal(t, osModeLabelKey+"="+string(domain.OsModePackage), lo.FromPtr(params.LabelSelector))
 	require.EqualValues(t, 1, lo.FromPtr(params.Limit), "the probe must ask for at most one member")
 }

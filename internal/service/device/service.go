@@ -30,7 +30,7 @@ type Service interface {
 	// outstanding firmware attempt is held instead: its spec and annotations are left
 	// unchanged and the returned status satisfies IsFirmwareHold. When supplied,
 	// fleet dependency references commit atomically with the spec and annotations.
-	ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status)
+	ReplaceDeviceSpec(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, spec domain.DeviceSpec, setAnnotations map[string]string, deleteAnnotations []string, options ...SpecUpdateOptions) (*domain.Device, domain.Status)
 	// HoldDeviceForFirmware records the firmware hold condition on a device that
 	// an internal reconciler owning it (fleet rollout) must not roll out:
 	// because sourceHasFirmware reports that the source of its new spec
@@ -38,7 +38,7 @@ type Service interface {
 	// attempt, has desired firmware or an outstanding firmware attempt. It
 	// reports whether the device is held; a device that needs no hold is left
 	// unchanged. expectedOwner is checked like in ReplaceDeviceSpec.
-	HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, sourceHasFirmware bool) (bool, domain.Status)
+	HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *domain.OwnerRef, sourceHasFirmware bool) (bool, domain.Status)
 	// SetDeviceOwner sets (or clears, when newOwner is nil) only the Owner field.
 	// Like ReplaceDeviceSpec, it skips resourceVersion matching and never touches
 	// Spec/Labels/Annotations, so fleet-selector reassignment can't race with heartbeats
@@ -51,8 +51,8 @@ type Service interface {
 	// ReplaceServiceOwnedStatus writes service_conditions from the device's
 	// service-owned status fields. Agent status JSON is unchanged.
 	ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.UUID, name string, device domain.Device) (*domain.Device, domain.Status)
-	// ClearDeltaPreparingIfCurrent atomically clears preparation only for the matching device generation.
-	ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, domain.Status)
+	// ClearDeltaPreparingIfCurrent atomically clears preparation only for the matching device generation, and UID if known.
+	ClearDeltaPreparingIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, domain.Status)
 	PatchDeviceStatus(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest, refreshLastSeen bool) (*domain.Device, domain.Status)
 	GetFirmwarePolicy(ctx context.Context, orgId uuid.UUID, name string, knownRevision int64, knownDigest string) (*firmwarepolicy.View, domain.Status)
 	AcknowledgeFirmwarePolicy(ctx context.Context, orgId uuid.UUID, name string, receipt firmwarepolicy.Receipt) domain.Status
@@ -85,13 +85,13 @@ type Service interface {
 	ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status)
 	GetDeviceRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, domain.Status)
 	CountDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (int64, domain.Status)
-	UnmarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) domain.Status
+	UnmarkDevicesRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) domain.Status
 	MarkDevicesRolloutSelection(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector, limit *int) domain.Status
-	GetDeviceCompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status)
+	GetDeviceCompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, domain.Status)
 	CountDevicesByLabels(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector, groupBy []string) ([]map[string]any, domain.Status)
 	GetDevicesSummary(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DevicesSummary, domain.Status)
 	UpdateServiceSideDeviceStatus(ctx context.Context, orgId uuid.UUID, device domain.Device) bool
-	SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error
+	SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error
 	UpdateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) error
 	ForceUpdateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) error
 	FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, domain.Status)

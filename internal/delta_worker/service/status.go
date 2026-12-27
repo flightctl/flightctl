@@ -11,23 +11,27 @@ import (
 	storepkg "github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
 
 type fleetStatusStore interface {
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.Fleet, apply fleetstore.FleetApplyFunc) (*domain.Fleet, *domain.Fleet, bool, error)
-	ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error)
+	ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error)
 }
 
 // ResumeIdentity identifies the resource state for which a delta prepare was
 // created. The resource stores use these values directly in their conditional
 // UPDATE predicates.
 type ResumeIdentity struct {
+	ObjectUID             *uuid.UUID // nil if unknown
 	TemplateVersion       *string
 	Generation            *int64
 	SourceResourceVersion int64
+}
+
+func (i ResumeIdentity) isOf(meta *domain.ObjectMeta) bool {
+	return i.ObjectUID == nil || *i.ObjectUID == domain.UIDOf(meta)
 }
 
 // ResumeIdentityForPrepare converts the durable prepare identity into the
@@ -37,6 +41,7 @@ func ResumeIdentityForPrepare(prepare *model.DeltaPrepare) ResumeIdentity {
 		return ResumeIdentity{}
 	}
 	return ResumeIdentity{
+		ObjectUID:             prepare.ObjectUID,
 		TemplateVersion:       prepare.TemplateVersion,
 		Generation:            prepare.Generation,
 		SourceResourceVersion: prepare.SourceResourceVersion,
@@ -53,8 +58,8 @@ type ResumeResult struct {
 
 type deviceStatusStore interface {
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.Device, apply devicestore.DeviceApplyFunc, opts ...devicestore.MutateOption) (*domain.Device, *domain.Device, bool, error)
-	ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64) (bool, error)
-	SetOutOfDate(ctx context.Context, orgID uuid.UUID, owner string) error
+	ResumeDeltaIfCurrent(ctx context.Context, orgID uuid.UUID, name string, uid *uuid.UUID, generation int64) (bool, error)
+	SetOutOfDate(ctx context.Context, orgID, fleetUID uuid.UUID) error
 }
 
 // StorePreparingStatus owns the Fleet and Device status mutations used by the
@@ -136,7 +141,7 @@ func (s *StorePreparingStatus) resumeFleetIfCurrent(ctx context.Context, orgID u
 	if s.fleets == nil || identity.TemplateVersion == nil || identity.SourceResourceVersion <= 0 {
 		return ResumeResult{}, nil
 	}
-	updated, err := s.fleets.ResumeDeltaIfCurrent(ctx, orgID, name, *identity.TemplateVersion, identity.SourceResourceVersion)
+	updated, err := s.fleets.ResumeDeltaIfCurrent(ctx, orgID, name, identity.ObjectUID, *identity.TemplateVersion, identity.SourceResourceVersion)
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("resume fleet status: %w", err)
 	}
@@ -144,7 +149,7 @@ func (s *StorePreparingStatus) resumeFleetIfCurrent(ctx context.Context, orgID u
 		return ResumeResult{}, nil
 	}
 	if s.devices != nil {
-		if err := s.devices.SetOutOfDate(ctx, orgID, util.ResourceOwner(domain.FleetKind, name)); err != nil && s.log != nil {
+		if err := s.devices.SetOutOfDate(ctx, orgID, domain.UIDOf(&updated.Metadata)); err != nil && s.log != nil {
 			s.log.WithError(err).Warnf("failed marking devices out-of-date after delta preparation for fleet %s/%s", orgID, name)
 		}
 	}
@@ -155,7 +160,7 @@ func (s *StorePreparingStatus) resumeDeviceIfCurrent(ctx context.Context, orgID 
 	if s.devices == nil || identity.Generation == nil || *identity.Generation <= 0 {
 		return ResumeResult{}, nil
 	}
-	matched, err := s.devices.ResumeDeltaIfCurrent(ctx, orgID, name, *identity.Generation)
+	matched, err := s.devices.ResumeDeltaIfCurrent(ctx, orgID, name, identity.ObjectUID, *identity.Generation)
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("resume device status: %w", err)
 	}
@@ -175,6 +180,9 @@ func (s *StorePreparingStatus) setFleet(ctx context.Context, orgId uuid.UUID, na
 	_, _, _, err := s.fleets.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
+		}
+		if !identity.isOf(&m.Fleet.Metadata) {
+			return storepkg.ErrMutateSkipWrite
 		}
 		if m.Fleet.Metadata.Annotations == nil {
 			annotations := map[string]string{}
@@ -258,7 +266,7 @@ func (s *StorePreparingStatus) setDevice(ctx context.Context, orgId uuid.UUID, n
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		if m.Device.Metadata.Generation == nil || *m.Device.Metadata.Generation != *identity.Generation {
+		if !identity.isOf(&m.Device.Metadata) || m.Device.Metadata.Generation == nil || *m.Device.Metadata.Generation != *identity.Generation {
 			return storepkg.ErrMutateSkipWrite
 		}
 		if !initialize && (m.Device.Status == nil || domain.FindStatusCondition(m.Device.Status.Conditions, domain.ConditionTypeDeviceDeltaPreparing) == nil) {

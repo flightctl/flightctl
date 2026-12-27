@@ -52,7 +52,7 @@ func TestFleetSpecAndReferences(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, _, svc := newTestHandler()
 			orgID := uuid.New()
-			owner := "Fleet/old"
+			owner := domain.OwnerRef{Kind: domain.FleetKind, Name: "old"}
 			holdTestDevice(t, st, orgID, &owner, nil, nil)
 			st.device.fleetRefs = map[string][]model.DependencyRef{"dev": {{ResourceKey: "previous"}}}
 			if moved {

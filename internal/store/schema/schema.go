@@ -209,6 +209,13 @@ func OwnerOfKind(column, kind string) NameExpression {
 	}
 }
 
+// NameOfKind is the name in a column of rows whose other column contains this kind.
+func NameOfKind(kindColumn, kind, column string) NameExpression {
+	return func(row string) string {
+		return fmt.Sprintf("(CASE WHEN %[1]s.%[2]s = '%[3]s' THEN %[1]s.%[4]s END)", row, kindColumn, kind, column)
+	}
+}
+
 // JSONField is a name in a field of a JSON column.
 func JSONField(column, field string) NameExpression {
 	return func(row string) string { return "(" + row + "." + column + "->>'" + field + "')" }

@@ -107,10 +107,10 @@ func (_d *TracedService) GetDeltaPrepareByID(ctx context.Context, id uuid.UUID, 
 	return dp1, err
 }
 
-func (_d *TracedService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind string, name string, opts ...deltapreparestore.PrepareGetOption) (dp1 *model.DeltaPrepare, err error) {
+func (_d *TracedService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind string, name string, objectUID *uuid.UUID, opts ...deltapreparestore.PrepareGetOption) (dp1 *model.DeltaPrepare, err error) {
 	ctx, span := startSpan(ctx, "GetLatestDeltaPrepareForResource")
 
-	dp1, err = _d.inner.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, opts...)
+	dp1, err = _d.inner.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, objectUID, opts...)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())

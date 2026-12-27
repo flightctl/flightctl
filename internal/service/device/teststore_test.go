@@ -554,11 +554,11 @@ func (s *fakeDeviceStore) Summary(ctx context.Context, orgId uuid.UUID, listPara
 	return &domain.DevicesSummary{}, nil
 }
 
-func (s *fakeDeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
+func (s *fakeDeviceStore) CompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
 	return []domain.DeviceCompletionCount{}, nil
 }
 
-func (s *fakeDeviceStore) UnmarkRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) error {
+func (s *fakeDeviceStore) UnmarkRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return nil
 }
 
@@ -598,7 +598,7 @@ func (s *fakeDeviceStore) GetLastSeen(ctx context.Context, orgId uuid.UUID, name
 	return nil, nil
 }
 
-func (s *fakeDeviceStore) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (s *fakeDeviceStore) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return nil
 }
 

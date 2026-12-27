@@ -1,0 +1,30 @@
+package migration
+
+import (
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/store/schema"
+)
+
+// These references have no foreign key: the rows stay when their object is deleted.
+var (
+	dependencyRefs = linkedTable(schema.Reference{
+		Table: "dependency_refs", Column: "fleet_uid", NameColumn: "fleet_name",
+		Targets: []schema.Target{{Table: "fleets", Name: schema.NameIn("fleet_name")}},
+	})
+	deltaPrepares = linkedTable(schema.Reference{
+		Table: "delta_prepares", Column: "object_uid", NameColumn: "name",
+		Targets: []schema.Target{
+			{Table: "fleets", Name: schema.NameOfKind("kind", domain.FleetKind, "name")},
+			{Table: "devices", Name: schema.NameOfKind("kind", domain.DeviceKind, "name")},
+		},
+	})
+)
+
+// linkedTable is a table that only gets the UID of a reference.
+func linkedTable(reference schema.Reference) largeTable {
+	return largeTable{
+		name:       reference.Table,
+		references: []schema.Reference{reference},
+		change:     func(change *schema.Change) error { return change.FillReference(reference) },
+	}
+}

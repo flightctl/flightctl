@@ -548,7 +548,7 @@ func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Co
 	// Confirm there is something to protect before writing. This runs for a
 	// preview too, so a preview reports what a live run would do.
 	if t.deviceSvc != nil {
-		hasMember, err := t.hasPackageModeMember(ctx, orgID, name)
+		hasMember, err := t.hasPackageModeMember(ctx, orgID, fleet)
 		if err != nil {
 			run.failed = true
 			t.rememberRetry(run, name)

@@ -990,7 +990,7 @@ func (f *fakePrepareService) GetDeltaPrepareByID(_ context.Context, id uuid.UUID
 	return &copy, nil
 }
 
-func (f *fakePrepareService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, _ ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
+func (f *fakePrepareService) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, _ ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
 	var latest *model.DeltaPrepare
 	for _, candidate := range f.store.prepares {
 		if candidate.OrgID != orgID || candidate.Kind != kind || candidate.Name != name {

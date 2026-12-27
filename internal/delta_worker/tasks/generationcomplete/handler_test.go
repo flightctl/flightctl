@@ -21,11 +21,11 @@ import (
 
 type completionStatusStore struct{}
 
-func (completionStatusStore) ResumeDeltaIfCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
+func (completionStatusStore) ResumeDeltaIfCurrent(context.Context, uuid.UUID, string, *uuid.UUID, int64) (bool, error) {
 	return true, nil
 }
 
-func (completionStatusStore) SetOutOfDate(context.Context, uuid.UUID, string) error { return nil }
+func (completionStatusStore) SetOutOfDate(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
 func (completionStatusStore) Mutate(_ context.Context, _ uuid.UUID, _ string, _ *domain.Device, apply devicestore.DeviceApplyFunc, _ ...devicestore.MutateOption) (*domain.Device, *domain.Device, bool, error) {
 	resourceVersion := "3"
@@ -97,7 +97,7 @@ func (s *completionStore) GetDeltaPrepareByID(context.Context, uuid.UUID, ...del
 	return nil, nil
 }
 
-func (s *completionStore) GetLatestDeltaPrepareForResource(context.Context, uuid.UUID, string, string, ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
+func (s *completionStore) GetLatestDeltaPrepareForResource(context.Context, uuid.UUID, string, string, *uuid.UUID, ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
 	return nil, nil
 }
 
@@ -122,11 +122,11 @@ type progressStatusStore struct {
 	total     int64
 }
 
-func (s *progressStatusStore) ResumeDeltaIfCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
+func (s *progressStatusStore) ResumeDeltaIfCurrent(context.Context, uuid.UUID, string, *uuid.UUID, int64) (bool, error) {
 	return false, nil
 }
 
-func (*progressStatusStore) SetOutOfDate(context.Context, uuid.UUID, string) error { return nil }
+func (*progressStatusStore) SetOutOfDate(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 
 func (s *progressStatusStore) Mutate(_ context.Context, _ uuid.UUID, _ string, _ *domain.Device, apply devicestore.DeviceApplyFunc, _ ...devicestore.MutateOption) (*domain.Device, *domain.Device, bool, error) {
 	resourceVersion := "3"

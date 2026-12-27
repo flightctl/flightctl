@@ -31,7 +31,7 @@ type Store interface {
 	CreateDeltaPrepare(ctx context.Context, prepare *model.DeltaPrepare) error
 	CreateOrReplaceWaitingDeltaPrepare(ctx context.Context, prepare *model.DeltaPrepare) (PrepareAdmission, error)
 	GetDeltaPrepareByID(ctx context.Context, id uuid.UUID, opts ...PrepareGetOption) (*model.DeltaPrepare, error)
-	GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, opts ...PrepareGetOption) (*model.DeltaPrepare, error)
+	GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, opts ...PrepareGetOption) (*model.DeltaPrepare, error)
 	ListDeltaPrepares(ctx context.Context, ids []uuid.UUID) ([]model.DeltaPrepare, error)
 	UpdateDeltaPrepare(ctx context.Context, expectedResourceVersion int64, prepare *model.DeltaPrepare) (*model.DeltaPrepare, error)
 	// DecrementPendingGenerationsForGeneration atomically advances every waiting
@@ -157,7 +157,7 @@ func (s *PrepareStore) createOrReplaceWaitingDeltaPrepare(ctx context.Context, p
 	var admission PrepareAdmission
 	err := s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var latest model.DeltaPrepare
-		result := tx.Where("org_id = ? AND kind = ? AND name = ?", prep.OrgID, prep.Kind, prep.Name).
+		result := tx.Scopes(ofResource(prep.OrgID, prep.Kind, prep.Name, prep.ObjectUID)).
 			Order("source_resource_version DESC, created_at DESC, id DESC").
 			Clauses(clause.Locking{Strength: "UPDATE"}).
 			First(&latest)
@@ -181,8 +181,8 @@ func (s *PrepareStore) createOrReplaceWaitingDeltaPrepare(ctx context.Context, p
 		}
 
 		result = tx.Model(&model.DeltaPrepare{}).
-			Where("org_id = ? AND kind = ? AND name = ? AND status = ? AND source_resource_version < ?",
-				prep.OrgID, prep.Kind, prep.Name, model.DeltaPrepareWaiting, prep.SourceResourceVersion).
+			Where("org_id = ? AND kind = ? AND name = ? AND status = ? AND (source_resource_version < ? OR object_uid IS DISTINCT FROM ?)",
+				prep.OrgID, prep.Kind, prep.Name, model.DeltaPrepareWaiting, prep.SourceResourceVersion, prep.ObjectUID).
 			Updates(map[string]interface{}{
 				"status":           model.DeltaPrepareFailed,
 				"resource_version": gorm.Expr("resource_version + 1"),
@@ -240,15 +240,27 @@ func (s *PrepareStore) GetDeltaPrepareByID(ctx context.Context, id uuid.UUID, op
 	return &prep, nil
 }
 
+// ofResource finds the prepares of an object, not those of a deleted object with
+// the same name. It uses only the name if the UID is unknown.
+func ofResource(orgID uuid.UUID, kind, name string, objectUID *uuid.UUID) func(*gorm.DB) *gorm.DB {
+	return func(db *gorm.DB) *gorm.DB {
+		db = db.Where("org_id = ? AND kind = ? AND name = ?", orgID, kind, name)
+		if objectUID != nil {
+			db = db.Where("object_uid = ?", *objectUID)
+		}
+		return db
+	}
+}
+
 // GetLatestDeltaPrepareForResource returns the newest prepare for the exact
 // resource identity. OrgID is always part of the query; uuid.Nil identifies
 // the default organization and must not be treated as an omitted filter.
-func (s *PrepareStore) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, opts ...PrepareGetOption) (*model.DeltaPrepare, error) {
+func (s *PrepareStore) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, opts ...PrepareGetOption) (*model.DeltaPrepare, error) {
 	if kind == "" || name == "" {
 		return nil, fmt.Errorf("prepare resource lookup requires kind and name")
 	}
 	cfg := prepareGetConfig(opts)
-	q := s.getDB(ctx).Where("org_id = ? AND kind = ? AND name = ?", orgID, kind, name)
+	q := s.getDB(ctx).Scopes(ofResource(orgID, kind, name, objectUID))
 	if cfg.status != nil {
 		q = q.Where("status = ?", *cfg.status)
 	}
@@ -289,6 +301,7 @@ func (s *PrepareStore) UpdateDeltaPrepare(ctx context.Context, expectedResourceV
 		"org_id":                    prepare.OrgID,
 		"kind":                      prepare.Kind,
 		"name":                      prepare.Name,
+		"object_uid":                prepare.ObjectUID,
 		"template_version":          prepare.TemplateVersion,
 		"generation":                prepare.Generation,
 		"source_resource_version":   prepare.SourceResourceVersion,

@@ -77,8 +77,8 @@ func (h *ServiceHandler) GetDeltaPrepareByID(ctx context.Context, id uuid.UUID, 
 	return prepare, nil
 }
 
-func (h *ServiceHandler) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, opts ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
-	prepare, err := h.store.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, opts...)
+func (h *ServiceHandler) GetLatestDeltaPrepareForResource(ctx context.Context, orgID uuid.UUID, kind, name string, objectUID *uuid.UUID, opts ...deltapreparestore.PrepareGetOption) (*model.DeltaPrepare, error) {
+	prepare, err := h.store.GetLatestDeltaPrepareForResource(ctx, orgID, kind, name, objectUID, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("get latest delta prepare for resource: %w", err)
 	}

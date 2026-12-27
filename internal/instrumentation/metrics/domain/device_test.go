@@ -61,7 +61,7 @@ func (m *MockDevice) UpdateStatus(ctx context.Context, orgId uuid.UUID, device *
 func (m *MockDevice) ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device) (*domain.Device, *domain.Device, error) {
 	return nil, nil, nil
 }
-func (m *MockDevice) ClearDeltaPreparingIfCurrent(context.Context, uuid.UUID, string, int64) (bool, error) {
+func (m *MockDevice) ClearDeltaPreparingIfCurrent(context.Context, uuid.UUID, string, *uuid.UUID, int64) (bool, error) {
 	return false, nil
 }
 
@@ -111,13 +111,13 @@ func (m *MockDevice) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUI
 func (m *MockDevice) GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error) {
 	return nil, nil
 }
-func (m *MockDevice) UnmarkRolloutSelection(ctx context.Context, orgId uuid.UUID, fleetName string) error {
+func (m *MockDevice) UnmarkRolloutSelection(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return nil
 }
 func (m *MockDevice) MarkRolloutSelection(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, limit *int) error {
 	return nil
 }
-func (m *MockDevice) CompletionCounts(ctx context.Context, orgId uuid.UUID, owner string, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
+func (m *MockDevice) CompletionCounts(ctx context.Context, orgId, fleetUID uuid.UUID, templateVersion string, updateTimeout *time.Duration) ([]domain.DeviceCompletionCount, error) {
 	return nil, nil
 }
 func (m *MockDevice) CountByLabels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, groupBy []string) ([]map[string]any, error) {
@@ -134,7 +134,7 @@ func (m *MockDevice) RemoveConflictPausedAnnotation(ctx context.Context, orgId u
 	return 0, nil, nil
 }
 
-func (m *MockDevice) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (m *MockDevice) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error {
 	return nil
 }
 

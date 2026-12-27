@@ -12,7 +12,6 @@ import (
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	"github.com/google/uuid"
-	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,6 +23,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		owner      = "Fleet/test-fleet"
 		deviceName = "test-device"
 	)
+	expected := domain.OwnerRef{Kind: domain.FleetKind, Name: "test-fleet"}
 	firmware := func() *domain.FirmwareSpec {
 		return &domain.FirmwareSpec{
 			Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
@@ -35,7 +35,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		devices := deviceservice.NewMockService(ctrl)
 		logic := NewFleetRolloutsLogic(logrus.New(), fleetservice.NewMockService(ctrl), templateversionservice.NewMockService(ctrl), devices,
 			dependencyrefservice.NewMockService(ctrl), uuid.New(), createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName))
-		logic.owner = owner
+		logic.owner = expected
 		return devices, logic
 	}
 
@@ -43,7 +43,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		devices, logic := setup(t)
 		device := createTestDevice(deviceName, owner)
 		device.Spec.Firmware = firmware()
-		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), false).Return(true, domain.StatusOK())
+		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, &expected, false).Return(true, domain.StatusOK())
 
 		refs, err := logic.updateDeviceToFleetTemplate(context.Background(), device, createTestTemplateVersion("tv-1"), false)
 
@@ -56,7 +56,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		devices, logic := setup(t)
 		device := createTestDevice(deviceName, owner)
 		device.Status.Firmware = &domain.FirmwareStatus{Attempt: &domain.FirmwareAttemptStatus{Id: "attempt-1", Phase: domain.FirmwareAttemptPhaseStaging}}
-		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), false).Return(true, domain.StatusOK())
+		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, &expected, false).Return(true, domain.StatusOK())
 
 		_, err := logic.updateDeviceToFleetTemplate(context.Background(), device, createTestTemplateVersion("tv-1"), false)
 
@@ -67,7 +67,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		devices, logic := setup(t)
 		templateVersion := createTestTemplateVersion("tv-1")
 		templateVersion.Status.Firmware = firmware()
-		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), true).Return(true, domain.StatusOK())
+		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, &expected, true).Return(true, domain.StatusOK())
 
 		_, err := logic.updateDeviceToFleetTemplate(context.Background(), createTestDevice(deviceName, owner), templateVersion, false)
 
@@ -81,9 +81,9 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		fresh := createTestDevice(deviceName, owner)
 		fresh.Status.Firmware = &domain.FirmwareStatus{Attempt: &domain.FirmwareAttemptStatus{Id: "attempt-1", Phase: domain.FirmwareAttemptPhaseSucceeded}}
 		gomock.InOrder(
-			devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), false).Return(false, domain.StatusOK()),
+			devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, &expected, false).Return(false, domain.StatusOK()),
 			devices.EXPECT().GetDevice(gomock.Any(), logic.orgId, deviceName).Return(fresh, domain.StatusOK()),
-			devices.EXPECT().ReplaceDeviceSpec(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(fresh, domain.StatusOK()),
+			devices.EXPECT().ReplaceDeviceSpec(gomock.Any(), logic.orgId, deviceName, &expected, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(fresh, domain.StatusOK()),
 		)
 
 		_, err := logic.updateDeviceToFleetTemplate(context.Background(), stale, createTestTemplateVersion("tv-1"), false)
@@ -93,7 +93,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 
 	t.Run("When the spec write reports a hold it should stop without retrying", func(t *testing.T) {
 		devices, logic := setup(t)
-		devices.EXPECT().ReplaceDeviceSpec(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, heldStatus).Times(1)
+		devices.EXPECT().ReplaceDeviceSpec(gomock.Any(), logic.orgId, deviceName, &expected, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, heldStatus).Times(1)
 
 		_, err := logic.updateDeviceToFleetTemplate(context.Background(), createTestDevice(deviceName, owner), createTestTemplateVersion("tv-1"), false)
 
@@ -105,7 +105,7 @@ func TestUpdateDeviceToFleetTemplateFirmwareHold(t *testing.T) {
 		devices, logic := setup(t)
 		device := createTestDevice(deviceName, owner)
 		device.Spec.Firmware = firmware()
-		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, lo.ToPtr(owner), false).Return(false, domain.StatusInternalServerError("database unavailable"))
+		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), logic.orgId, deviceName, &expected, false).Return(false, domain.StatusInternalServerError("database unavailable"))
 
 		_, err := logic.updateDeviceToFleetTemplate(context.Background(), device, createTestTemplateVersion("tv-1"), false)
 
@@ -130,7 +130,7 @@ func TestRolloutDeviceFirmwareHold(t *testing.T) {
 		devices.EXPECT().GetDevice(gomock.Any(), orgID, "test-device").Return(device, domain.StatusOK())
 		templateVersions.EXPECT().GetLatestTemplateVersion(gomock.Any(), orgID, "test-fleet").Return(createTestTemplateVersion("tv-1"), domain.StatusOK())
 		fleets.EXPECT().GetFleet(gomock.Any(), orgID, "test-fleet", gomock.Any()).Return(createTestFleetForRollout("test-fleet", nil), domain.StatusOK())
-		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), orgID, "test-device", lo.ToPtr("Fleet/test-fleet"), false).Return(true, domain.StatusOK())
+		devices.EXPECT().HoldDeviceForFirmware(gomock.Any(), orgID, "test-device", &domain.OwnerRef{Kind: domain.FleetKind, Name: "test-fleet"}, false).Return(true, domain.StatusOK())
 
 		require.NoError(t, logic.RolloutDevice(context.Background()))
 	})

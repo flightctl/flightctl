@@ -167,7 +167,8 @@ type DependencyRef struct {
 	FleetName   *string   `gorm:"primaryKey;default:''"`
 	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string // "git", "http", "secret"
+	FleetUID            *uuid.UUID `gorm:"type:uuid"` // a trigger sets it if it is nil and the fleet exists
+	RefType             string     // "git", "http", "secret"
 	RepositoryName      *string
 	Revision            *string
 	HTTPSuffix          *string

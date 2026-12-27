@@ -88,7 +88,7 @@ func cleanupRollout(ctx context.Context, orgId uuid.UUID, fleet *domain.Fleet, d
 		return false, nil
 	}
 
-	if status := deviceSvc.UnmarkDevicesRolloutSelection(ctx, orgId, fleetName); status.Code != http.StatusOK {
+	if status := deviceSvc.UnmarkDevicesRolloutSelection(ctx, orgId, domain.UIDOf(&fleet.Metadata)); status.Code != http.StatusOK {
 		return false, common.ApiStatusToErr(status)
 	}
 	if status := fleetSvc.UpdateFleetAnnotations(ctx, orgId, fleetName, nil, annotationsToDelete); status.Code != http.StatusOK {

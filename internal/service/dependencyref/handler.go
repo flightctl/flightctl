@@ -25,7 +25,7 @@ func NewServiceHandler(store dependencyrefstore.Store, log logrus.FieldLogger) *
 var _ Service = (*ServiceHandler)(nil)
 
 func (h *ServiceHandler) DeleteDependencyRefsByFleet(ctx context.Context, orgId uuid.UUID, fleetName string) domain.Status {
-	err := h.store.DeleteByFleet(ctx, orgId, fleetName)
+	err := h.store.DeleteOfMissingFleet(ctx, orgId, fleetName)
 	return common.StoreErrorToApiStatus(err, false, "", nil)
 }
 

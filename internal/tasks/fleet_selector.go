@@ -287,6 +287,10 @@ func (f FleetSelectorMatchingLogic) resolveMultipleOwners(ctx context.Context, f
 	return nil
 }
 
+func fleetRef(fleet *domain.Fleet) domain.OwnerRef {
+	return domain.OwnerRef{Kind: domain.FleetKind, Name: lo.FromPtr(fleet.Metadata.Name), UID: lo.FromPtr(fleet.Metadata.Uid)}
+}
+
 func ownedBy(fleet *domain.Fleet) string {
 	return "metadata.ownerUid=" + lo.FromPtr(fleet.Metadata.Uid)
 }
@@ -590,7 +594,7 @@ func findMatchingFleets(labels map[string]string, fleets []domain.Fleet) []domai
 	var matchingFleets []domain.OwnerRef
 	for _, fleet := range fleets {
 		if util.LabelsMatchLabelSelector(labels, getMatchLabelsSafe(&fleet)) {
-			matchingFleets = append(matchingFleets, domain.OwnerRef{Kind: domain.FleetKind, Name: *fleet.Metadata.Name, UID: lo.FromPtr(fleet.Metadata.Uid)})
+			matchingFleets = append(matchingFleets, fleetRef(&fleet))
 		}
 	}
 	return matchingFleets

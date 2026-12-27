@@ -48,15 +48,14 @@ func holdTestAttempt(phase domain.FirmwareAttemptPhase) *domain.FirmwareStatus {
 
 // holdTestDevice creates a device that was rendered at version 1 with spec
 // hash "hash" and has a valid spec.
-func holdTestDevice(t *testing.T, st *fakeStore, orgId uuid.UUID, owner *string, firmware *domain.FirmwareSpec, reported *domain.FirmwareStatus) {
+func holdTestDevice(t *testing.T, st *fakeStore, orgId uuid.UUID, owner *domain.OwnerRef, firmware *domain.FirmwareSpec, reported *domain.FirmwareStatus) {
 	t.Helper()
 	status := domain.NewDeviceStatus()
 	status.Firmware = reported
 	status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusTrue, Reason: "Valid"}}
-	_, err := st.device.Create(context.Background(), orgId, &domain.Device{
+	device := &domain.Device{
 		Metadata: domain.ObjectMeta{
-			Name:  lo.ToPtr("dev"),
-			Owner: owner,
+			Name: lo.ToPtr("dev"),
 			Annotations: &map[string]string{
 				domain.DeviceAnnotationRenderedSpecHash: "hash",
 				domain.DeviceAnnotationRenderedVersion:  "1",
@@ -64,7 +63,9 @@ func holdTestDevice(t *testing.T, st *fakeStore, orgId uuid.UUID, owner *string,
 		},
 		Spec:   &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "os:1"}, Firmware: firmware},
 		Status: &status,
-	}, nil)
+	}
+	domain.SetOwner(&device.Metadata, owner)
+	_, err := st.device.Create(context.Background(), orgId, device, nil)
 	require.NoError(t, err)
 	st.device.rendered["dev"] = &devicestore.DeviceRendered{Config: "previous-config", Applications: "previous-apps", OsImage: "os:1"}
 }
@@ -164,8 +165,14 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 	}
 }
 
+var otherOwners = map[string]domain.OwnerRef{
+	"another fleet":                {Kind: domain.FleetKind, Name: "other", UID: uuid.NewString()},
+	"a new fleet of the same name": {Kind: domain.FleetKind, Name: "fleet-a", UID: uuid.NewString()},
+	"a deleted fleet":              {Kind: domain.FleetKind, Name: "fleet-a"},
+}
+
 func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
-	owner := lo.ToPtr("Fleet/fleet-a")
+	owner := &domain.OwnerRef{Kind: domain.FleetKind, Name: "fleet-a", UID: uuid.NewString()}
 	newSpec := domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "os:2"}}
 	setAnnotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "tv-2"}
 
@@ -217,22 +224,24 @@ func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
 		})
 	}
 
-	t.Run("When the owner changed it should report the owner conflict instead of a hold", func(t *testing.T) {
-		st, _, svc := newTestHandler()
-		orgId := uuid.New()
-		holdTestDevice(t, st, orgId, lo.ToPtr("Fleet/other"), holdTestFirmware(), nil)
-		writes := st.device.deviceWrites
+	for name, other := range otherOwners {
+		t.Run("When the device belongs to "+name+" it should report the owner conflict instead of a hold", func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			orgId := uuid.New()
+			holdTestDevice(t, st, orgId, &other, holdTestFirmware(), nil)
+			writes := st.device.deviceWrites
 
-		_, status := svc.ReplaceDeviceSpec(context.Background(), orgId, "dev", owner, newSpec, setAnnotations, nil)
+			_, status := svc.ReplaceDeviceSpec(context.Background(), orgId, "dev", owner, newSpec, setAnnotations, nil)
 
-		require.Equal(t, int32(http.StatusConflict), status.Code)
-		assert.False(t, IsFirmwareHold(status))
-		assert.Equal(t, writes, st.device.deviceWrites)
-	})
+			require.Equal(t, int32(http.StatusConflict), status.Code)
+			assert.False(t, IsFirmwareHold(status))
+			assert.Equal(t, writes, st.device.deviceWrites)
+		})
+	}
 }
 
 func TestHoldDeviceForFirmware(t *testing.T) {
-	owner := lo.ToPtr("Fleet/fleet-a")
+	owner := &domain.OwnerRef{Kind: domain.FleetKind, Name: "fleet-a", UID: uuid.NewString()}
 
 	t.Run("When the source carries firmware it should hold a device without firmware state", func(t *testing.T) {
 		st, _, svc := newTestHandler()
@@ -301,18 +310,20 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 		assert.Equal(t, writes, st.device.deviceWrites)
 	})
 
-	t.Run("When the owner changed it should report the owner conflict and write nothing", func(t *testing.T) {
-		st, _, svc := newTestHandler()
-		orgId := uuid.New()
-		holdTestDevice(t, st, orgId, lo.ToPtr("Fleet/other"), holdTestFirmware(), nil)
-		writes := st.device.deviceWrites
+	for name, other := range otherOwners {
+		t.Run("When the device belongs to "+name+" it should report the owner conflict and write nothing", func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			orgId := uuid.New()
+			holdTestDevice(t, st, orgId, &other, holdTestFirmware(), nil)
+			writes := st.device.deviceWrites
 
-		held, status := svc.HoldDeviceForFirmware(context.Background(), orgId, "dev", owner, true)
+			held, status := svc.HoldDeviceForFirmware(context.Background(), orgId, "dev", owner, true)
 
-		require.Equal(t, int32(http.StatusConflict), status.Code)
-		assert.False(t, held)
-		assert.Equal(t, writes, st.device.deviceWrites)
-	})
+			require.Equal(t, int32(http.StatusConflict), status.Code)
+			assert.False(t, held)
+			assert.Equal(t, writes, st.device.deviceWrites)
+		})
+	}
 
 	t.Run("When the device does not exist it should report it as not found", func(t *testing.T) {
 		_, _, svc := newTestHandler()

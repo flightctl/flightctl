@@ -13,11 +13,12 @@ import (
 // its resource. It carries the resource identity needed by the completion
 // task and does not require a prepare-row lookup.
 type PrepareCompletionPayload struct {
-	Kind                  string  `json:"kind"`
-	Name                  string  `json:"name"`
-	TemplateVersion       *string `json:"templateVersion,omitempty"`
-	Generation            *int64  `json:"generation,omitempty"`
-	SourceResourceVersion int64   `json:"sourceResourceVersion"`
+	Kind                  string     `json:"kind"`
+	Name                  string     `json:"name"`
+	ObjectUID             *uuid.UUID `json:"objectUid,omitempty"`
+	TemplateVersion       *string    `json:"templateVersion,omitempty"`
+	Generation            *int64     `json:"generation,omitempty"`
+	SourceResourceVersion int64      `json:"sourceResourceVersion"`
 }
 
 // NewPrepareCompletionEvent builds an internal notification for the
@@ -36,6 +37,7 @@ func NewPrepareCompletionEvent(prepare *model.DeltaPrepare) (*domain.Event, erro
 	payload := PrepareCompletionPayload{
 		Kind:                  prepare.Kind,
 		Name:                  prepare.Name,
+		ObjectUID:             prepare.ObjectUID,
 		TemplateVersion:       prepare.TemplateVersion,
 		Generation:            prepare.Generation,
 		SourceResourceVersion: prepare.SourceResourceVersion,
@@ -73,6 +75,7 @@ func ParsePrepareCompletionEvent(orgID uuid.UUID, message string) (*model.DeltaP
 		OrgID:                 orgID,
 		Kind:                  payload.Kind,
 		Name:                  payload.Name,
+		ObjectUID:             payload.ObjectUID,
 		TemplateVersion:       payload.TemplateVersion,
 		Generation:            payload.Generation,
 		SourceResourceVersion: payload.SourceResourceVersion,

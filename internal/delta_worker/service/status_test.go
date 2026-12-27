@@ -11,7 +11,6 @@ import (
 	storepkg "github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +44,7 @@ func TestStorePreparingStatus_Fleet(t *testing.T) {
 	fleets := &fakeFleetStatusStore{fleet: &domain.Fleet{
 		Metadata: domain.ObjectMeta{
 			Name:            lo.ToPtr("fleet-1"),
+			Uid:             lo.ToPtr(uuid.NewString()),
 			Generation:      lo.ToPtr(int64(1)),
 			ResourceVersion: lo.ToPtr("1"),
 			Annotations:     &map[string]string{"existing": "value", domain.FleetAnnotationDeltaPrepareGeneration: "1"},
@@ -66,6 +66,17 @@ func TestStorePreparingStatus_Fleet(t *testing.T) {
 		assert.Equal(t, domain.ConditionStatusTrue, cond.Status)
 		assert.Equal(t, "Delta generation in progress (1/3)", cond.Message)
 		assert.Equal(t, "1", (*fleets.fleet.Metadata.Annotations)[domain.FleetAnnotationDeltaPrepareResourceVersion])
+	})
+
+	t.Run("When the prepare belongs to a deleted fleet of the same name it should leave the fleet unchanged", func(t *testing.T) {
+		stale := *prepare
+		stale.ObjectUID = lo.ToPtr(uuid.New())
+		require.NoError(t, s.SetPreparing(context.Background(), &stale, 2, 3))
+		assert.Equal(t, int64(1), fleets.fleet.Status.DeltaGeneration.Completed)
+
+		stale.ObjectUID = lo.ToPtr(domain.UIDOf(&fleets.fleet.Metadata))
+		require.NoError(t, s.SetPreparing(context.Background(), &stale, 2, 3))
+		assert.Equal(t, int64(2), fleets.fleet.Status.DeltaGeneration.Completed)
 	})
 
 	t.Run("When Clear is called it should omit the condition and deltaGeneration", func(t *testing.T) {
@@ -100,7 +111,7 @@ func TestStorePreparingStatus_Fleet(t *testing.T) {
 		assert.Empty(t, (*fleets.fleet.Metadata.Annotations)[domain.FleetAnnotationDeltaPrepareResourceVersion])
 		assert.Empty(t, (*fleets.fleet.Metadata.Annotations)[domain.FleetAnnotationDeltaPrepareGeneration])
 		assert.Equal(t, 1, devices.outOfDateCalls)
-		assert.Equal(t, util.ResourceOwner(domain.FleetKind, "fleet-1"), devices.outOfDateOwner)
+		assert.Equal(t, *fleets.fleet.Metadata.Uid, devices.outOfDateFleet.String())
 
 		result, err = s.ResumeIfCurrent(context.Background(), orgId, domain.FleetKind, "fleet-1", ResumeIdentity{
 			TemplateVersion:       &tv,
@@ -246,6 +257,13 @@ func TestStorePreparingStatus_Device(t *testing.T) {
 		assert.NotNil(t, domain.FindStatusCondition(devices.device.Status.Conditions, domain.ConditionTypeDeviceDeltaPreparing))
 	})
 
+	t.Run("When SetIfCurrent sees another device with the same name it should leave status unchanged", func(t *testing.T) {
+		require.NoError(t, s.SetPreparing(context.Background(), prepare, 1, 3))
+		other := ResumeIdentity{ObjectUID: lo.ToPtr(uuid.New()), Generation: &generation}
+		require.NoError(t, s.SetIfCurrent(context.Background(), orgId, domain.DeviceKind, "d1", other, 2, 3))
+		assert.Equal(t, int64(1), devices.device.Status.DeltaGeneration.Completed)
+	})
+
 	t.Run("When SetIfCurrent sees a different device generation it should leave status unchanged", func(t *testing.T) {
 		_ = s.SetPreparing(context.Background(), prepare, 1, 1)
 		staleGeneration := int64(2)
@@ -274,7 +292,7 @@ type fakeFleetStatusStore struct {
 	fleet *domain.Fleet
 }
 
-func (f *fakeFleetStatusStore) ResumeDeltaIfCurrent(_ context.Context, _ uuid.UUID, _ string, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error) {
+func (f *fakeFleetStatusStore) ResumeDeltaIfCurrent(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UUID, templateVersion string, sourceResourceVersion int64) (*domain.Fleet, error) {
 	if f.fleet == nil || f.fleet.Metadata.Annotations == nil ||
 		(*f.fleet.Metadata.Annotations)[domain.FleetAnnotationDeltaPrepareResourceVersion] != fmt.Sprintf("%d", sourceResourceVersion) ||
 		f.fleet.Metadata.Generation == nil || (*f.fleet.Metadata.Annotations)[domain.FleetAnnotationDeltaPrepareGeneration] != fmt.Sprintf("%d", *f.fleet.Metadata.Generation) ||
@@ -308,16 +326,16 @@ type fakeDeviceStatusStore struct {
 	getErr         error
 	outOfDateErr   error
 	outOfDateCalls int
-	outOfDateOwner string
+	outOfDateFleet uuid.UUID
 }
 
-func (f *fakeDeviceStatusStore) SetOutOfDate(_ context.Context, _ uuid.UUID, owner string) error {
+func (f *fakeDeviceStatusStore) SetOutOfDate(_ context.Context, _, fleetUID uuid.UUID) error {
 	f.outOfDateCalls++
-	f.outOfDateOwner = owner
+	f.outOfDateFleet = fleetUID
 	return f.outOfDateErr
 }
 
-func (f *fakeDeviceStatusStore) ResumeDeltaIfCurrent(_ context.Context, _ uuid.UUID, _ string, generation int64) (bool, error) {
+func (f *fakeDeviceStatusStore) ResumeDeltaIfCurrent(_ context.Context, _ uuid.UUID, _ string, _ *uuid.UUID, generation int64) (bool, error) {
 	if f.getErr != nil {
 		return false, f.getErr
 	}

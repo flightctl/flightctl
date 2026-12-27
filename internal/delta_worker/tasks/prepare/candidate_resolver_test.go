@@ -724,6 +724,12 @@ func TestDeltaCandidates_ResolveOSFromUnsavedRender(t *testing.T) {
 
 	t.Run("When the fleet device list is paginated it should process each page before loading the next", func(t *testing.T) {
 		r := baseResolver()
+		fleetUID := uuid.NewString()
+		r.FleetService = mockFleetService(func(_ context.Context, _ uuid.UUID, _ string) (*domain.Fleet, error) {
+			fleet := fleetWithTV("fleet-1", "tv-1")
+			fleet.Metadata.Uid = &fleetUID
+			return fleet, nil
+		})
 		firstPageDevice := deviceWithOS("d1", true, currentDig)
 		secondPageDevice := deviceWithOS("d2", true, "sha256:ccc")
 		continueToken := "page-2"
@@ -734,7 +740,7 @@ func TestDeltaCandidates_ResolveOSFromUnsavedRender(t *testing.T) {
 		}
 		r.DeviceService = &deviceServiceMock{
 			pages: func(_ context.Context, _ uuid.UUID, params domain.ListDevicesParams) (*domain.DeviceList, error) {
-				assert.Equal(t, "metadata.owner=Fleet/fleet-1,status.systemInfo.deltaEligible=true", lo.FromPtr(params.FieldSelector))
+				assert.Equal(t, "metadata.ownerUid="+fleetUID+",status.systemInfo.deltaEligible=true", lo.FromPtr(params.FieldSelector))
 				if params.Continue == nil {
 					return &domain.DeviceList{
 						Items:    []domain.Device{*firstPageDevice},
