@@ -172,6 +172,9 @@ func (s *ServiceTestSuite) Setup() {
 
 	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, redisHost, redisPort, redisPassword)
 	Expect(err).ToNot(HaveOccurred())
+	// Every spec in this process shares one Redis. Start from an empty one so that
+	// task messages left by an earlier spec cannot reach this spec's consumers.
+	Expect(kvStore.DeleteAllKeys(s.Ctx)).To(Succeed())
 	s.kvStore = kvStore
 
 	// Setup CA for CSR tests
