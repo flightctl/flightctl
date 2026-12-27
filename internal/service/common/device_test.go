@@ -1297,3 +1297,52 @@ func TestUpdateServerSideDeviceUpdatedStatus_StaleOwnerIsNotManagedByRecreatedFl
 	assert.Equal(t, domain.DeviceUpdatedStatusUpToDate, device.Status.Updated.Status)
 	assert.Equal(t, "Device was updated to the latest device spec.", lo.FromPtr(device.Status.Updated.Info))
 }
+
+func TestEmitMultipleOwnersEvents_OwnerWithoutUIDIsNotSingleMatch(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		ownerUID       *string
+		wantResolution domain.DeviceMultipleOwnersResolvedDetailsResolutionType
+		wantOwner      *string
+	}{
+		{
+			name:           "When the owner has no UID it should report no match",
+			ownerUID:       nil,
+			wantResolution: domain.NoMatch,
+			wantOwner:      nil,
+		},
+		{
+			name:           "When the owner has a UID it should report the fleet",
+			ownerUID:       lo.ToPtr(uuid.NewString()),
+			wantResolution: domain.SingleMatch,
+			wantOwner:      lo.ToPtr("Fleet/f1"),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			device := &domain.Device{Metadata: domain.ObjectMeta{
+				Name:     lo.ToPtr("device"),
+				Owner:    lo.ToPtr("Fleet/f1"),
+				OwnerUid: tt.ownerUID,
+			}}
+			oldCondition := &domain.Condition{
+				Type:    domain.ConditionTypeDeviceMultipleOwners,
+				Status:  domain.ConditionStatusTrue,
+				Message: "Fleet/f1,Fleet/f2",
+			}
+			newCondition := &domain.Condition{
+				Type:   domain.ConditionTypeDeviceMultipleOwners,
+				Status: domain.ConditionStatusFalse,
+			}
+			var emitted *domain.Event
+			EmitMultipleOwnersEvents(context.Background(), device, oldCondition, newCondition,
+				func(_ context.Context, event *domain.Event) { emitted = event },
+				GetDeviceMultipleOwnersDetectedEvent, GetDeviceMultipleOwnersResolvedEvent, logrus.New())
+
+			require.NotNil(t, emitted)
+			details, err := emitted.Details.AsDeviceMultipleOwnersResolvedDetails()
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantResolution, details.ResolutionType)
+			assert.Equal(t, tt.wantOwner, details.AssignedOwner)
+		})
+	}
+}

@@ -698,7 +698,7 @@ func EmitMultipleOwnersEvents(ctx context.Context, device *domain.Device, oldCon
 		resolutionType := domain.NoMatch
 		var assignedOwner *string
 
-		if device.Metadata.Owner != nil {
+		if device.Metadata.Owner != nil && device.Metadata.OwnerUid != nil {
 			ownerFleet, isOwnerAFleet, err := getOwnerFleet(device)
 			if err == nil && isOwnerAFleet && ownerFleet != "" {
 				resolutionType = domain.SingleMatch
