@@ -980,8 +980,9 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			GinkgoHelper()
 			device := api.Device{
 				Metadata: api.ObjectMeta{
-					Name:  lo.ToPtr(deviceName),
-					Owner: lo.ToPtr("Fleet/f1"),
+					Name:     lo.ToPtr(deviceName),
+					Owner:    lo.ToPtr("Fleet/f1"),
+					OwnerUid: lo.ToPtr(uuid.NewString()),
 				},
 				Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "img"}},
 			}
