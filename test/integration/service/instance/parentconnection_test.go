@@ -80,7 +80,14 @@ func TestParentConnectionAPIPersistenceAndFiltering(t *testing.T) {
 	require.Len(t, adminView.Organizations, 2)
 
 	orgAdminCtx := context.WithValue(ctx, consts.MappedIdentityCtxKey,
-		identity.NewMappedIdentity("org-admin", "uid-org-admin", []*orgmodel.Organization{{ID: orgAID}}, nil, false, nil))
+		identity.NewMappedIdentity(
+			"org-admin",
+			"uid-org-admin",
+			[]*orgmodel.Organization{{ID: orgAID}},
+			map[string][]string{orgAID.String(): {api.RoleOrgAdmin}},
+			false,
+			nil,
+		))
 	response = httptest.NewRecorder()
 	request = httptest.NewRequest(http.MethodGet, "/api/v1/parentconnection", nil).WithContext(orgAdminCtx)
 	handler.GetParentConnection(response, request)

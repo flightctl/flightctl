@@ -899,7 +899,7 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 	"GET:/parentconnection": {
 		OperationID: "getParentConnection",
 		Resource:    "parentconnection",
-		Action:      "list",
+		Action:      "get",
 		Versions: []apimetadata.EndpointMetadataVersion{
 			{Version: "v1beta1", DeprecatedAt: nil},
 		},
