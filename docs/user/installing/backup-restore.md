@@ -222,6 +222,18 @@ After the restore operation completes, verify the restore:
 - Fleet configurations are intact
 - API responds to queries
 
+### Child instance reporting after restore
+
+A restored instance keeps the identity and private key stored in its database. If the original instance is still running and reporting to a parent, do not start the restored copy with instance reporting enabled. Both copies would use the same identity.
+
+Before you start a restored copy that runs beside the original:
+
+1. Set `instanceReporting.enabled` to `false` in the restored copy's service configuration.
+2. Start the restored copy and verify local operation.
+3. If the restored copy must replace the original, stop the original before you enable reporting on the restored copy.
+
+For more information, see [Managing child instance connections](../using/managing-instances.md).
+
 ## Post-restore device status changes
 
 After completing the restore operation, devices will undergo automatic status transitions based on their state relative to the restored data. Understanding these status changes is crucial for proper post-restore management.

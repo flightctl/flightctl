@@ -82,6 +82,7 @@ Welcome to the Flight Control user documentation.
   * [Scheduling Updates and Downloads](using/managing-devices.md#scheduling-updates-and-downloads)
   * [Running applications as non-root](using/running-applications-as-non-root.md)
   * [Troubleshooting](using/troubleshooting.md)
+* **[Managing Child Instance Connections](using/managing-instances.md)** - How to connect a child instance to a parent and view the connection state.
 * **[Managing Device Fleets](using/managing-fleets.md)** - How to manage fleets of devices.
   * [Understanding Fleets](using/managing-fleets.md#understanding-fleets)
   * [Selecting Devices into a Fleet](using/managing-fleets.md#selecting-devices-into-a-fleet)
