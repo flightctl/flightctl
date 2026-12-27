@@ -400,7 +400,7 @@ var _ = Describe("FleetRollout", func() {
 				device, err := model.NewDeviceFromApiResource(&otherupdate)
 				Expect(err).ToNot(HaveOccurred())
 				device.OrgID = orgId
-				result := db.WithContext(ctx).Updates(device)
+				result := db.WithContext(ctx).Where("org_id = ? AND name = ?", device.OrgID, device.Name).Updates(device)
 				Expect(result.Error).ToNot(HaveOccurred())
 			}
 			deviceStore.SetIntegrationTestCreateOrUpdateCallback(race)
@@ -450,7 +450,7 @@ var _ = Describe("FleetRollout", func() {
 				device, err := model.NewDeviceFromApiResource(&otherupdate)
 				Expect(err).ToNot(HaveOccurred())
 				device.OrgID = orgId
-				result := db.WithContext(ctx).Updates(device)
+				result := db.WithContext(ctx).Where("org_id = ? AND name = ?", device.OrgID, device.Name).Updates(device)
 				Expect(result.Error).ToNot(HaveOccurred())
 			}
 			deviceStore.SetIntegrationTestCreateOrUpdateCallback(race)

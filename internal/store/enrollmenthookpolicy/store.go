@@ -96,5 +96,5 @@ func (s *EnrollmentHookPolicyStore) List(ctx context.Context, orgId uuid.UUID, l
 }
 
 func (s *EnrollmentHookPolicyStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.EnrollmentHookPolicy{Resource: model.Resource{OrgID: orgId, Name: name}})
+	return s.genericStore.Delete(ctx, orgId, name)
 }

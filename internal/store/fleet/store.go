@@ -640,10 +640,7 @@ func (s *FleetStore) ListIgnoreOrg(ctx context.Context) ([]model.Fleet, error) {
 }
 
 func (s *FleetStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) error {
-	deleted, err := s.genericStore.Delete(
-		ctx,
-		model.Fleet{Resource: model.Resource{OrgID: orgId, Name: name}},
-	)
+	deleted, err := s.genericStore.Delete(ctx, orgId, name)
 	if deleted && eventCallback != nil {
 		s.callEventCallback(ctx, eventCallback, orgId, name, nil, nil, false, err)
 	}
@@ -654,10 +651,7 @@ func (s *FleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUI
 	if tx != nil {
 		db = tx
 	}
-	fleetCondition := model.Fleet{
-		Resource: model.Resource{OrgID: orgId, Owner: &owner},
-	}
-	result := db.Model(fleetCondition).Where("org_id = ? and owner = ?", orgId, owner).Updates(map[string]interface{}{
+	result := db.Model(&model.Fleet{}).Where("org_id = ? and owner = ?", orgId, owner).Updates(map[string]interface{}{
 		"owner":            nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})
@@ -669,10 +663,7 @@ func (s *FleetStore) UnsetOwnerByKind(ctx context.Context, tx *gorm.DB, orgId uu
 	if tx != nil {
 		db = tx
 	}
-	fleetCondition := model.Fleet{
-		Resource: model.Resource{OrgID: orgId},
-	}
-	result := db.Model(model.Fleet{}).Where(fleetCondition).Where("owner like ?", "%"+resourceKind+"/%").Updates(map[string]interface{}{
+	result := db.Model(&model.Fleet{}).Where("org_id = ? AND owner LIKE ?", orgId, "%"+resourceKind+"/%").Updates(map[string]interface{}{
 		"owner":            nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})
