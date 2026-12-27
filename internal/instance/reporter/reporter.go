@@ -12,6 +12,7 @@ import (
 
 	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	instancestore "github.com/flightctl/flightctl/internal/store/instance"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -88,6 +89,9 @@ func New(cfg Config, deps Dependencies) (*Reporter, error) {
 }
 
 func (r *Reporter) EnsureIdentity(ctx context.Context) (*model.InstanceIdentity, error) {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "EnsureIdentity")
+	defer span.End()
+
 	identity, err := r.deps.Store.GetIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -126,6 +130,9 @@ func (r *Reporter) EnsureIdentity(ctx context.Context) (*model.InstanceIdentity,
 }
 
 func (r *Reporter) Register(ctx context.Context) (*instancev1.RegisterResponse, error) {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "Register")
+	defer span.End()
+
 	identity, err := r.EnsureIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -215,6 +222,9 @@ func isTerminalRegistrationError(err error) bool {
 }
 
 func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistrationResponse, error) {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "WaitForApproval")
+	defer span.End()
+
 	identity, err := r.EnsureIdentity(ctx)
 	if err != nil {
 		return nil, err
@@ -296,6 +306,9 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 }
 
 func (r *Reporter) Run(ctx context.Context) error {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "Run")
+	defer span.End()
+
 	return r.run(ctx)
 }
 
