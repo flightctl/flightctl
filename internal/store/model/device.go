@@ -266,7 +266,7 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 		}
 	}
 
-	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	ownerUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, err
 	}

@@ -171,6 +171,19 @@ var _ = Describe("EventStore Integration Tests", func() {
 			Expect(len(eventList.Items)).To(Equal(1))
 			Expect(*(eventList.Items[0].Metadata.Name)).To(Equal("event2"))
 		})
+
+		DescribeTable("When an event is stored it should keep the reference to its object", func(object api.ObjectReference) {
+			name := uuid.NewString()
+			Expect(eventStore.Create(ctx, orgId, &api.Event{Metadata: api.ObjectMeta{Name: &name}, Reason: api.EventReasonResourceUpdated, InvolvedObject: object})).To(Succeed())
+			eventList, err := eventStore.List(ctx, orgId, store.ListParams{Limit: 100})
+			Expect(err).ToNot(HaveOccurred())
+			stored, found := lo.Find(eventList.Items, func(event api.Event) bool { return lo.FromPtr(event.Metadata.Name) == name })
+			Expect(found).To(BeTrue())
+			Expect(stored.InvolvedObject).To(Equal(object))
+		},
+			Entry("with a UID", api.ObjectReference{Kind: api.DeviceKind, Name: "device", Uid: lo.ToPtr(uuid.NewString())}),
+			Entry("without a UID", api.ObjectReference{Kind: api.DeviceKind, Name: "device"}),
+		)
 	})
 })
 

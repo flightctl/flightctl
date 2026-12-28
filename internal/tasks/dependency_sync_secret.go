@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/service/common"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
@@ -157,16 +156,7 @@ func (d *DependencySyncSecret) reconcile(ctx context.Context, namespace, name, n
 	orgIDs := make(map[uuid.UUID]bool)
 	for _, ref := range refs {
 		orgIDs[ref.OrgID] = true
-		var kind domain.ResourceKind
-		var targetName string
-		if ref.DeviceName != "" {
-			kind = domain.DeviceKind
-			targetName = ref.DeviceName
-		} else {
-			kind = domain.FleetKind
-			targetName = ref.FleetName
-		}
-		event := common.GetDependencyChangeDetectedEvent(ctx, kind, targetName, resourceKey, newFingerprint)
+		event := common.GetDependencyChangeDetectedEvent(ctx, ref.Target(), resourceKey, newFingerprint)
 		if event != nil {
 			d.eventSvc.CreateEvent(ctx, ref.OrgID, event)
 		}

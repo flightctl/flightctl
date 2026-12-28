@@ -3841,6 +3841,9 @@ type ObjectReference struct {
 
 	// Name The name of the referenced object.
 	Name string `json:"name"`
+
+	// Uid The unique identifier of the referenced object. It is not set if the object was not created, if the object has no unique identifier, or if the reference was recorded by a version that did not store it.
+	Uid *string `json:"uid,omitempty"`
 }
 
 // OciAuth Authentication for OCI registries.

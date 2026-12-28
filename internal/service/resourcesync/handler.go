@@ -180,7 +180,7 @@ func (h *ServiceHandler) callbackResourceSyncUpdated(ctx context.Context, resour
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, resourceKind, name, status, nil))
 			return
 		}
 
@@ -194,10 +194,10 @@ func (h *ServiceHandler) callbackResourceSyncUpdated(ctx context.Context, resour
 
 		// Emit success event for create/update
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, nil, h.log, nil))
 		} else if oldResourceSync != nil && newResourceSync != nil {
 			updateDetails := common.ComputeResourceUpdatedDetails(oldResourceSync.Metadata, newResourceSync.Metadata)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, updateDetails, h.log, nil))
 		}
 
 		// Emit condition-specific events

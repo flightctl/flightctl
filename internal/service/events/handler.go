@@ -115,8 +115,8 @@ func (h *ServiceHandler) PublishEvent(ctx context.Context, orgId uuid.UUID, even
 func (h *ServiceHandler) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, _, _ interface{}, created bool, err error) {
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-		h.CreateEvent(ctx, orgId, common.GetResourceDeletedFailureEvent(ctx, resourceKind, name, status))
+		h.CreateEvent(ctx, orgId, common.GetResourceDeletedFailureEventLegacy(ctx, resourceKind, name, status))
 	} else {
-		h.CreateEvent(ctx, orgId, common.GetResourceDeletedSuccessEvent(ctx, resourceKind, name))
+		h.CreateEvent(ctx, orgId, common.GetResourceDeletedSuccessEventLegacy(ctx, resourceKind, name))
 	}
 }

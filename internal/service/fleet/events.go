@@ -38,7 +38,7 @@ func EmitFleetUpdatedEvent(ctx context.Context, eventsService events.Service, lo
 
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, created, domain.FleetKind, &name)
-		event = common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.FleetKind, name, status, nil)
+		event = common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.FleetKind, name, status, nil)
 	} else {
 		// Compute ResourceUpdatedDetails at service level
 		var updateDetails *domain.ResourceUpdatedDetails
@@ -64,7 +64,7 @@ func EmitFleetUpdatedEvent(ctx context.Context, eventsService events.Service, lo
 				}
 			}
 		}
-		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.FleetKind, name, updateDetails, log, nil)
+		event = common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.FleetKind, name, updateDetails, log, nil)
 	}
 
 	// Emit a created/updated event (if nil, no event is emitted)

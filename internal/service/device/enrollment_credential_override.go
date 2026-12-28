@@ -57,7 +57,7 @@ func (h *DeviceServiceHandler) OverrideDeviceEnrollmentCredential(ctx context.Co
 			return nil
 		}
 
-		event := domain.GetBaseEvent(txCtx, domain.DeviceKind, name, domain.EventReasonResourceUpdated,
+		event := domain.GetBaseEventLegacy(txCtx, domain.DeviceKind, name, domain.EventReasonResourceUpdated,
 			"Revoked enrollment credential flag dismissed.", nil)
 		event.Actor = "user:" + actor
 		return h.events.PersistEvent(txCtx, orgId, event)

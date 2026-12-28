@@ -355,7 +355,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedSpecHash, "old"))
 			Expect(api.FindStatusCondition(d.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeNil())
 			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
-			change := common.GetDependencyChangeDetectedEvent(ctx, api.DeviceKind, deviceName, "device:agentCapabilities", "configResources")
+			change := common.GetDependencyChangeDetectedEventLegacy(ctx, api.DeviceKind, deviceName, "device:agentCapabilities", "configResources")
 			Expect(logic.RenderDevice(ctx, orgId, *change)).To(Succeed())
 			Expect(get().Version()).To(Equal("1"))
 			Expect(logic.RenderDevice(ctx, orgId, *common.GetFleetRolloutDeviceSelectedEvent(ctx, deviceName, fleetName, staged))).To(Succeed())

@@ -52,13 +52,10 @@ func getOwnerFleet(device *domain.Device) (string, bool, error) {
 }
 
 func EmitInternalTaskFailedEvent(ctx context.Context, orgID uuid.UUID, errorMessage string, originalEvent domain.Event, eventSvc event.Service) {
-	resourceKind := domain.ResourceKind(originalEvent.InvolvedObject.Kind)
-	resourceName := originalEvent.InvolvedObject.Name
 	reason := originalEvent.Reason
-	message := fmt.Sprintf("%s internal task failed: %s - %s.", resourceKind, reason, errorMessage)
+	message := fmt.Sprintf("%s internal task failed: %s - %s.", originalEvent.InvolvedObject.Kind, reason, errorMessage)
 	event := domain.GetBaseEvent(ctx,
-		resourceKind,
-		resourceName,
+		originalEvent.InvolvedObject,
 		domain.EventReasonInternalTaskFailed,
 		message,
 		nil)

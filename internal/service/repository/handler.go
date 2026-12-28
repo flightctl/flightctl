@@ -306,7 +306,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.RepositoryKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.RepositoryKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.RepositoryKind, name, status, nil))
 			return
 		}
 
@@ -320,7 +320,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 
 		// Emit success event for create/update
 		if created {
-			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
+			event := common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
 			h.setOCIScopeDetails(event, nil, nil, newRepository)
 			h.events.CreateEvent(ctx, orgId, event)
 		} else if oldRepository != nil && newRepository != nil {
@@ -351,7 +351,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 			updateDetails := common.ComputeResourceUpdatedDetails(oldRepository.Metadata, newRepository.Metadata)
 
 			// Also emit the standard update event
-			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
+			event := common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
 			if updateDetails != nil && slices.Contains(updateDetails.UpdatedFields, domain.Spec) {
 				h.setOCIScopeDetails(event, updateDetails, oldRepository, newRepository)
 			}
@@ -363,7 +363,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 // callbackRepositoryDeleted is the repository-specific callback that handles repository deletion events
 func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, name string, deleted *domain.Repository) {
 	common.SafeEventCallback(h.log, func() {
-		event := common.GetResourceDeletedSuccessEvent(ctx, domain.RepositoryKind, name)
+		event := common.GetResourceDeletedSuccessEventLegacy(ctx, domain.RepositoryKind, name)
 		if h.setOCIScopeDetails(event, nil, deleted, nil) {
 			h.events.CreateEvent(ctx, orgId, event)
 			return

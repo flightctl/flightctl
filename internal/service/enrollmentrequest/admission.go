@@ -158,7 +158,7 @@ func (h *ServiceHandler) saveApproval(ctx context.Context, orgID uuid.UUID, requ
 		approvedEvent.Metadata.Annotations = &annotations
 	}
 	events := []domain.Event{
-		*common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, domain.DeviceKind, name, nil, h.log, nil),
+		*common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, true, domain.DeviceKind, name, nil, h.log, nil),
 		*approvedEvent,
 	}
 	var deviceCredential *domain.DeviceEnrollmentCredentialStatus

@@ -558,7 +558,7 @@ func (h *ServiceHandler) RevokeCertificateSigningRequest(ctx context.Context, or
 		if !changed {
 			return nil
 		}
-		event := domain.GetBaseEvent(txCtx, domain.CertificateSigningRequestKind, name,
+		event := domain.GetBaseEventLegacy(txCtx, domain.CertificateSigningRequestKind, name,
 			domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)
 		event.Actor = "user:" + actor
 		revocationEvent = event
@@ -651,7 +651,7 @@ func (h *ServiceHandler) callbackCertificateSigningRequestUpdated(ctx context.Co
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, resourceKind, name, status, nil))
 		} else {
 			// Compute ResourceUpdatedDetails for updates
 			var updateDetails *domain.ResourceUpdatedDetails
@@ -664,7 +664,7 @@ func (h *ServiceHandler) callbackCertificateSigningRequestUpdated(ctx context.Co
 					updateDetails = common.ComputeResourceUpdatedDetails(oldCSR.Metadata, newCSR.Metadata)
 				}
 			}
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, updateDetails, h.log, nil))
 		}
 	})
 }

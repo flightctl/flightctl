@@ -229,8 +229,13 @@ func GetEventType(reason EventReason) EventType {
 	return EventTypeNormal
 }
 
+// ReferenceTo returns the reference to a stored resource.
+func ReferenceTo(kind ResourceKind, meta *ObjectMeta) ObjectReference {
+	return ObjectReference{Kind: string(kind), Name: lo.FromPtr(meta.Name), Uid: meta.Uid}
+}
+
 // GetBaseEvent creates a base event with common fields
-func GetBaseEvent(ctx context.Context, resourceKind ResourceKind, resourceName string, reason EventReason, message string, details *EventDetails) *Event {
+func GetBaseEvent(ctx context.Context, object ObjectReference, reason EventReason, message string, details *EventDetails) *Event {
 	var actorStr string
 	if actor := ctx.Value(consts.EventActorCtxKey); actor != nil {
 		actorStr = actor.(string)
@@ -248,10 +253,7 @@ func GetBaseEvent(ctx context.Context, resourceKind ResourceKind, resourceName s
 		Metadata: ObjectMeta{
 			Name: lo.ToPtr(eventName),
 		},
-		InvolvedObject: ObjectReference{
-			Kind: string(resourceKind),
-			Name: resourceName,
-		},
+		InvolvedObject: object,
 		Source: EventSource{
 			Component: componentStr,
 		},
@@ -273,11 +275,22 @@ func GetBaseEvent(ctx context.Context, resourceKind ResourceKind, resourceName s
 
 // GetDeviceDeltaGenerationCompletedEvent identifies the spec generation whose
 // preparation completed, so a queued notification cannot resume a newer spec.
-func GetDeviceDeltaGenerationCompletedEvent(ctx context.Context, name string, generation int64) *Event {
-	event := GetBaseEvent(ctx, DeviceKind, name, EventReasonDeltaGenerationCompleted, "Delta generation completed.", nil)
+func GetDeviceDeltaGenerationCompletedEvent(ctx context.Context, device ObjectReference, generation int64) *Event {
+	event := GetBaseEvent(ctx, device, EventReasonDeltaGenerationCompleted, "Delta generation completed.", nil)
 	if event.Metadata.Annotations == nil {
 		event.Metadata.Annotations = &map[string]string{}
 	}
 	(*event.Metadata.Annotations)[EventAnnotationDeltaGeneration] = strconv.FormatInt(generation, 10)
 	return event
+}
+
+// GetBaseEventLegacy keeps callers that move in a later PR compiling.
+func GetBaseEventLegacy(ctx context.Context, resourceKind ResourceKind, resourceName string, reason EventReason, message string, details *EventDetails) *Event {
+	return GetBaseEvent(ctx, ObjectReference{Kind: string(resourceKind), Name: resourceName}, reason, message, details)
+}
+
+// GetDeviceDeltaGenerationCompletedEventLegacy keeps callers that move in a
+// later PR compiling.
+func GetDeviceDeltaGenerationCompletedEventLegacy(ctx context.Context, name string, generation int64) *Event {
+	return GetDeviceDeltaGenerationCompletedEvent(ctx, ObjectReference{Kind: string(DeviceKind), Name: name}, generation)
 }

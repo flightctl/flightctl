@@ -50,14 +50,13 @@ func NewDependencySyncGit(log logrus.FieldLogger, dependencyrefSvc dependencyref
 
 // probeResult holds the outcome of a single (repo, revision) probe.
 type probeResult struct {
-	probe                *model.GitDependencyProbe
-	resourceKey          string
-	newSHA               string
-	changed              bool
-	firstSeen            bool
-	firstSeenFleetNames  model.StringArray
-	firstSeenDeviceNames model.StringArray
-	probeErr             string // non-empty when the probe failed
+	probe        *model.GitDependencyProbe
+	resourceKey  string
+	newSHA       string
+	changed      bool
+	firstSeen    bool
+	staleTargets []domain.ObjectReference // of the first successful probe
+	probeErr     string                   // non-empty when the probe failed
 }
 
 func (d *DependencySyncGit) Poll(ctx context.Context, orgId uuid.UUID) {
@@ -182,7 +181,8 @@ func (d *DependencySyncGit) probeRepo(ctx context.Context,
 		// A failed initial probe creates a state row without observing a SHA.
 		if p.Fingerprint == nil || *p.Fingerprint == "" {
 			r.firstSeen = true
-			r.changed, r.firstSeenFleetNames, r.firstSeenDeviceNames = renderedDependencyChanged(p.RenderedTargets, newSHA)
+			r.staleTargets = staleRenderedTargets(p.RenderedTargets, newSHA)
+			r.changed = len(r.staleTargets) > 0
 		} else if newSHA != *p.Fingerprint {
 			r.changed = true
 		}
@@ -192,42 +192,36 @@ func (d *DependencySyncGit) probeRepo(ctx context.Context,
 	return results
 }
 
-// renderedDependencyChanged reports whether a dependency already rendered on
-// any target differs from the SHA observed by the first successful probe. It
-// preserves the target kind and fleet association so first-seen events are
-// limited to stale targets. An empty list remains a no-op.
-func renderedDependencyChanged(renderedTargets *model.JSONField[[]model.GitDependencyRenderedTarget], newSHA string) (bool, model.StringArray, model.StringArray) {
-	if renderedTargets == nil {
-		return false, nil, nil
+// staleRenderedTargets returns the devices and fleets that rendered a dependency
+// with another SHA than the one that the first successful probe observed.
+func staleRenderedTargets(rendered *model.JSONField[[]model.GitDependencyRenderedTarget], newSHA string) []domain.ObjectReference {
+	if rendered == nil {
+		return nil
 	}
-
-	changed := false
-	fleetNames := model.StringArray{}
-	deviceNames := model.StringArray{}
-	seenFleets := make(map[string]struct{})
-	seenDevices := make(map[string]struct{})
-	for _, target := range renderedTargets.Data {
-		if target.Fingerprint == "" || target.Fingerprint == newSHA {
+	var stale []domain.ObjectReference
+	seen := map[string]struct{}{}
+	for _, target := range rendered.Data {
+		object := domain.ObjectReference{Kind: domain.FleetKind, Name: target.FleetName, Uid: target.FleetUID}
+		if target.DeviceLevel {
+			object = domain.ObjectReference{Kind: domain.DeviceKind, Name: target.DeviceName, Uid: target.DeviceUID}
+		}
+		if target.Fingerprint == "" || target.Fingerprint == newSHA || object.Name == "" {
 			continue
 		}
-
-		changed = true
-		if !target.DeviceLevel {
-			if target.FleetName != "" {
-				if _, seen := seenFleets[target.FleetName]; !seen {
-					seenFleets[target.FleetName] = struct{}{}
-					fleetNames = append(fleetNames, target.FleetName)
-				}
-			}
-			continue
+		key := object.Kind + "/" + object.Name
+		if _, found := seen[key]; !found {
+			seen[key] = struct{}{}
+			stale = append(stale, object)
 		}
-		if _, seen := seenDevices[target.DeviceName]; seen {
-			continue
-		}
-		seenDevices[target.DeviceName] = struct{}{}
-		deviceNames = append(deviceNames, target.DeviceName)
 	}
-	return changed, fleetNames, deviceNames
+	return stale
+}
+
+func dependencyTargets(targets *model.JSONField[[]domain.ObjectReference]) []domain.ObjectReference {
+	if targets == nil {
+		return nil
+	}
+	return targets.Data
 }
 
 // reconcile emits events for changed probes, then updates sync states.
@@ -238,16 +232,10 @@ func (d *DependencySyncGit) reconcile(ctx context.Context, orgId uuid.UUID, resu
 	now := time.Now().UTC()
 
 	for _, r := range results {
+		targets := dependencyTargets(r.probe.Targets)
 		if r.probeErr != "" {
-			for _, fleetName := range r.probe.FleetNames {
-				event := common.GetDependencySyncProbeFailedEvent(ctx, domain.FleetKind, fleetName, r.resourceKey, r.probeErr)
-				if event != nil {
-					d.eventSvc.CreateEvent(ctx, orgId, event)
-				}
-			}
-			for _, deviceName := range r.probe.DeviceNames {
-				event := common.GetDependencySyncProbeFailedEvent(ctx, domain.DeviceKind, deviceName, r.resourceKey, r.probeErr)
-				if event != nil {
+			for _, target := range targets {
+				if event := common.GetDependencySyncProbeFailedEvent(ctx, target, r.resourceKey, r.probeErr); event != nil {
 					d.eventSvc.CreateEvent(ctx, orgId, event)
 				}
 			}
@@ -260,29 +248,10 @@ func (d *DependencySyncGit) reconcile(ctx context.Context, orgId uuid.UUID, resu
 			d.metrics.ObserveProbeChange(periodic.RefTypeGit)
 		}
 		if r.firstSeen {
-			for _, fleetName := range r.firstSeenFleetNames {
-				event := common.GetDependencyChangeDetectedEvent(ctx, domain.FleetKind, fleetName, r.resourceKey, r.newSHA)
-				if event != nil {
-					d.eventSvc.CreateEvent(ctx, orgId, event)
-				}
-			}
-			for _, deviceName := range r.firstSeenDeviceNames {
-				event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, r.resourceKey, r.newSHA)
-				if event != nil {
-					d.eventSvc.CreateEvent(ctx, orgId, event)
-				}
-			}
-			continue
+			targets = r.staleTargets
 		}
-		for _, fleetName := range r.probe.FleetNames {
-			event := common.GetDependencyChangeDetectedEvent(ctx, domain.FleetKind, fleetName, r.resourceKey, r.newSHA)
-			if event != nil {
-				d.eventSvc.CreateEvent(ctx, orgId, event)
-			}
-		}
-		for _, deviceName := range r.probe.DeviceNames {
-			event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, r.resourceKey, r.newSHA)
-			if event != nil {
+		for _, target := range targets {
+			if event := common.GetDependencyChangeDetectedEvent(ctx, target, r.resourceKey, r.newSHA); event != nil {
 				d.eventSvc.CreateEvent(ctx, orgId, event)
 			}
 		}

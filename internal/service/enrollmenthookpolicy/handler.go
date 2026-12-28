@@ -142,11 +142,11 @@ func (h *ServiceHandler) callbackUpdated(ctx context.Context, orgId uuid.UUID, n
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.EnrollmentHookPolicyKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.EnrollmentHookPolicyKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, status, nil))
 			return
 		}
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.EnrollmentHookPolicyKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, nil, h.log, nil))
 			return
 		}
 
@@ -155,7 +155,7 @@ func (h *ServiceHandler) callbackUpdated(ctx context.Context, orgId uuid.UUID, n
 			return
 		}
 		updateDetails := common.ComputeResourceUpdatedDetails(oldPolicy.Metadata, newPolicy.Metadata)
-		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.EnrollmentHookPolicyKind, name, updateDetails, h.log, nil))
+		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, updateDetails, h.log, nil))
 	})
 }
 

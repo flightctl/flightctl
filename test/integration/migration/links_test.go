@@ -97,6 +97,15 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 		Expect(count("dependency_refs WHERE fleet_uid IS NOT NULL")).To(Equal(linked))
 	})
 
+	It("When release-1.5 stored an event it should leave the object without a UID", func() {
+		event := `INSERT INTO events (org_id, name, reason, type, involved_object_kind, involved_object_name) VALUES (` + firstOrganization + `, '%s', 'ResourceUpdated', 'Normal', 'Fleet', 'edge')`
+		exec(fmt.Sprintf(event, "before"))
+		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
+		exec(fmt.Sprintf(event, "after"))
+		Expect(count("events WHERE involved_object_uid IS NULL AND name IN ('before', 'after')")).To(Equal(2))
+		Expect(count("pg_indexes WHERE indexname = 'idx_events_involved_object_uid'")).To(Equal(1))
+	})
+
 	It("When a policy uses a certificate signing request it should still refuse to delete the request", func() {
 		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
 		err := db.Exec(`DELETE FROM certificate_signing_requests WHERE name = 'installer'`).Error

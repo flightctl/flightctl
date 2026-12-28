@@ -43,12 +43,13 @@ func TestGetDependencyChangeDetectedEvent(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			event := GetDependencyChangeDetectedEvent(ctx, tc.kind, tc.resName, tc.resourceKey, tc.fingerprint)
+			event := GetDependencyChangeDetectedEvent(ctx, domain.ObjectReference{Kind: string(tc.kind), Name: tc.resName, Uid: lo.ToPtr("object-uid")}, tc.resourceKey, tc.fingerprint)
 
 			require.NotNil(t, event)
 			require.Equal(t, domain.EventReasonDependencyChangeDetected, event.Reason)
 			require.Equal(t, string(tc.kind), event.InvolvedObject.Kind)
 			require.Equal(t, tc.resName, event.InvolvedObject.Name)
+			require.Equal(t, "object-uid", lo.FromPtr(event.InvolvedObject.Uid))
 			require.Contains(t, event.Message, tc.resourceKey)
 
 			require.NotNil(t, event.Details)
@@ -87,13 +88,14 @@ func TestGetDependencySyncProbeFailedEvent(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			event := GetDependencySyncProbeFailedEvent(ctx, tc.kind, tc.resName, tc.resourceKey, tc.errMsg)
+			event := GetDependencySyncProbeFailedEvent(ctx, domain.ObjectReference{Kind: string(tc.kind), Name: tc.resName, Uid: lo.ToPtr("object-uid")}, tc.resourceKey, tc.errMsg)
 
 			require.NotNil(t, event)
 			require.Equal(t, domain.EventReasonDependencySyncProbeFailed, event.Reason)
 			require.Equal(t, domain.Warning, event.Type)
 			require.Equal(t, string(tc.kind), event.InvolvedObject.Kind)
 			require.Equal(t, tc.resName, event.InvolvedObject.Name)
+			require.Equal(t, "object-uid", lo.FromPtr(event.InvolvedObject.Uid))
 			require.Contains(t, event.Message, tc.resourceKey)
 
 			require.NotNil(t, event.Details)
@@ -169,4 +171,27 @@ func TestCastResources(t *testing.T) {
 		_, _, ok := CastResources[domain.Device]("not-a-device", nil)
 		require.False(t, ok)
 	})
+}
+
+func TestResourceReference(t *testing.T) {
+	var missing *domain.Fleet
+	stored := &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr("edge"), Uid: lo.ToPtr("stored")}}
+	previous := &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr("edge"), Uid: lo.ToPtr("previous")}}
+	tests := []struct {
+		name     string
+		versions []interface{}
+		want     *string
+	}{
+		{name: "When the resource is stored it should have its UID", versions: []interface{}{stored, previous}, want: lo.ToPtr("stored")},
+		{name: "When the resource is a value it should have its UID", versions: []interface{}{*stored}, want: lo.ToPtr("stored")},
+		{name: "When only the previous version is known it should have its UID", versions: []interface{}{missing, previous}, want: lo.ToPtr("previous")},
+		{name: "When the resource has no UID it should have none", versions: []interface{}{&domain.Fleet{}, nil}},
+		{name: "When no version is known it should have no UID", versions: []interface{}{missing, nil}},
+		{name: "When a version is no resource it should have no UID", versions: []interface{}{"edge", struct{}{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, domain.ObjectReference{Kind: domain.FleetKind, Name: "edge", Uid: tt.want}, ResourceReference(domain.FleetKind, "edge", tt.versions...))
+		})
+	}
 }

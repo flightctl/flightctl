@@ -219,7 +219,7 @@ func (t *FleetValidateLogic) emitPrepareDeltas(ctx context.Context, fleetName, t
 	if err := eventDetails.FromPrepareDeltasDetails(details); err != nil {
 		return err
 	}
-	event := domain.GetBaseEvent(ctx, domain.FleetKind, fleetName, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
+	event := domain.GetBaseEventLegacy(ctx, domain.FleetKind, fleetName, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
 	if err := reliableClient.EmitEventWithError(ctx, t.orgId, event); err != nil {
 		return fmt.Errorf("publishing PrepareDeltas event: %w", err)
 	}

@@ -2006,7 +2006,7 @@ func TestRenderDeviceDependencyEventWithUnchangedSpec(t *testing.T) {
 				return tt.writeStatus
 			})
 			ctx := t.Context()
-			event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, tt.key, "")
+			event := common.GetDependencyChangeDetectedEventLegacy(ctx, domain.DeviceKind, deviceName, tt.key, "")
 			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{}).WithDeviceEndpointRecorder(recording)
 			err := logic.RenderDevice(ctx, orgID, *event)
 			if tt.writeStatus.Code == http.StatusConflict {

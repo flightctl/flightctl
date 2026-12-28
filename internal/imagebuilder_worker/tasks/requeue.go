@@ -242,8 +242,7 @@ func (c *Consumer) requeueImageBuild(ctx context.Context, orgID uuid.UUID, image
 	event := common.GetResourceCreatedOrUpdatedSuccessEvent(
 		ctx,
 		true,
-		coredomain.ResourceKind(string(domain.ResourceKindImageBuild)),
-		name,
+		coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageBuild)), &imageBuild.Metadata),
 		nil,
 		log,
 		nil,
@@ -267,8 +266,7 @@ func (c *Consumer) requeueImageExport(ctx context.Context, orgID uuid.UUID, imag
 	event := common.GetResourceCreatedOrUpdatedSuccessEvent(
 		ctx,
 		true,
-		coredomain.ResourceKind(string(domain.ResourceKindImageExport)),
-		name,
+		coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageExport)), &imageExport.Metadata),
 		nil,
 		log,
 		nil,
@@ -305,8 +303,7 @@ func (c *Consumer) requeueImagePromotion(ctx context.Context, orgID uuid.UUID, i
 	event := common.GetResourceCreatedOrUpdatedSuccessEvent(
 		ctx,
 		true,
-		coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)),
-		name,
+		coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)), &imagePromotion.Metadata),
 		nil,
 		log,
 		nil,

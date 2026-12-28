@@ -88,7 +88,7 @@ func TestCreateEvent(t *testing.T) {
 	t.Run("When the store succeeds it should persist the event and notify the worker client", func(t *testing.T) {
 		h, fakeStore, fakeWorker := newTestHandler()
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEventLegacy(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Len(t, fakeStore.events, 1)
 		require.Len(t, fakeWorker.emitted, 1)
@@ -98,7 +98,7 @@ func TestCreateEvent(t *testing.T) {
 		h, fakeStore, fakeWorker := newTestHandler()
 		fakeStore.createErr = errors.New("db down")
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEventLegacy(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Empty(t, fakeStore.events)
 		require.Empty(t, fakeWorker.emitted)
@@ -108,7 +108,7 @@ func TestCreateEvent(t *testing.T) {
 		fakeStore := &fakeEventStore{}
 		h := NewServiceHandler(fakeStore, nil, logrus.New())
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEventLegacy(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Len(t, fakeStore.events, 1)
 	})
@@ -121,7 +121,7 @@ func TestCreateEventWithRetry_WhenContextCanceledDuringBackoffItStopsBeforeNextA
 		publishErr: errors.New("queue unavailable"),
 	}
 	h := NewServiceHandler(&fakeEventStore{}, worker, logrus.New())
-	event := domain.GetBaseEvent(ctx, domain.DeviceKind, "dev1", domain.EventReasonResourceUpdated, "updated", nil)
+	event := domain.GetBaseEventLegacy(ctx, domain.DeviceKind, "dev1", domain.EventReasonResourceUpdated, "updated", nil)
 
 	err := h.CreateEventWithRetry(ctx, uuid.New(), event)
 

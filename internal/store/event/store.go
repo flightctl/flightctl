@@ -70,7 +70,10 @@ func (s *EventStore) createEventCVELifecycleIndexes(db *gorm.DB) error {
 }
 
 func (s *EventStore) Create(ctx context.Context, orgId uuid.UUID, resource *domain.Event) error {
-	m, _ := model.NewEventFromApiResource(resource)
+	m, err := model.NewEventFromApiResource(resource)
+	if err != nil {
+		return err
+	}
 	m.OrgID = orgId
 	return s.getDB(ctx).Create(&m).Error
 }

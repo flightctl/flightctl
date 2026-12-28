@@ -49,7 +49,7 @@ func NewCatalogFromApiResource(resource *domain.Catalog) (*Catalog, error) {
 		}
 		resourceVersion = &i
 	}
-	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	ownerUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +293,7 @@ func NewCatalogItemFromApiResource(orgId uuid.UUID, catalogName string, resource
 		return &CatalogItem{}, nil
 	}
 
-	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	ownerUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, err
 	}

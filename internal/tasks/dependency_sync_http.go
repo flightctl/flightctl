@@ -205,16 +205,10 @@ func (d *DependencySyncHttp) reconcile(ctx context.Context, orgId uuid.UUID, res
 	now := time.Now().UTC()
 
 	for _, r := range results {
+		targets := dependencyTargets(r.probe.Targets)
 		if r.probeErr != "" {
-			for _, fleetName := range r.probe.FleetNames {
-				event := common.GetDependencySyncProbeFailedEvent(ctx, domain.FleetKind, fleetName, r.resourceKey, r.probeErr)
-				if event != nil {
-					d.eventSvc.CreateEvent(ctx, orgId, event)
-				}
-			}
-			for _, deviceName := range r.probe.DeviceNames {
-				event := common.GetDependencySyncProbeFailedEvent(ctx, domain.DeviceKind, deviceName, r.resourceKey, r.probeErr)
-				if event != nil {
+			for _, target := range targets {
+				if event := common.GetDependencySyncProbeFailedEvent(ctx, target, r.resourceKey, r.probeErr); event != nil {
 					d.eventSvc.CreateEvent(ctx, orgId, event)
 				}
 			}
@@ -226,15 +220,8 @@ func (d *DependencySyncHttp) reconcile(ctx context.Context, orgId uuid.UUID, res
 		if d.metrics != nil {
 			d.metrics.ObserveProbeChange(periodic.RefTypeHTTP)
 		}
-		for _, fleetName := range r.probe.FleetNames {
-			event := common.GetDependencyChangeDetectedEvent(ctx, domain.FleetKind, fleetName, r.resourceKey, r.fingerprint)
-			if event != nil {
-				d.eventSvc.CreateEvent(ctx, orgId, event)
-			}
-		}
-		for _, deviceName := range r.probe.DeviceNames {
-			event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, r.resourceKey, r.fingerprint)
-			if event != nil {
+		for _, target := range targets {
+			if event := common.GetDependencyChangeDetectedEvent(ctx, target, r.resourceKey, r.fingerprint); event != nil {
 				d.eventSvc.CreateEvent(ctx, orgId, event)
 			}
 		}

@@ -335,13 +335,13 @@ func (h *ServiceHandler) callbackAuthProviderUpdated(ctx context.Context, resour
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.AuthProviderKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.AuthProviderKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.AuthProviderKind, name, status, nil))
 			return
 		}
 
 		// Emit success event for create
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.AuthProviderKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.AuthProviderKind, name, nil, h.log, nil))
 		} else {
 			// Handle update events
 			var oldAuthProvider, newAuthProvider *domain.AuthProvider
@@ -353,7 +353,7 @@ func (h *ServiceHandler) callbackAuthProviderUpdated(ctx context.Context, resour
 			updateDetails := common.ComputeResourceUpdatedDetails(oldAuthProvider.Metadata, newAuthProvider.Metadata)
 			// Generate ResourceUpdated event if there are spec changes
 			if updateDetails != nil {
-				h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, domain.AuthProviderKind, name, updateDetails, h.log, nil))
+				h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, false, domain.AuthProviderKind, name, updateDetails, h.log, nil))
 			}
 		}
 	})

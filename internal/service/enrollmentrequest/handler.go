@@ -670,7 +670,7 @@ func (h *ServiceHandler) callbackEnrollmentRequestUpdated(ctx context.Context, r
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, resourceKind, name, status, nil))
 			return
 		}
 		var updateDetails *domain.ResourceUpdatedDetails
@@ -683,7 +683,7 @@ func (h *ServiceHandler) callbackEnrollmentRequestUpdated(ctx context.Context, r
 				updateDetails = common.ComputeResourceUpdatedDetails(oldEnrollmentRequest.Metadata, newEnrollmentRequest.Metadata)
 			}
 		}
-		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, updateDetails, h.log, nil))
 	})
 }
 

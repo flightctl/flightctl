@@ -112,7 +112,7 @@ func (h *ServiceHandler) callbackTemplateVersionUpdated(ctx context.Context, res
 	common.SafeEventCallback(h.log, func() {
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, resourceKind, name, status, nil))
 		} else {
 			// Compute ResourceUpdatedDetails for updates
 			var updateDetails *domain.ResourceUpdatedDetails
@@ -125,7 +125,7 @@ func (h *ServiceHandler) callbackTemplateVersionUpdated(ctx context.Context, res
 					updateDetails = common.ComputeResourceUpdatedDetails(oldTemplateVersion.Metadata, newTemplateVersion.Metadata)
 				}
 			}
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, updateDetails, h.log, nil))
 		}
 	})
 }

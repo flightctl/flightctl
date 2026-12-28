@@ -230,8 +230,7 @@ func (t *QueueMaintenanceTask) retryFailedMessages(ctx context.Context, log logr
 			errorMessage := fmt.Sprintf("Message processing permanently failed after %d retry attempts", retryCount)
 			message := fmt.Sprintf("%s internal task failed: %s - %s.", resourceKind, originalEvent.Reason, errorMessage)
 			event := domain.GetBaseEvent(ctx,
-				resourceKind,
-				resourceName,
+				domain.ObjectReference{Kind: domain.SystemKind, Name: resourceName},
 				domain.EventReasonInternalTaskPermanentlyFailed,
 				message,
 				nil)

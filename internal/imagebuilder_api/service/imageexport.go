@@ -149,7 +149,7 @@ func (s *imageExportService) Create(ctx context.Context, orgId uuid.UUID, imageE
 	// Create event separately (no transaction)
 	var event *coredomain.Event
 	if result != nil && s.eventSvc != nil {
-		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, coredomain.ResourceKind(string(domain.ResourceKindImageExport)), lo.FromPtr(result.Metadata.Name), nil, s.log, nil)
+		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageExport)), &result.Metadata), nil, s.log, nil)
 		if event != nil {
 			s.eventSvc.CreateEvent(ctx, orgId, event)
 		}
@@ -380,8 +380,7 @@ func (s *imageExportService) UpdateStatus(ctx context.Context, orgId uuid.UUID, 
 		// Create a simple status update event since status is not in UpdatedFields enum
 		event = coredomain.GetBaseEvent(
 			ctx,
-			coredomain.ResourceKind(string(domain.ResourceKindImageExport)),
-			*result.Metadata.Name,
+			coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageExport)), &result.Metadata),
 			coredomain.EventReasonResourceUpdated,
 			fmt.Sprintf("%s status was updated successfully.", string(domain.ResourceKindImageExport)),
 			nil,

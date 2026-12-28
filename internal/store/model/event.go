@@ -6,6 +6,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
 
@@ -19,6 +20,7 @@ type Event struct {
 	Details            *JSONField[domain.EventDetails] `gorm:"type:jsonb"`
 	InvolvedObjectName string                          `gorm:"type:string;index:idx_involved_object" selector:"involvedObject.name"`
 	InvolvedObjectKind string                          `gorm:"type:string;index:idx_involved_object" selector:"involvedObject.kind"`
+	InvolvedObjectUID  *uuid.UUID                      `gorm:"type:uuid"`
 }
 
 func (e Event) String() string {
@@ -34,6 +36,10 @@ func NewEventFromApiResource(resource *domain.Event) (*Event, error) {
 	if resource.Details != nil {
 		details = *resource.Details
 	}
+	objectUID, err := optionalUIDFromAPI(resource.InvolvedObject.Uid)
+	if err != nil {
+		return nil, fmt.Errorf("parse UID of the involved object: %w", err)
+	}
 	return &Event{
 		NamedResource: NamedResource{
 			Name:        *resource.Metadata.Name,
@@ -47,6 +53,7 @@ func NewEventFromApiResource(resource *domain.Event) (*Event, error) {
 		Details:            MakeJSONField(details),
 		InvolvedObjectName: resource.InvolvedObject.Name,
 		InvolvedObjectKind: resource.InvolvedObject.Kind,
+		InvolvedObjectUID:  objectUID,
 	}, nil
 }
 
@@ -76,6 +83,7 @@ func (e *Event) ToApiResource(opts ...APIResourceOption) (*domain.Event, error) 
 		InvolvedObject: domain.ObjectReference{
 			Kind: e.InvolvedObjectKind,
 			Name: e.InvolvedObjectName,
+			Uid:  UIDToAPI(lo.FromPtr(e.InvolvedObjectUID)),
 		},
 		Reason: domain.EventReason(e.Reason),
 		Source: domain.EventSource{

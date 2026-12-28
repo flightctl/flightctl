@@ -16,9 +16,31 @@ import (
 type resourceEvent struct {
 	resourceKind domain.ResourceKind
 	resourceName string
+	object       domain.ObjectReference
 	reason       domain.EventReason
 	message      string
 	details      *domain.EventDetails
+}
+
+// ResourceReference returns the reference to a resource. The UID comes from the
+// first of the given versions of the resource that has one.
+func ResourceReference(kind domain.ResourceKind, name string, versions ...interface{}) domain.ObjectReference {
+	object := domain.ObjectReference{Kind: string(kind), Name: name}
+	for _, version := range versions {
+		resource := reflect.Indirect(reflect.ValueOf(version))
+		if resource.Kind() != reflect.Struct {
+			continue
+		}
+		field := resource.FieldByName("Metadata")
+		if !field.IsValid() {
+			continue
+		}
+		if meta, ok := field.Interface().(domain.ObjectMeta); ok && meta.Uid != nil {
+			object.Uid = meta.Uid
+			break
+		}
+	}
+	return object
 }
 
 // convertUpdateDetails converts ResourceUpdatedDetails to EventDetails
@@ -37,7 +59,7 @@ func convertUpdateDetails(updates *domain.ResourceUpdatedDetails) *domain.EventD
 // Helper functions for standardized event message formatting
 
 // formatResourceActionMessage creates a standardized message for resource actions
-func formatResourceActionMessage(resourceKind domain.ResourceKind, action string, details *string) string {
+func formatResourceActionMessage[T ~string](resourceKind T, action string, details *string) string {
 	s := fmt.Sprintf("%s was %s successfully", resourceKind, action)
 	if details != nil {
 		s += fmt.Sprintf(" (%s)", *details)
@@ -47,7 +69,7 @@ func formatResourceActionMessage(resourceKind domain.ResourceKind, action string
 }
 
 // formatResourceActionFailedTemplate creates a template for failed resource actions
-func formatResourceActionFailedTemplate(resourceKind domain.ResourceKind, action string) string {
+func formatResourceActionFailedTemplate[T ~string](resourceKind T, action string) string {
 	return fmt.Sprintf("%s %s failed: %%s.", resourceKind, action)
 }
 
@@ -71,11 +93,15 @@ func formatDeviceMultipleOwnersResolvedMessage(resolutionType domain.DeviceMulti
 }
 
 func getBaseEvent(ctx context.Context, resourceEvent resourceEvent) *domain.Event {
-	return domain.GetBaseEvent(ctx, resourceEvent.resourceKind, resourceEvent.resourceName, resourceEvent.reason, resourceEvent.message, resourceEvent.details)
+	object := resourceEvent.object
+	if object.Kind == "" && object.Name == "" {
+		object = domain.ObjectReference{Kind: string(resourceEvent.resourceKind), Name: resourceEvent.resourceName}
+	}
+	return domain.GetBaseEvent(ctx, object, resourceEvent.reason, resourceEvent.message, resourceEvent.details)
 }
 
 // GetResourceCreatedOrUpdatedSuccessEvent creates an event for successful resource creation or update
-func GetResourceCreatedOrUpdatedSuccessEvent(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, updates *domain.ResourceUpdatedDetails, log logrus.FieldLogger, annotations map[string]string) *domain.Event {
+func GetResourceCreatedOrUpdatedSuccessEvent(ctx context.Context, created bool, object domain.ObjectReference, updates *domain.ResourceUpdatedDetails, log logrus.FieldLogger, annotations map[string]string) *domain.Event {
 	if !created && (updates == nil || len(updates.UpdatedFields) == 0) {
 		return nil
 	}
@@ -89,22 +115,20 @@ func GetResourceCreatedOrUpdatedSuccessEvent(ctx context.Context, created bool, 
 	var event *domain.Event
 	if created {
 		event = getBaseEvent(ctx, resourceEvent{
-			resourceKind: resourceKind,
-			resourceName: resourceName,
-			reason:       domain.EventReasonResourceCreated,
-			message:      formatResourceActionMessage(resourceKind, "created", nil),
-			details:      details,
+			object:  object,
+			reason:  domain.EventReasonResourceCreated,
+			message: formatResourceActionMessage(object.Kind, "created", nil),
+			details: details,
 		})
 	} else {
 		updatedFieldsStr := strings.Join(lo.Map(updates.UpdatedFields, func(item domain.ResourceUpdatedDetailsUpdatedFields, _ int) string {
 			return string(item)
 		}), ", ")
 		event = getBaseEvent(ctx, resourceEvent{
-			resourceKind: resourceKind,
-			resourceName: resourceName,
-			reason:       domain.EventReasonResourceUpdated,
-			message:      formatResourceActionMessage(resourceKind, "updated", &updatedFieldsStr),
-			details:      details,
+			object:  object,
+			reason:  domain.EventReasonResourceUpdated,
+			message: formatResourceActionMessage(object.Kind, "updated", &updatedFieldsStr),
+			details: details,
 		})
 	}
 	event.Metadata.Annotations = &annotations
@@ -124,7 +148,7 @@ func GetDeviceEventFromUpdateDetails(ctx context.Context, resourceName string, u
 }
 
 // GetResourceCreatedOrUpdatedFailureEvent creates an event for failed resource creation or update
-func GetResourceCreatedOrUpdatedFailureEvent(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, status domain.Status, updatedDetails *domain.ResourceUpdatedDetails) *domain.Event {
+func GetResourceCreatedOrUpdatedFailureEvent(ctx context.Context, created bool, object domain.ObjectReference, status domain.Status, updatedDetails *domain.ResourceUpdatedDetails) *domain.Event {
 	// Ignore 4XX status codes
 	if status.Code >= 400 && status.Code < 500 {
 		return nil
@@ -132,42 +156,38 @@ func GetResourceCreatedOrUpdatedFailureEvent(ctx context.Context, created bool, 
 
 	if created {
 		return getBaseEvent(ctx, resourceEvent{
-			resourceKind: resourceKind,
-			resourceName: resourceName,
-			reason:       domain.EventReasonResourceCreationFailed,
-			message:      fmt.Sprintf(formatResourceActionFailedTemplate(resourceKind, "creation"), status.Message),
-			details:      convertUpdateDetails(updatedDetails),
+			object:  object,
+			reason:  domain.EventReasonResourceCreationFailed,
+			message: fmt.Sprintf(formatResourceActionFailedTemplate(object.Kind, "creation"), status.Message),
+			details: convertUpdateDetails(updatedDetails),
 		})
 	}
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: resourceKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceUpdateFailed,
-		message:      fmt.Sprintf(formatResourceActionFailedTemplate(resourceKind, "update"), status.Message),
-		details:      convertUpdateDetails(updatedDetails),
+		object:  object,
+		reason:  domain.EventReasonResourceUpdateFailed,
+		message: fmt.Sprintf(formatResourceActionFailedTemplate(object.Kind, "update"), status.Message),
+		details: convertUpdateDetails(updatedDetails),
 	})
 }
 
 // GetResourceDeletedFailureEvent creates an event for failed resource deletion
-func GetResourceDeletedFailureEvent(ctx context.Context, resourceKind domain.ResourceKind, resourceName string, status domain.Status) *domain.Event {
+func GetResourceDeletedFailureEvent(ctx context.Context, object domain.ObjectReference, status domain.Status) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: resourceKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceDeletionFailed,
-		message:      fmt.Sprintf(formatResourceActionFailedTemplate(resourceKind, "deletion"), status.Message),
-		details:      nil,
+		object:  object,
+		reason:  domain.EventReasonResourceDeletionFailed,
+		message: fmt.Sprintf(formatResourceActionFailedTemplate(object.Kind, "deletion"), status.Message),
+		details: nil,
 	})
 }
 
 // GetResourceDeletedSuccessEvent creates an event for successful resource deletion
-func GetResourceDeletedSuccessEvent(ctx context.Context, resourceKind domain.ResourceKind, resourceName string) *domain.Event {
+func GetResourceDeletedSuccessEvent(ctx context.Context, object domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: resourceKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceDeleted,
-		message:      formatResourceActionMessage(resourceKind, "deleted", nil),
-		details:      nil,
+		object:  object,
+		reason:  domain.EventReasonResourceDeleted,
+		message: formatResourceActionMessage(object.Kind, "deleted", nil),
+		details: nil,
 	})
 }
 
@@ -671,7 +691,7 @@ func GetRepositoryInaccessibleEvent(ctx context.Context, name string, errorMessa
 }
 
 // GetDependencyChangeDetectedEvent creates an event when the sync controller detects an upstream change.
-func GetDependencyChangeDetectedEvent(ctx context.Context, kind domain.ResourceKind, name, resourceKey, fingerprint string) *domain.Event {
+func GetDependencyChangeDetectedEvent(ctx context.Context, object domain.ObjectReference, resourceKey, fingerprint string) *domain.Event {
 	details := domain.DependencyChangeDetectedDetails{
 		DetailType:  domain.DependencyChangeDetected,
 		ResourceKey: resourceKey,
@@ -682,16 +702,15 @@ func GetDependencyChangeDetectedEvent(ctx context.Context, kind domain.ResourceK
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: kind,
-		resourceName: name,
-		reason:       domain.EventReasonDependencyChangeDetected,
-		message:      fmt.Sprintf("Dependency change detected for %s (fingerprint: %.8s).", resourceKey, fingerprint),
-		details:      &eventDetails,
+		object:  object,
+		reason:  domain.EventReasonDependencyChangeDetected,
+		message: fmt.Sprintf("Dependency change detected for %s (fingerprint: %.8s).", resourceKey, fingerprint),
+		details: &eventDetails,
 	})
 }
 
 // GetDependencySyncProbeFailedEvent creates an audit event when a dependency probe fails.
-func GetDependencySyncProbeFailedEvent(ctx context.Context, kind domain.ResourceKind, name, resourceKey, sanitizedError string) *domain.Event {
+func GetDependencySyncProbeFailedEvent(ctx context.Context, object domain.ObjectReference, resourceKey, sanitizedError string) *domain.Event {
 	details := domain.DependencySyncProbeFailedDetails{
 		DetailType:  domain.DependencySyncProbeFailedDT,
 		ResourceKey: resourceKey,
@@ -702,11 +721,10 @@ func GetDependencySyncProbeFailedEvent(ctx context.Context, kind domain.Resource
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: kind,
-		resourceName: name,
-		reason:       domain.EventReasonDependencySyncProbeFailed,
-		message:      fmt.Sprintf("Dependency probe failed for %s: %s.", resourceKey, sanitizedError),
-		details:      &eventDetails,
+		object:  object,
+		reason:  domain.EventReasonDependencySyncProbeFailed,
+		message: fmt.Sprintf("Dependency probe failed for %s: %s.", resourceKey, sanitizedError),
+		details: &eventDetails,
 	})
 }
 
@@ -734,22 +752,20 @@ func GetReferencedRepositoryUpdatedEvent(ctx context.Context, kind domain.Resour
 // Associates the event with a system-level resource using the System kind
 func GetSystemRestoredEvent(ctx context.Context, devicesUpdated int64) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.SystemKind,
-		resourceName: domain.SystemComponentDB,
-		reason:       domain.EventReasonSystemRestored,
-		message:      fmt.Sprintf("System restored successfully. Updated %d devices for post-restoration preparation.", devicesUpdated),
-		details:      nil,
+		object:  domain.ObjectReference{Kind: domain.SystemKind, Name: domain.SystemComponentDB},
+		reason:  domain.EventReasonSystemRestored,
+		message: fmt.Sprintf("System restored successfully. Updated %d devices for post-restoration preparation.", devicesUpdated),
+		details: nil,
 	})
 }
 
 // GetEncryptionMigrationStartedEvent creates a system-wide event when encryption migration begins for a key.
 func GetEncryptionMigrationStartedEvent(ctx context.Context, keyID string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.SystemKind,
-		resourceName: domain.SystemComponentEncryption,
-		reason:       domain.EventReasonEncryptionMigrationStarted,
-		message:      fmt.Sprintf("Encryption migration started for key %q.", keyID),
-		details:      nil,
+		object:  domain.ObjectReference{Kind: domain.SystemKind, Name: domain.SystemComponentEncryption},
+		reason:  domain.EventReasonEncryptionMigrationStarted,
+		message: fmt.Sprintf("Encryption migration started for key %q.", keyID),
+		details: nil,
 	})
 }
 
@@ -761,11 +777,10 @@ func GetEncryptionMigrationCompletedEvent(ctx context.Context, keyID string, ret
 		msg += fmt.Sprintf(" Previous keys no longer in use and safe to remove: %v.", retiredKeyIDs)
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.SystemKind,
-		resourceName: domain.SystemComponentEncryption,
-		reason:       domain.EventReasonEncryptionMigrationCompleted,
-		message:      msg,
-		details:      nil,
+		object:  domain.ObjectReference{Kind: domain.SystemKind, Name: domain.SystemComponentEncryption},
+		reason:  domain.EventReasonEncryptionMigrationCompleted,
+		message: msg,
+		details: nil,
 	})
 }
 
@@ -836,4 +851,30 @@ func SafeEventCallback(log logrus.FieldLogger, callback func()) {
 		}
 	}()
 	callback()
+}
+
+// Legacy constructors keep callers that move in a later PR compiling while
+// their events still carry the object reference.
+func GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, updates *domain.ResourceUpdatedDetails, log logrus.FieldLogger, annotations map[string]string) *domain.Event {
+	return GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName}, updates, log, annotations)
+}
+
+func GetResourceCreatedOrUpdatedFailureEventLegacy(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, status domain.Status, updatedDetails *domain.ResourceUpdatedDetails) *domain.Event {
+	return GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName}, status, updatedDetails)
+}
+
+func GetResourceDeletedSuccessEventLegacy(ctx context.Context, resourceKind domain.ResourceKind, resourceName string) *domain.Event {
+	return GetResourceDeletedSuccessEvent(ctx, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName})
+}
+
+func GetResourceDeletedFailureEventLegacy(ctx context.Context, resourceKind domain.ResourceKind, resourceName string, status domain.Status) *domain.Event {
+	return GetResourceDeletedFailureEvent(ctx, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName}, status)
+}
+
+func GetDependencyChangeDetectedEventLegacy(ctx context.Context, resourceKind domain.ResourceKind, resourceName, resourceKey, fingerprint string) *domain.Event {
+	return GetDependencyChangeDetectedEvent(ctx, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName}, resourceKey, fingerprint)
+}
+
+func GetDependencySyncProbeFailedEventLegacy(ctx context.Context, resourceKind domain.ResourceKind, resourceName, resourceKey, sanitizedError string) *domain.Event {
+	return GetDependencySyncProbeFailedEvent(ctx, domain.ObjectReference{Kind: string(resourceKind), Name: resourceName}, resourceKey, sanitizedError)
 }

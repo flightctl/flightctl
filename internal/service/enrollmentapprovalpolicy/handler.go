@@ -158,7 +158,7 @@ func (handler *ServiceHandler) updatedEvent(ctx context.Context, orgID uuid.UUID
 			metadata = previous.Metadata
 		}
 		details := common.ComputeResourceUpdatedDetails(metadata, result.Metadata)
-		handler.events.CreateEvent(ctx, orgID, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.EnrollmentApprovalPolicyKind, *result.Metadata.Name, details, handler.log, nil))
+		handler.events.CreateEvent(ctx, orgID, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.EnrollmentApprovalPolicyKind, *result.Metadata.Name, details, handler.log, nil))
 	})
 }
 

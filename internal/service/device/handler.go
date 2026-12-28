@@ -2129,7 +2129,7 @@ func (h *DeviceServiceHandler) diffAndEmitConditionEvents(ctx context.Context, o
 		updates := &domain.ResourceUpdatedDetails{
 			UpdatedFields: []domain.ResourceUpdatedDetailsUpdatedFields{domain.UpdatedFieldEnrollmentHooksCondition},
 		}
-		event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, domain.DeviceKind,
+		event := common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, false, domain.DeviceKind,
 			lo.FromPtr(device.Metadata.Name), updates, h.log, lo.FromPtr(device.Metadata.Annotations))
 		if event != nil {
 			h.events.CreateEvent(ctx, orgId, event)

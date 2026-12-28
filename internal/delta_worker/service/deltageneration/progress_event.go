@@ -36,7 +36,7 @@ func DeltaGenerationProgressEvent(ctx context.Context, prepare model.DeltaPrepar
 	if err := eventDetails.FromDeltaGenerationProgressDetails(details); err != nil {
 		return nil, err
 	}
-	event := domain.GetBaseEvent(ctx, domain.ResourceKind(prepare.Kind), prepare.Name, reasonForGenerationStatus(status), progressMessage(key, status, phase), &eventDetails)
+	event := domain.GetBaseEventLegacy(ctx, domain.ResourceKind(prepare.Kind), prepare.Name, reasonForGenerationStatus(status), progressMessage(key, status, phase), &eventDetails)
 	event.Source.Component = progressSource
 	event.Actor = progressActor
 	return event, nil

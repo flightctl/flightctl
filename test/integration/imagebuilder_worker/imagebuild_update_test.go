@@ -280,8 +280,7 @@ var _ = Describe("ImageBuild Update Integration Tests", func() {
 	createImageBuildUpdateEvent := func(imageBuildName string) worker_client.EventWithOrgId {
 		event := domain.GetBaseEvent(
 			ctx,
-			domain.ResourceKind(string(apiimagebuilder.ResourceKindImageBuild)),
-			imageBuildName,
+			domain.ObjectReference{Kind: string(apiimagebuilder.ResourceKindImageBuild), Name: imageBuildName},
 			domain.EventReasonResourceUpdated,
 			"ImageBuild status was updated successfully.",
 			nil,

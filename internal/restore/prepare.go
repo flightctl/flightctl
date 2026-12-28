@@ -75,8 +75,7 @@ func PrepareDevices(ctx context.Context, rs *RestoreStore, kv kvstore.KVStore, l
 		devicesUpdated, enrollmentRequestsUpdated, awaitingReconnectionKeysAdded, len(organizations))
 
 	event := domain.GetBaseEvent(ctx,
-		domain.SystemKind,
-		domain.SystemComponentDB,
+		domain.ObjectReference{Kind: domain.SystemKind, Name: domain.SystemComponentDB},
 		domain.EventReasonSystemRestored,
 		fmt.Sprintf("System restored successfully. Updated %d devices for post-restoration preparation.", devicesUpdated),
 		nil,

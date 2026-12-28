@@ -49,7 +49,7 @@ func NewCertificateSigningRequestFromApiResource(resource *domain.CertificateSig
 		}
 		resourceVersion = &i
 	}
-	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	ownerUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, fmt.Errorf("invalid owner UID: %w", err)
 	}

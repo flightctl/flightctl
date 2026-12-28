@@ -81,8 +81,7 @@ func (c *Consumer) enqueuePromotionsForBuild(ctx context.Context, orgID uuid.UUI
 		}
 		event := coredomain.GetBaseEvent(
 			ctx,
-			coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)),
-			promotionName,
+			coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)), &promotions[i].Metadata),
 			coredomain.EventReasonResourceUpdated,
 			fmt.Sprintf("%s is pending re-evaluation.", string(domain.ResourceKindImagePromotion)),
 			nil,

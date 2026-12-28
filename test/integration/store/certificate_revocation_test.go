@@ -208,7 +208,7 @@ var _ = Describe("CSR revocation mutations", func() {
 			if revokeErr != nil {
 				return revokeErr
 			}
-			if eventErr := events.Create(txCtx, suite.OrgID, domain.GetBaseEvent(txCtx, domain.CertificateSigningRequestKind, *created.Metadata.Name, domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)); eventErr != nil {
+			if eventErr := events.Create(txCtx, suite.OrgID, domain.GetBaseEventLegacy(txCtx, domain.CertificateSigningRequestKind, *created.Metadata.Name, domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)); eventErr != nil {
 				return eventErr
 			}
 			return errors.New("rollback")

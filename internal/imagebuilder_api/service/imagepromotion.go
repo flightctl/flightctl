@@ -234,8 +234,7 @@ func (s *imagePromotionService) enqueuePromotionEvent(ctx context.Context, orgId
 
 	event := common.GetResourceCreatedOrUpdatedSuccessEvent(
 		ctx, isCreate,
-		coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)),
-		*promotion.Metadata.Name, nil, s.log, nil,
+		coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImagePromotion)), &promotion.Metadata), nil, s.log, nil,
 	)
 	if event == nil {
 		return

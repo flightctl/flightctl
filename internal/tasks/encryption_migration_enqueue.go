@@ -65,8 +65,7 @@ func EnqueueEncryptionMigration(ctx context.Context, publisher queues.QueueProdu
 	}
 	event := domain.GetBaseEvent(
 		ctx,
-		domain.ResourceKind(kind),
-		encryptionMigrationResourceName,
+		domain.ObjectReference{Kind: kind, Name: encryptionMigrationResourceName},
 		EventReasonEncryptionMigrationBatch,
 		fmt.Sprintf("Run encryption migration batch for %s org %s", kind, orgID),
 		nil,

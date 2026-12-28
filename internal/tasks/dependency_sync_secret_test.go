@@ -148,16 +148,17 @@ func TestDependencySyncSecret_Reconcile(t *testing.T) {
 		mockEventSvc := eventservice.NewMockService(ctrl)
 		mockSyncStateSvc := syncstateservice.NewMockService(ctrl)
 
+		fleetUID, deviceUID := uuid.New(), uuid.New()
 		refs := []model.SecretDependencyRef{
-			{OrgID: orgId, FleetName: "fleet-a", DeviceName: "", Fingerprint: lo.ToPtr("500")},
-			{OrgID: orgId, FleetName: "fleet-a", DeviceName: "device-x", Fingerprint: lo.ToPtr("500")},
+			{OrgID: orgId, FleetName: "fleet-a", FleetUID: &fleetUID, DeviceName: "", Fingerprint: lo.ToPtr("500")},
+			{OrgID: orgId, FleetName: "fleet-a", FleetUID: &fleetUID, DeviceName: "device-x", DeviceUID: &deviceUID, Fingerprint: lo.ToPtr("500")},
 		}
 		mockDependencyRefSvc.EXPECT().ListSecretDependencyTargets(gomock.Any(), "prod", "db-creds", "501").Return(refs, statusOK)
 		mockSyncStateSvc.EXPECT().SetSyncState(gomock.Any(), uuid.Nil, gomock.Any()).Return(statusOK)
 
-		var events []emittedEvent
+		var objects []domain.ObjectReference
 		mockEventSvc.EXPECT().CreateEvent(gomock.Any(), orgId, gomock.Any()).Times(2).Do(func(_ context.Context, _ uuid.UUID, event *domain.Event) {
-			events = append(events, emittedEvent{kind: event.InvolvedObject.Kind, name: event.InvolvedObject.Name})
+			objects = append(objects, event.InvolvedObject)
 		})
 
 		d := &DependencySyncSecret{
@@ -166,11 +167,10 @@ func TestDependencySyncSecret_Reconcile(t *testing.T) {
 		}
 		d.reconcile(ctx, "prod", "db-creds", "501")
 
-		require.Len(t, events, 2)
-		assert.Equal(t, string(domain.FleetKind), events[0].kind)
-		assert.Equal(t, "fleet-a", events[0].name)
-		assert.Equal(t, string(domain.DeviceKind), events[1].kind)
-		assert.Equal(t, "device-x", events[1].name)
+		require.Equal(t, []domain.ObjectReference{
+			{Kind: domain.FleetKind, Name: "fleet-a", Uid: lo.ToPtr(fleetUID.String())},
+			{Kind: domain.DeviceKind, Name: "device-x", Uid: lo.ToPtr(deviceUID.String())},
+		}, objects)
 	})
 
 	t.Run("When no refs match it should be a no-op", func(t *testing.T) {
