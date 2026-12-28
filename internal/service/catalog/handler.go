@@ -218,6 +218,10 @@ func (h *ServiceHandler) GetCatalogStatus(ctx context.Context, orgId uuid.UUID, 
 }
 
 func (h *ServiceHandler) ReplaceCatalogStatus(ctx context.Context, orgId uuid.UUID, name string, catalog domain.Catalog) (*domain.Catalog, domain.Status) {
+	// UID fields are read-only. Ignore values echoed back by clients so they do not
+	// reach the store conversion, which parses them.
+	catalog.Metadata.Uid = nil
+	catalog.Metadata.OwnerUid = nil
 	if errs := catalog.Validate(); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
 	}

@@ -880,6 +880,11 @@ func clearAgentOwnedStatusFields(device *domain.Device, agentWrite bool) {
 }
 
 func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uuid.UUID, name string, incomingDevice domain.Device, refreshLastSeen bool) (*domain.Device, domain.Status) {
+	// UID fields are read-only. Ignore values echoed back by clients so they do not
+	// reach the store conversion, which parses them. Keep annotations: the agent
+	// reports its rendered version there.
+	incomingDevice.Metadata.Uid = nil
+	incomingDevice.Metadata.OwnerUid = nil
 	if errs := validateDeviceStatus(&incomingDevice); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
 	}

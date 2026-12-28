@@ -962,6 +962,19 @@ func TestReplaceCatalogStatus(t *testing.T) {
 		require.Empty(t, fakeEvents.created)
 	})
 
+	t.Run("When the request echoes read-only UID fields it should ignore them", func(t *testing.T) {
+		h, fakeStore, _ := newTestHandler()
+		catalog := createTestCatalog("c1", nil)
+		catalog.Metadata.Uid = lo.ToPtr("11111111-1111-1111-1111-111111111111")
+		catalog.Metadata.OwnerUid = lo.ToPtr("not-a-uid")
+		fakeStore.catalogs["c1"] = &catalog
+
+		_, status := h.ReplaceCatalogStatus(context.Background(), uuid.New(), "c1", catalog)
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Nil(t, fakeStore.catalogs["c1"].Metadata.Uid)
+		require.Nil(t, fakeStore.catalogs["c1"].Metadata.OwnerUid)
+	})
+
 	t.Run("When the name in the path does not match metadata.name it should return a bad-request status", func(t *testing.T) {
 		h, _, _ := newTestHandler()
 		catalog := createTestCatalog("c1", nil)

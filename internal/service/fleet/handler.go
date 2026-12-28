@@ -319,6 +319,10 @@ func (h *ServiceHandler) GetFleetStatus(ctx context.Context, orgId uuid.UUID, na
 }
 
 func (h *ServiceHandler) ReplaceFleetStatus(ctx context.Context, orgId uuid.UUID, name string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
+	// UID fields are read-only. Ignore values echoed back by clients so they do not
+	// reach the store conversion, which parses them.
+	fleet.Metadata.Uid = nil
+	fleet.Metadata.OwnerUid = nil
 	result, _, err := h.store.UpdateStatus(ctx, orgId, &fleet)
 	return result, common.StoreErrorToApiStatus(err, false, domain.FleetKind, &name)
 }

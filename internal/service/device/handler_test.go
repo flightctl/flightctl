@@ -1885,6 +1885,29 @@ func TestReplaceDeviceStatus(t *testing.T) {
 		require.NotNil(t, result)
 	})
 
+	t.Run("When the request echoes read-only UID fields it should ignore them", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		ctx := context.Background()
+		orgId := uuid.New()
+		_, err := st.device.Create(ctx, orgId, &domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+			Spec:     &domain.DeviceSpec{},
+			Status:   lo.ToPtr(domain.NewDeviceStatus()),
+		}, nil)
+		require.NoError(t, err)
+
+		incoming := domain.Device{
+			Metadata: domain.ObjectMeta{
+				Name:     lo.ToPtr("foo"),
+				Uid:      lo.ToPtr("11111111-1111-1111-1111-111111111111"),
+				OwnerUid: lo.ToPtr("not-a-uid"),
+			},
+			Status: lo.ToPtr(domain.NewDeviceStatus()),
+		}
+		_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", incoming, false)
+		require.Equal(t, int32(http.StatusOK), status.Code)
+	})
+
 	tests := []struct {
 		name       string
 		conditions []domain.Condition
