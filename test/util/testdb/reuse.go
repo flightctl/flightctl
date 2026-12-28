@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 	"time"
 
@@ -42,8 +41,8 @@ type databasePool struct {
 	idle   []*pooledDatabase
 	inUse  map[string]*pooledDatabase
 	closed bool
-	// schemas is a gorm.Config that carries GORM's parsed model schemas and nothing else.
-	schemas gorm.Config
+	// schemas shares GORM's parsed model schemas between the handles of all specs.
+	schemas store.InitOption
 }
 
 // pooledDatabase is a clone of the template with reuse.sql installed.
@@ -52,7 +51,7 @@ type pooledDatabase struct {
 	// admin is connected to this database.
 	admin *pgx.Conn
 	// connections are those of the application user.
-	connections *keptConnections
+	connections keptConnections
 }
 
 var (
@@ -71,7 +70,7 @@ func activePool() *databasePool {
 // their state in the migrated template. It drops the database instead, as it does without
 // ReuseDatabases, when the spec changed the schema, left a connection open or wrote a lot of data.
 //
-// It applies to databases created with store.InitDBForTest and no name prefix.
+// It applies to databases created without a name prefix.
 //
 // Do not use it in suites that treat the database as a whole, such as dump and restore tests.
 //
@@ -95,30 +94,24 @@ func ReuseDatabases() func() error {
 	return p.close
 }
 
-// serves reports whether the pool can provide the database that these CreateTestDB arguments
-// describe.
-func (p *databasePool) serves(prefix string, initDB InitDBFunc) bool {
-	return prefix == "" && reflect.ValueOf(initDB).Pointer() == reflect.ValueOf(store.InitDBForTest).Pointer()
-}
-
-// open does what store.InitDBForTest does, but on the kept connections of the named database,
-// which take has returned.
-func (p *databasePool) open(cfg *config.Config, log *logrus.Logger, name string) (*gorm.DB, error) {
+// options makes initDB use the kept connections of the named database, which take has returned.
+func (p *databasePool) options(name string) []store.InitOption {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	db, err := store.InitDBForTestOn(cfg, log, p.inUse[name].connections.open(), p.schemas)
-	if err != nil {
-		return nil, err
+	opts := []store.InitOption{store.WithConnect(p.inUse[name].connections.open)}
+	if p.schemas != nil {
+		opts = append(opts, p.schemas)
 	}
-	// Copying the whole Config is the only way to share the schema cache, which is unexported.
-	// The exported fields are cleared, and gorm.Open always creates new callbacks, so nothing
-	// that a spec registers on its handle reaches another spec.
-	p.schemas = *db.Config
-	p.schemas.ClauseBuilders = nil
-	p.schemas.ConnPool = nil
-	p.schemas.Dialector = nil
-	p.schemas.Plugins = nil
-	return db, nil
+	return opts
+}
+
+// shareSchemas makes the databases opened after db parse only the models that are new to them.
+func (p *databasePool) shareSchemas(db *gorm.DB) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.schemas == nil {
+		p.schemas = store.WithSchemasOf(db)
+	}
 }
 
 // take returns the name of a database whose content equals the migrated template.
@@ -168,11 +161,7 @@ func (p *databasePool) create(ctx context.Context) (*pooledDatabase, error) {
 		if _, err := conn.Exec(ctx, `SET session_replication_role = replica`); err != nil {
 			return fmt.Errorf("preparing %s for reuse: %w", db.name, err)
 		}
-		cfg = config.NewDefault()
-		*cfg.Database = *p.cfg.Database
-		cfg.Database.Name = db.name
-		db.connections, err = newKeptConnections(connectionString(cfg))
-		return err
+		return nil
 	}()
 	if err != nil {
 		return nil, errors.Join(err, p.drop(ctx, db))
@@ -240,9 +229,7 @@ func (db *pooledDatabase) reset(ctx context.Context) (string, error) {
 }
 
 func (p *databasePool) drop(ctx context.Context, db *pooledDatabase) error {
-	if db.connections != nil {
-		db.connections.close()
-	}
+	db.connections.close()
 	if db.admin != nil {
 		// The database is dropped with FORCE, so a failed close changes nothing.
 		_ = db.admin.Close(ctx)

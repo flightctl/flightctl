@@ -35,7 +35,7 @@ var _ = Describe("SyncStateStore", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		syncStateStore = syncstatestore.NewSyncStateStore(db, log.WithField("pkg", "syncstate-store"))
 		organizationStore = organizationstore.NewOrganizationStore(db)

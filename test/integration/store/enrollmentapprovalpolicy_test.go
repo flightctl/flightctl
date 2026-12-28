@@ -44,7 +44,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		ctx, cancel = context.WithTimeout(testutil.StartSpecTracerForGinkgo(suiteCtx), 15*time.Second)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		orgID = uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), orgID)).To(Succeed())
@@ -71,7 +71,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		return result, err
 	}
 	DescribeTable("When migrating pre-constraint policies it should preserve stored bindings and accounting", func(orphan bool) {
-		migrationDB, err := store.InitMigrationDBForTest(cfg, log)
+		migrationDB, err := store.InitMigrationDB(cfg, log)
 		Expect(err).NotTo(HaveOccurred())
 		defer testdb.CloseDB(migrationDB)
 		ddl := migrationDB.WithContext(store.WithBypassSpanCheck(ctx))
@@ -222,7 +222,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 			}
 		}
 		// Verify the stored column even for legacy rows whose JSON has drifted.
-		migrationDB, err := store.InitMigrationDBForTest(cfg, log)
+		migrationDB, err := store.InitMigrationDB(cfg, log)
 		Expect(err).NotTo(HaveOccurred())
 		defer testdb.CloseDB(migrationDB)
 		ddl := migrationDB.WithContext(store.WithBypassSpanCheck(ctx))

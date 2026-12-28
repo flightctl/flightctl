@@ -29,27 +29,21 @@ var errLeaseEnded = errors.New("the test database was returned with DeleteTestDB
 // Each spec gets its own sql.DB, so whatever a spec leaves running fails once DeleteTestDB has
 // closed that sql.DB, the same as with a dropped database.
 type keptConnections struct {
-	connector driver.Connector
-
 	mu   sync.Mutex
 	idle []*stdlib.Conn
 	// lease counts the specs that have used the database.
 	lease int
 }
 
-func newKeptConnections(dsn string) (*keptConnections, error) {
+// open returns a sql.DB for the next spec. dsn must be the same for every spec.
+func (k *keptConnections) open(dsn string) (*sql.DB, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &keptConnections{connector: stdlib.GetConnector(*cfg)}, nil
-}
-
-// open returns a sql.DB for the next spec.
-func (k *keptConnections) open() *sql.DB {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return sql.OpenDB(&leasedConnector{kept: k, lease: k.lease})
+	return sql.OpenDB(&leasedConnector{Connector: stdlib.GetConnector(*cfg), kept: k, lease: k.lease}), nil
 }
 
 // endLease stops connections the current spec still holds from being kept, and returns the
@@ -124,12 +118,12 @@ func resetConnection(conn *pgx.Conn) error {
 	return err
 }
 
+// leasedConnector uses a kept connection if there is one, and otherwise opens a new one.
 type leasedConnector struct {
+	driver.Connector
 	kept  *keptConnections
 	lease int
 }
-
-func (c *leasedConnector) Driver() driver.Driver { return c.kept.connector.Driver() }
 
 func (c *leasedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.kept.take(c.lease)
@@ -137,7 +131,7 @@ func (c *leasedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, err
 	}
 	if conn == nil {
-		opened, err := c.kept.connector.Connect(ctx)
+		opened, err := c.Connector.Connect(ctx)
 		if err != nil {
 			return nil, err
 		}

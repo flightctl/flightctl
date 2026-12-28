@@ -25,40 +25,48 @@ import (
 	"gorm.io/plugin/prometheus"
 )
 
-func InitDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, initOptions{metricsServer: true})
+// InitDB opens the configured database as the application user.
+func InitDB(cfg *config.Config, log *logrus.Logger, opts ...InitOption) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, opts)
 }
 
-func InitMigrationDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, initOptions{metricsServer: true})
+// InitMigrationDB opens the configured database as the migration user.
+func InitMigrationDB(cfg *config.Config, log *logrus.Logger, opts ...InitOption) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, opts)
 }
 
-// InitDBForTest is InitDB without the Prometheus metrics server. Integration tests create many
-// databases per process, but the server can bind its fixed port only once and is not exercised
-// by those tests.
-func InitDBForTest(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, initOptions{})
-}
+// InitOption changes how InitDB and InitMigrationDB open a database. The services use none.
+type InitOption func(*initOptions)
 
-// InitDBForTestOn is InitDBForTest on conn, which must be connected to cfg.Database as its user.
-// base may carry the parsed model schemas of an earlier handle, see testdb.ReuseDatabases.
-func InitDBForTestOn(cfg *config.Config, log *logrus.Logger, conn *sql.DB, base gorm.Config) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, initOptions{conn: conn, gormConfig: base})
-}
-
-// InitMigrationDBForTest is InitMigrationDB without the Prometheus metrics server.
-func InitMigrationDBForTest(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, initOptions{})
-}
-
-// initOptions holds what differs between the exported Init functions.
 type initOptions struct {
-	// metricsServer starts the Prometheus server for connection metrics.
-	metricsServer bool
-	// conn is used instead of connecting to the configured database.
-	conn *sql.DB
-	// gormConfig is the configuration that initDBWithUser completes.
-	gormConfig gorm.Config
+	withoutMetricsServer bool
+	connect              func(dsn string) (*sql.DB, error)
+	gormConfig           gorm.Config
+}
+
+// WithoutMetricsServer does not export connection metrics. The metrics server listens on a fixed
+// port and is never stopped, so it suits only a process that opens one database.
+func WithoutMetricsServer() InitOption {
+	return func(o *initOptions) { o.withoutMetricsServer = true }
+}
+
+// WithConnect uses the connections that connect returns for the connection string of the
+// configured database, instead of opening new ones.
+func WithConnect(connect func(dsn string) (*sql.DB, error)) InitOption {
+	return func(o *initOptions) { o.connect = connect }
+}
+
+// WithSchemasOf shares the model schemas that db has parsed, or parses later. Nothing else of db
+// is shared.
+func WithSchemasOf(db *gorm.DB) InitOption {
+	// Copying the whole Config is the only way to share the schema cache, which is unexported.
+	// gorm.Open always creates new callbacks.
+	shared := *db.Config
+	shared.ClauseBuilders = nil
+	shared.ConnPool = nil
+	shared.Dialector = nil
+	shared.Plugins = nil
+	return func(o *initOptions) { o.gormConfig = shared }
 }
 
 // CheckHealth verifies database connectivity and basic read capability. It depends only on
@@ -92,7 +100,11 @@ func (h *DBHealthChecker) CheckHealth(ctx context.Context) error {
 	return CheckHealth(ctx, h.DB)
 }
 
-func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString, opts initOptions) (*gorm.DB, error) {
+func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString, options []InitOption) (*gorm.DB, error) {
+	var opts initOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	var dia gorm.Dialector
 
 	if cfg.Database.Type != "pgsql" {
@@ -102,8 +114,12 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 	}
 	dsn := createDSN(cfg, user, password)
 	baseDia := postgres.Open(dsn)
-	if opts.conn != nil {
-		baseDia = postgres.New(postgres.Config{Conn: opts.conn})
+	if opts.connect != nil {
+		conn, err := opts.connect(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect database: %w", err)
+		}
+		baseDia = postgres.New(postgres.Config{Conn: conn})
 	}
 
 	// Wrap the dialector to intercept error translation
@@ -145,7 +161,7 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	if opts.metricsServer {
+	if !opts.withoutMetricsServer {
 		// TODO: Make exposing DB metrics optional
 		err = newDB.Use(prometheus.New(prometheus.Config{
 			DBName:          cfg.Database.Name,

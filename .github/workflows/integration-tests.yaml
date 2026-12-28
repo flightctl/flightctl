@@ -35,6 +35,7 @@ jobs:
             .spelling
             README.md
             docs/**
+            .github/**
             examples/**
             packaging/rpm/**
 
@@ -59,34 +60,10 @@ jobs:
           go_cache: 'false'
           minimal: 'true'
 
-      # Only a head start: a stale tag here costs time, not correctness. Pull into the
-      # runtime the tests use (rootless Podman on the stock runner).
-      - name: Pull common images in the background
-        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
-        run: |
-          # Match test/harness/containers/docker_host.go, which picks the runtime from
-          # DOCKER_HOST when set and otherwise from the first available socket.
-          runtime=docker
-          if [ -n "${DOCKER_HOST:-}" ]; then
-            case "${DOCKER_HOST}" in *podman*) runtime=podman ;; esac
-          else
-            uid="$(id -u)"
-            for socket in "${XDG_RUNTIME_DIR:-/run/user/${uid}}/podman/podman.sock" \
-                "/run/user/${uid}/podman/podman.sock" \
-                "${HOME}/.local/share/containers/podman/machine/podman.sock"; do
-              if [ -S "${socket}" ]; then runtime=podman; break; fi
-            done
-            if [ "${runtime}" = docker ] && [ ! -S /var/run/docker.sock ] && [ -S /run/podman/podman.sock ]; then
-              runtime=podman
-            fi
-          fi
-          for image in library/postgres:16-alpine library/redis:7-alpine prom/alertmanager:v0.27.0; do
-            nohup "${runtime}" pull -q "docker.io/${image}" >/dev/null 2>&1 &
-          done
-
       - name: Running integration tests
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
-        run: make integration-test INTEGRATION_PROCS=4
+        run: |
+          make integration-test INTEGRATION_PROCS=4
         env:
           DISABLE_FIPS: true
 
@@ -97,7 +74,6 @@ jobs:
           name: junit-integration-test
           path: reports/junit_integration_test.xml
           if-no-files-found: ignore
-          retention-days: 1
 
       - name: Save Go cache
         if: always() && steps.changed-files.outputs.any_changed == 'true' && github.ref == 'refs/heads/main'

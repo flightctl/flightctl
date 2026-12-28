@@ -93,7 +93,7 @@ var _ = Describe("Alert Exporter", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		checkpointStore := checkpointstore.NewCheckpointStore(db, log.WithField("pkg", "checkpoint-store"))
 		organizationStore := organizationstore.NewOrganizationStore(db)

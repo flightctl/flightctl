@@ -86,7 +86,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		log = logrus.New()
 		var name string
 		var err error
-		cfg, name, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, name, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, name)).To(Succeed()) })
 		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)

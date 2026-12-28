@@ -136,7 +136,7 @@ var _ = Describe("DeviceStore create", func() {
 		log = flightlog.InitLogs()
 		numDevices = 3
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		devStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
 		organizationStore = organizationstore.NewOrganizationStore(db)
@@ -3643,7 +3643,7 @@ var _ = Describe("DeviceStore Mutate WithTimestamp status integrity", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		devStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
 		organizationStore := organizationstore.NewOrganizationStore(db)

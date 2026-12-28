@@ -77,7 +77,7 @@ var _ = Describe("Requeue Integration Tests", func() {
 
 		// Use testdb.CreateTestDB which includes organizations table
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", flightctlstore.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", flightctlstore.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		organizationStore = organizationstore.NewOrganizationStore(db)
 		repositoryStore = repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))

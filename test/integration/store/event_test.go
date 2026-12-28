@@ -38,7 +38,7 @@ var _ = Describe("EventStore Integration Tests", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		eventStore = eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		organizationStore := organizationstore.NewOrganizationStore(db)

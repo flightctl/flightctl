@@ -252,7 +252,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	serverLog.SetOutput(os.Stdout)
 
 	// create store using template cloning (faster than running migrations)
-	dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDBForTest)
+	dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDB)
 	if err != nil {
 		return nil, fmt.Errorf("NewTestHarness: CreateTestDB: %w", err)
 	}

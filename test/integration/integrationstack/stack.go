@@ -623,12 +623,6 @@ func RunMigrations(ctx context.Context) error {
 	return runMigrations(ctx)
 }
 
-// RunMigrationsWithLock is kept for callers of the old helper. RunMigrations now takes the
-// stack lock itself.
-func RunMigrationsWithLock(ctx context.Context) error {
-	return RunMigrations(ctx)
-}
-
 func runMigrations(ctx context.Context) error {
 	// Never use a previously verified endpoint here: EnsureRunning may just have replaced
 	// the stack, and the state file is updated only after migrations finish.
@@ -748,7 +742,7 @@ func runMigrate(ctx context.Context, host string, port uint, migrationUser, migr
 
 	log := logrus.StandardLogger()
 
-	migrationDB, err := store.InitMigrationDBForTest(cfg, log)
+	migrationDB, err := store.InitMigrationDB(cfg, log, store.WithoutMetricsServer())
 	if err != nil {
 		return fmt.Errorf("initializing migration database: %w", err)
 	}

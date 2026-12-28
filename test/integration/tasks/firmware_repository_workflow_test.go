@@ -130,7 +130,7 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		orgId = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		otherOrgId = uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), otherOrgId)).To(Succeed())

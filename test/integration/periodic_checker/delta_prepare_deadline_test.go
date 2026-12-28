@@ -56,7 +56,7 @@ var _ = Describe("Delta prepare deadline poll", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log := flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		prepareStore = deltapreparestore.NewStore(db, log.WithField("pkg", "delta-prepare-store"))
 		generationStore = deltastore.NewStore(db, log.WithField("pkg", "delta-generation-store"))

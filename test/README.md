@@ -101,6 +101,7 @@ make integration-test
 | `INTEGRATION_GINKGO_FOCUS` | (none) | Ginkgo focus regex to run specific tests (e.g., `"should create device"`). |
 | `TESTS` | (none) | Alternative to `INTEGRATION_GINKGO_FOCUS` for focus regex. |
 | `RACE` | `1` | Set to `0` to run without the race detector. Uses much less CPU and memory; CI keeps it on. |
+| `FLIGHTCTL_INTEGRATION_STACK_NAME` | `flightctl-integration` | Name prefix of the shared containers. Set a different one in each checkout to run them at the same time. |
 | `KEEP_INTEGRATION_STACK` | `0` | Set to `1` to keep containers running after tests (useful for debugging). |
 
 Examples:

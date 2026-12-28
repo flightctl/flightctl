@@ -121,13 +121,6 @@ $(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
 .PHONY: build-integration-preflight
 build-integration-preflight: $(BIN_PREFLIGHT)
 
-# Compile everything "make integration-test" needs without running it.
-.PHONY: build-integration-tests
-build-integration-tests: $(BIN_PREFLIGHT)
-	go install github.com/onsi/ginkgo/v2/ginkgo
-	mkdir -p "$(INTEGRATION_BIN_DIR)"
-	$(INTEGRATION_COMPILE) $(GO_INTEGRATIONTEST_DIRS)
-
 # Start integration testcontainers (Postgres, Alertmanager, Redis) and run migrations.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
 start-integration-services: $(BIN_PREFLIGHT)

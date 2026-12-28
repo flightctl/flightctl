@@ -414,7 +414,7 @@ var _ = Describe("Rollout batch sequence test", func() {
 		ctx = util.WithOrganizationID(ctx, store.NullOrgId)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))

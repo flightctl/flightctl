@@ -43,7 +43,7 @@ var _ = Describe("Updater catalog persistence", func() {
 	BeforeEach(func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, flightlog.InitLogs(), "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, flightlog.InitLogs(), "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		catalog, err = updaterstore.NewStore(db)
 		Expect(err).NotTo(HaveOccurred())
@@ -334,7 +334,7 @@ var _ = Describe("Updater catalog persistence", func() {
 	})
 
 	It("When outbox persistence fails it should roll back bindings and accepted revision", func() {
-		adminDB, err := store.InitMigrationDBForTest(cfg, flightlog.InitLogs())
+		adminDB, err := store.InitMigrationDB(cfg, flightlog.InitLogs())
 		Expect(err).NotTo(HaveOccurred())
 		sqlDB, err := adminDB.DB()
 		Expect(err).NotTo(HaveOccurred())

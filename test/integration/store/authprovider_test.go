@@ -39,7 +39,7 @@ var _ = Describe("AuthProviderStore", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		authStore = authproviderstore.NewAuthProviderStore(db, log.WithField("pkg", "authprovider-store"))
 		organizationStore = organizationstore.NewOrganizationStore(db)

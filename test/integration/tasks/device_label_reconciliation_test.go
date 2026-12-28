@@ -99,7 +99,7 @@ var _ = Describe("Device label reconciliation worker", func() {
 		orgID = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))

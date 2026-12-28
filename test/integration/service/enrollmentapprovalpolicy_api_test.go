@@ -115,7 +115,7 @@ func (validate policyValidatorFunc) ValidateExpression(ctx context.Context, expr
 
 func policyWriteAbortProbe(ctx context.Context, suite *ServiceTestSuite, sqlState string) *gorm.DB {
 	Expect(sqlState).To(BeElementOf("40001", "40P01", "08006"))
-	migrationDB, err := store.InitMigrationDBForTest(suite.cfg, suite.Log)
+	migrationDB, err := store.InitMigrationDB(suite.cfg, suite.Log)
 	Expect(err).NotTo(HaveOccurred())
 	ddl := migrationDB.WithContext(store.WithBypassSpanCheck(ctx))
 	Expect(ddl.Exec(`CREATE SEQUENCE policy_retry_probe`).Error).To(Succeed())

@@ -21,7 +21,15 @@ DECLARE
 	seq record;
 	seeded boolean;
 	body text := '';
+	other text;
 BEGIN
+	SELECT format('%I.%I', n.nspname, c.relname) INTO other
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p', 'S') AND n.nspname NOT IN ('public', 'testdb', 'information_schema')
+			AND n.nspname NOT LIKE 'pg\_%' LIMIT 1;
+	IF FOUND THEN
+		RAISE EXCEPTION 'testdb.reset() covers only the public schema, but migrations created %', other;
+	END IF;
 	FOR tbl IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename LOOP
 		EXECUTE format('SELECT EXISTS (SELECT FROM public.%I)', tbl) INTO seeded;
 		IF NOT seeded THEN

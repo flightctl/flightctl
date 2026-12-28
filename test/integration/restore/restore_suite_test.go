@@ -100,7 +100,7 @@ func (s *RestoreTestSuite) Setup() {
 	s.Log = testutil.InitLogsWithDebug()
 
 	var err error
-	s.cfg, s.dbName, s.DB, err = testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDBForTest)
+	s.cfg, s.dbName, s.DB, err = testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDB)
 	Expect(err).NotTo(HaveOccurred())
 	s.RestoreStore = restore.NewRestoreStore(s.DB)
 	s.OrgID = store.NullOrgId

@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
+	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/test/harness/containers"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	"github.com/google/uuid"
@@ -22,8 +23,9 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// InitDBFunc is a function that initializes a database connection
-type InitDBFunc func(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error)
+// InitDBFunc is a function that initializes a database connection, such as store.InitDB. It gets
+// options only from this package: specs open their database without the metrics server.
+type InitDBFunc func(cfg *config.Config, log *logrus.Logger, opts ...store.InitOption) (*gorm.DB, error)
 
 // CreateTestRedis returns an empty Redis server that nothing else uses until cleanup is called, so
 // test processes can run in parallel. The server belongs to the integration stack; when the stack
@@ -84,7 +86,7 @@ func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB
 	ApplyIntegrationConnectionOverrides(cfg)
 
 	p := activePool()
-	if p != nil && !p.serves(prefix, initDB) {
+	if prefix != "" {
 		p = nil
 	}
 	var dbName string
@@ -101,15 +103,17 @@ func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB
 
 	// Connect as the application user for the actual test operations.
 	cfg.Database.Name = dbName
-	var gormDb *gorm.DB
+	opts := []store.InitOption{store.WithoutMetricsServer()}
 	if p != nil {
-		gormDb, err = p.open(cfg, log, dbName)
-	} else {
-		gormDb, err = initDB(cfg, log)
+		opts = append(opts, p.options(dbName)...)
 	}
+	gormDb, err := initDB(cfg, log, opts...)
 	if err != nil {
 		return nil, "", nil, errors.Join(fmt.Errorf("initializing data store: %w", err),
 			DeleteTestDB(context.WithoutCancel(ctx), log, cfg, nil, dbName))
+	}
+	if p != nil {
+		p.shareSchemas(gormDb)
 	}
 	return cfg, dbName, gormDb, nil
 }
@@ -161,7 +165,7 @@ func CreateEmptyTestDB(ctx context.Context, log *logrus.Logger, prefix string, i
 
 	// Connect to the new database using initDB for actual test operations
 	cfg.Database.Name = dbName
-	gormDb, err := initDB(cfg, log)
+	gormDb, err := initDB(cfg, log, store.WithoutMetricsServer())
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("initializing empty test db %s: %w", dbName, err)
 	}

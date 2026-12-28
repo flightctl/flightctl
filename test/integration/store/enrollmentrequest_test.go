@@ -41,7 +41,7 @@ var _ = Describe("enrollmentRequestStore create", func() {
 		log = flightlog.InitLogs()
 		numEnrollmentRequests = 3
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		enrollmentRequestStore = enrollmentrequeststore.NewEnrollmentRequestStore(db, log.WithField("pkg", "enrollmentrequest-store"))
 		organizationStore := organizationstore.NewOrganizationStore(db)

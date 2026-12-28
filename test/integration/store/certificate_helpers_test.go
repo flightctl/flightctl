@@ -36,7 +36,7 @@ type certificatePersistenceSuite struct {
 func newCertificatePersistenceSuite() *certificatePersistenceSuite {
 	suite := &certificatePersistenceSuite{Ctx: testutil.StartSpecTracerForGinkgo(suiteCtx), OrgID: uuid.New(), Log: flightlog.InitLogs()}
 	var err error
-	suite.cfg, suite.dbName, suite.DB, err = testdb.CreateTestDB(suite.Ctx, suite.Log, "", store.InitDBForTest)
+	suite.cfg, suite.dbName, suite.DB, err = testdb.CreateTestDB(suite.Ctx, suite.Log, "", store.InitDB)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() {
 		Expect(testdb.DeleteTestDB(suite.Ctx, suite.Log, suite.cfg, suite.DB, suite.dbName)).To(Succeed())

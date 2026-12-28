@@ -23,9 +23,11 @@ DO $$
 DECLARE
 	tbl name;
 	seq name;
+	col record;
 	seeded boolean;
-	cols text;
-	vals text;
+	cols text[];
+	vals text[];
+	val text;
 BEGIN
 	SET LOCAL session_replication_role = replica;
 	FOR tbl IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
@@ -35,17 +37,33 @@ BEGIN
 		ELSIF seeded THEN
 			EXECUTE format('DELETE FROM %I', tbl);
 		ELSE
-			SELECT string_agg(quote_ident(column_name), ','), string_agg(CASE data_type
-					WHEN 'uuid' THEN 'gen_random_uuid()'
-					WHEN 'bigint' THEN '1'
-					WHEN 'bytea' THEN $v$'\x00'$v$
-					WHEN 'jsonb' THEN $v$'{"certificateName": "x"}'$v$
-					WHEN 'timestamp with time zone' THEN 'now()'
-					ELSE $v$'x'$v$ END, ',')
-				INTO cols, vals FROM information_schema.columns
+			cols := '{}';
+			vals := '{}';
+			FOR col IN SELECT column_name, data_type FROM information_schema.columns
 				WHERE table_schema = 'public' AND table_name = tbl AND ((is_nullable = 'NO' AND column_default IS NULL)
-					OR (table_name = 'enrollment_approval_policies' AND column_name = 'spec'));
-			EXECUTE format('INSERT INTO %I (%s) VALUES (%s)', tbl, cols, vals);
+					OR (table_name = 'enrollment_approval_policies' AND column_name = 'spec'))
+			LOOP
+				val := CASE
+					WHEN col.data_type IN ('text', 'character varying') THEN 'x'
+					WHEN col.data_type IN ('smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision') THEN '1'
+					WHEN col.data_type IN ('date', 'timestamp without time zone', 'timestamp with time zone') THEN 'now'
+					WHEN col.data_type = 'boolean' THEN 'true'
+					WHEN col.data_type = 'uuid' THEN gen_random_uuid()::text
+					WHEN col.data_type = 'bytea' THEN '\x00'
+					WHEN col.data_type IN ('json', 'jsonb') THEN '{"certificateName": "x"}'
+					WHEN col.data_type = 'ARRAY' THEN '{}'
+				END;
+				IF val IS NULL THEN
+					RAISE EXCEPTION 'add a value for type % to changeEveryTable, for column %.%', col.data_type, tbl, col.column_name;
+				END IF;
+				cols := cols || quote_ident(col.column_name);
+				vals := vals || quote_literal(val);
+			END LOOP;
+			IF cols = '{}' THEN
+				EXECUTE format('INSERT INTO %I DEFAULT VALUES', tbl);
+			ELSE
+				EXECUTE format('INSERT INTO %I (%s) VALUES (%s)', tbl, array_to_string(cols, ','), array_to_string(vals, ','));
+			END IF;
 		END IF;
 	END LOOP;
 	FOR seq IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
@@ -79,7 +97,7 @@ var _ = Describe("Reused test databases", func() {
 
 	create := func(prefix string) (*config.Config, string, *gorm.DB) {
 		GinkgoHelper()
-		cfg, name, db, err := testdb.CreateTestDB(ctx, log, prefix, store.InitDBForTest)
+		cfg, name, db, err := testdb.CreateTestDB(ctx, log, prefix, store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		return cfg, name, db
 	}

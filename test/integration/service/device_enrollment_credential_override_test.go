@@ -142,7 +142,7 @@ var _ = Describe("Device enrollment credential override API", func() {
 		const name = "reviewed-device"
 		seedFlaggedDevice(name)
 		path := "/devices/" + name
-		migrationDB, err := store.InitMigrationDBForTest(suite.cfg, suite.Log)
+		migrationDB, err := store.InitMigrationDB(suite.cfg, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(testdb.CloseDB, migrationDB)
 		ddl := migrationDB.WithContext(store.WithBypassSpanCheck(suite.Ctx))

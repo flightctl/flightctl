@@ -137,7 +137,7 @@ var _ = Describe("Periodic", func() {
 
 		// Setup database and store
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		organizationStore = organizationstore.NewOrganizationStore(db)
 

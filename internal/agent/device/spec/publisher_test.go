@@ -54,6 +54,7 @@ func setupWithInitialVersion(t *testing.T, initialVersion string) *vars {
 		lastKnownVersion:            initialVersion,
 		pollConfig:                  poll.NewConfig(time.Second, 1.5),
 		errorBackoff:                defaultErrorBackoff(),
+		minPollDelay:                defaultMinPollDelay,
 		deviceNotFoundHandler:       deviceNotFoundHandler,
 		onConflictPausedInvalidator: nil,
 	}

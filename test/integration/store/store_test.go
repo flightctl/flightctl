@@ -53,7 +53,7 @@ var _ = Describe("DataStore Migration Tests", func() {
 	// installation: only the organizations table exists, with the given orgs pre-inserted.
 	// Caller must use DeleteTestDB for cleanup.
 	createFreshDBWithOrgs := func(ctx context.Context, freshLog *logrus.Logger, orgIDs []uuid.UUID) (*config.Config, string, *gorm.DB) {
-		freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(ctx, freshLog, "test_backfill_", store.InitDBForTest)
+		freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(ctx, freshLog, "test_backfill_", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 
 		db := freshGormDb.WithContext(ctx)
@@ -341,7 +341,7 @@ var _ = Describe("DataStore Migration Tests", func() {
 			// Use a fresh DB so the test user owns all tables and can run RunMigrations
 			// multiple times without DDL permission errors (which occur with the template
 			// DB strategy where tables are owned by the admin user, not the test user).
-			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_backfill_restart_", store.InitDBForTest)
+			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_backfill_restart_", store.InitDB)
 			Expect(err).NotTo(HaveOccurred())
 			defer func() {
 				Expect(testdb.DeleteTestDB(freshCtx, freshLog, freshCfg, freshGormDb, freshDbName)).To(Succeed())
@@ -578,7 +578,7 @@ var _ = Describe("Normal retained certificate migration", func() {
 	BeforeEach(func() { suite = newCertificatePersistenceSuite() })
 
 	It("When migrating an old schema it should derive exact leaf keys only for the enrollment signer and retain duplicate ambiguity", func() {
-		cfg, name, database, err := testdb.CreateEmptyTestDB(suite.Ctx, suite.Log, "legacy_csr_", store.InitDBForTest)
+		cfg, name, database, err := testdb.CreateEmptyTestDB(suite.Ctx, suite.Log, "legacy_csr_", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(suite.Ctx, suite.Log, cfg, database, name)).To(Succeed()) })
 		Expect(database.AutoMigrate(&model.Organization{}, &legacyCertificateSigningRequest{})).To(Succeed())
@@ -645,7 +645,7 @@ var _ = Describe("Normal retained certificate migration", func() {
 	})
 
 	It("When old certificate encoding is invalid it should roll back migration and permit a corrected retry", func() {
-		cfg, name, database, err := testdb.CreateEmptyTestDB(suite.Ctx, suite.Log, "invalid_csr_", store.InitDBForTest)
+		cfg, name, database, err := testdb.CreateEmptyTestDB(suite.Ctx, suite.Log, "invalid_csr_", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(suite.Ctx, suite.Log, cfg, database, name)).To(Succeed()) })
 		Expect(database.AutoMigrate(&model.Organization{}, &legacyCertificateSigningRequest{})).To(Succeed())

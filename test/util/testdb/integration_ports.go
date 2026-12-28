@@ -10,15 +10,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// publishedTCPPort resolves a stack container. integrationstack caches the addresses of a
-// verified stack, so this does not need a second cache here that could go stale if the stack is
-// replaced on new ephemeral ports.
-func publishedTCPPort(containerName, containerTCPPort string) (host string, port uint, ok bool) {
-	return integrationstack.PublishedTCPPort(containerName, containerTCPPort)
-}
-
 func integrationPostgresPublished() (host string, port uint, ok bool) {
-	return publishedTCPPort(integrationstack.PostgresContainerName, "5432/tcp")
+	return integrationstack.PublishedTCPPort(integrationstack.PostgresContainerName, "5432/tcp")
 }
 
 // ApplyIntegrationConnectionOverrides points DB and Alertmanager (when present in cfg) at
@@ -35,7 +28,7 @@ func ApplyIntegrationConnectionOverrides(cfg *config.Config) {
 	cfg.Database.Port = p
 
 	if cfg.Alertmanager != nil {
-		ah, ap, ok := publishedTCPPort(integrationstack.AlertmanagerContainerName, "9093/tcp")
+		ah, ap, ok := integrationstack.PublishedTCPPort(integrationstack.AlertmanagerContainerName, "9093/tcp")
 		if !ok {
 			logrus.Fatalf("integration Alertmanager container %q is not running or has no published port 9093/tcp (start with: make start-integration-services)", integrationstack.AlertmanagerContainerName)
 		}

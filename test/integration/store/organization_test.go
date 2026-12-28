@@ -44,7 +44,7 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		organizationStore = organizationstore.NewOrganizationStore(db)
 		catalogStore = catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
@@ -360,7 +360,7 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			freshLog := flightlog.InitLogs()
 
 			// Create an empty test database (no template, no migrations)
-			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_org_race_", store.InitDBForTest)
+			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_org_race_", store.InitDB)
 			Expect(err).NotTo(HaveOccurred())
 			defer func() {
 				Expect(testdb.DeleteTestDB(freshCtx, freshLog, freshCfg, freshGormDb, freshDbName)).To(Succeed())
@@ -422,7 +422,7 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 		It("When existing rows claim a default organization key, it should reject mismatched mappings", func() {
 			freshCtx := testutil.StartSpecTracerForGinkgo(suiteCtx)
 			freshLog := flightlog.InitLogs()
-			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_org_mapping_", store.InitDBForTest)
+			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_org_mapping_", store.InitDB)
 			Expect(err).NotTo(HaveOccurred())
 			defer func() {
 				Expect(testdb.DeleteTestDB(freshCtx, freshLog, freshCfg, freshGormDb, freshDbName)).To(Succeed())
