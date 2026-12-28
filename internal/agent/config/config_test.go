@@ -129,7 +129,7 @@ func TestLoadPruningFromConfig(t *testing.T) {
 		wantErr         bool
 	}{
 		{
-			name: "no config files - uses default",
+			name: "no config files - pruning is enabled by default",
 			setupFiles: func(t *testing.T, configDir string) string {
 				configFile := filepath.Join(configDir, "config.yaml")
 				content := `enrollment-service:
@@ -144,7 +144,7 @@ status-update-interval: 0m10s
 				require.NoError(os.WriteFile(configFile, []byte(content), 0o600))
 				return configFile
 			},
-			expectedEnabled: false, // Default from NewDefault() - nil pointer means disabled
+			expectedEnabled: true, // Default from NewDefault()
 		},
 		{
 			name: "base config file enables pruning",

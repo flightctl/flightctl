@@ -1489,34 +1489,29 @@ The pruning process considers the following types of OCI targets:
 
 ### Configuring Pruning
 
-Image and artifact pruning is **disabled by default**. To enable it, configure the agent's pruning settings.
+Image and artifact pruning is **enabled by default**. To opt out, configure the agent's pruning settings with `enabled: false`.
 
 #### Base Configuration
 
-Add the pruning configuration to the main agent configuration file at `/etc/flightctl/config.yaml`:
-
-```yaml
-image-pruning:
-  enabled: true
-```
-
-#### Drop in Configuration
-
-You can also configure pruning using drop in files in `/etc/flightctl/conf.d/`. This allows you to enable or disable pruning for specific devices or fleets without modifying the base configuration.
-
-Create a drop in file (e.g., `/etc/flightctl/conf.d/enable-pruning.yaml`):
-
-```yaml
-image-pruning:
-  enabled: true
-```
-
-Drop in files are processed in lexical order and override the base configuration. For example, to disable pruning via drop in:
+To disable pruning in the main agent configuration file at `/etc/flightctl/config.yaml`, set `enabled` to `false`:
 
 ```yaml
 image-pruning:
   enabled: false
 ```
+
+#### Drop-in Configuration
+
+You can also override the default using drop-in files in `/etc/flightctl/conf.d/`. This allows you to disable pruning for specific devices or fleets without modifying the base configuration.
+
+Create a drop-in file (for example, `/etc/flightctl/conf.d/disable-pruning.yaml`):
+
+```yaml
+image-pruning:
+  enabled: false
+```
+
+Drop-in files are processed in lexical order and override the base configuration. An explicit `enabled: false` value disables pruning.
 
 > [!NOTE]
 > Configuration changes take effect after the agent reloads its configuration. The agent automatically reloads configuration when it receives a SIGHUP signal. When files in `/etc/flightctl/conf.d/` are created, updated, or removed, the agent automatically sends itself a SIGHUP signal to reload configuration. You can also manually restart the agent service to apply changes.
