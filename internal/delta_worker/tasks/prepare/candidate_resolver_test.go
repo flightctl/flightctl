@@ -230,6 +230,25 @@ func TestDeltaCandidates_SkipPaths(t *testing.T) {
 		assert.Empty(t, result.Candidates)
 	})
 
+	t.Run("When a device has no write target it should skip without a fleet", func(t *testing.T) {
+		device := deviceWithOS("d1", true, "sha256:aaa")
+		device.Metadata.Uid = lo.ToPtr(uuid.NewString())
+		r := Resolver{
+			DeviceService: mockDeviceService(func(_ context.Context, _ uuid.UUID, _ string) (*domain.Device, error) {
+				return device, nil
+			}, nil),
+			RepositoryService: mockRepositoryService(func(_ context.Context, _ uuid.UUID, _ domain.ListRepositoriesParams) (*domain.RepositoryList, error) {
+				return &domain.RepositoryList{}, nil
+			}),
+			Config: &deltaconfig.DeltaGenerationConfig{},
+		}
+		result, err := r.DeltaCandidates(ctx, devicePrepareEvent(orgId, "d1"))
+		require.NoError(t, err)
+		assert.True(t, result.Skip)
+		assert.Empty(t, result.Candidates)
+		assert.Equal(t, *device.Metadata.Uid, result.ObjectUID.String())
+	})
+
 	t.Run("When every fleet member is ineligible it should skip after loading the template version", func(t *testing.T) {
 		r := Resolver{
 			FleetService: mockFleetService(func(_ context.Context, _ uuid.UUID, _ string) (*domain.Fleet, error) {

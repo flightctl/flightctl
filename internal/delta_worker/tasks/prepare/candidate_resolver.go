@@ -85,7 +85,21 @@ func (r *Resolver) DeltaCandidates(ctx context.Context, ev worker_client.EventWi
 	}
 
 	if (repositories == nil || len(repositories.Items) == 0) && generateTask.WriteSpecFromConfig(r.Config) == nil {
-		return DeltaCandidateResult{Skip: true, Fleet: fleet, ObjectUID: lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))}, nil
+		result := DeltaCandidateResult{Skip: true, Fleet: fleet}
+		switch ev.Event.InvolvedObject.Kind {
+		case domain.FleetKind:
+			if fleet != nil {
+				result.ObjectUID = lo.EmptyableToPtr(domain.UIDOf(&fleet.Metadata))
+			}
+		case domain.DeviceKind:
+			if r.DeviceService != nil {
+				device, status := r.DeviceService.GetDevice(ctx, ev.OrgId, ev.Event.InvolvedObject.Name)
+				if status.Code == http.StatusOK && device != nil {
+					result.ObjectUID = lo.EmptyableToPtr(domain.UIDOf(&device.Metadata))
+				}
+			}
+		}
+		return result, nil
 	}
 
 	switch ev.Event.InvolvedObject.Kind {
