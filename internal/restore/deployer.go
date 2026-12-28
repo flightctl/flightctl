@@ -126,7 +126,8 @@ type deploymentInfo struct {
 	// Internal controls which namespace is used: true → internalNamespace, false → namespace (external).
 	Internal bool
 	// Optional marks a Deployment that the Helm chart only installs when its
-	// component is enabled. StopServices skips it if it does not exist.
+	// component is enabled. StopServices and StartServices skip it if it does not
+	// exist.
 	Optional bool
 }
 
@@ -1334,7 +1335,9 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	return nil
 }
 
-// StartServices scales FlightCtl deployments back to the replica counts recorded by StopServices.
+// StartServices scales FlightCtl deployments back to the replica counts recorded
+// by StopServices. Optional deployments that no longer exist are skipped: applying
+// the backed-up Helm values can remove them if their component is disabled there.
 func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1353,6 +1356,10 @@ func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 			continue
 		}
 		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
+		if dep.Optional && apierrors.IsNotFound(err) {
+			k.log.Infof("Optional deployment %q no longer exists in namespace %q, skipping", dep.Name, ns)
+			continue
+		}
 		if err != nil {
 			k.log.Warnf("Failed to get deployment %q for scale-up (manual restart required): %v", dep.Name, err)
 			if firstErr == nil {
