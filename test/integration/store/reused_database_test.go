@@ -94,49 +94,64 @@ func databaseContent(ctx context.Context, db *gorm.DB) map[string]string {
 	return content
 }
 
-// startPostgresProxy forwards connections to the database server of cfg and returns its port. After
-// hold is called, it does not forward new ones until release is called. held receives a value when
-// a connection starts to wait.
-func startPostgresProxy(cfg *config.Config) (port uint, hold, release func(), held <-chan struct{}) {
+// postgresProxy forwards connections to a database server. After hold is set, new connections wait
+// until release is called.
+type postgresProxy struct {
+	port uint
+	// accepted counts the connections, including those that wait.
+	accepted atomic.Int64
+	hold     atomic.Bool
+	// waiting receives a value when a connection starts to wait.
+	waiting  chan struct{}
+	released chan struct{}
+	release  func()
+}
+
+func startPostgresProxy(cfg *config.Config) *postgresProxy {
 	GinkgoHelper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(listener.Close)
-	server := net.JoinHostPort(cfg.Database.Hostname, fmt.Sprint(cfg.Database.Port))
-	var holding atomic.Bool
-	released, waiting := make(chan struct{}), make(chan struct{}, 1)
-	forward := func(client net.Conn) {
-		defer client.Close()
-		if holding.Load() {
-			waiting <- struct{}{}
-			<-released
-		}
-		upstream, err := net.Dial("tcp", server)
-		if err != nil {
-			return
-		}
-		defer upstream.Close()
-		go func() {
-			_, _ = io.Copy(upstream, client)
-			upstream.Close()
-		}()
-		_, _ = io.Copy(client, upstream)
+	p := &postgresProxy{
+		port:     uint(listener.Addr().(*net.TCPAddr).Port), //nolint:gosec // G115: a TCP port always fits.
+		waiting:  make(chan struct{}, 1),
+		released: make(chan struct{}),
 	}
+	p.release = sync.OnceFunc(func() { close(p.released) })
+	DeferCleanup(p.release)
+	server := net.JoinHostPort(cfg.Database.Hostname, fmt.Sprint(cfg.Database.Port))
 	go func() {
 		for {
 			client, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go forward(client)
+			p.accepted.Add(1)
+			go p.forward(client, server)
 		}
 	}()
-	release = sync.OnceFunc(func() {
-		holding.Store(false)
-		close(released)
-	})
-	DeferCleanup(release)
-	return uint(listener.Addr().(*net.TCPAddr).Port), func() { holding.Store(true) }, release, waiting //nolint:gosec // G115: a TCP port always fits.
+	return p
+}
+
+func (p *postgresProxy) forward(client net.Conn, server string) {
+	defer client.Close()
+	if p.hold.Load() {
+		select {
+		case p.waiting <- struct{}{}:
+		default:
+		}
+		<-p.released
+	}
+	upstream, err := net.Dial("tcp", server)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	go func() {
+		_, _ = io.Copy(upstream, client)
+		upstream.Close()
+	}()
+	_, _ = io.Copy(client, upstream)
 }
 
 var _ = Describe("Reused test databases", func() {
@@ -241,31 +256,37 @@ var _ = Describe("Reused test databases", func() {
 	})
 
 	It("When a spec is still connecting as it ends the connection should not reach the next spec's data", func() {
-		var hold, release func()
-		var held <-chan struct{}
+		var proxy *postgresProxy
 		throughProxy := func(cfg *config.Config, log *logrus.Logger, opts ...store.InitOption) (*gorm.DB, error) {
+			proxy = startPostgresProxy(cfg)
 			proxied, database := *cfg, *cfg.Database
-			database.Hostname = "127.0.0.1"
-			database.Port, hold, release, held = startPostgresProxy(cfg)
+			database.Hostname, database.Port = "127.0.0.1", proxy.port
 			proxied.Database = &database
 			return store.InitDB(&proxied, log, opts...)
 		}
 		cfg, name, first, err := testdb.CreateTestDB(ctx, log, "", throughProxy)
 		Expect(err).NotTo(HaveOccurred())
 
-		// While this transaction uses the only open connection, the query has to open another.
-		tx := first.WithContext(ctx).Begin()
-		Expect(tx.Error).NotTo(HaveOccurred())
-		hold()
+		// The database may come with connections that earlier specs opened. Use them all, until one
+		// goes through the proxy, so that the query has to open another.
+		var busy []*gorm.DB
+		for len(busy) == 0 || proxy.accepted.Load() == 0 {
+			tx := first.WithContext(ctx).Begin()
+			Expect(tx.Error).NotTo(HaveOccurred())
+			busy = append(busy, tx)
+		}
+		proxy.hold.Store(true)
 		late := make(chan error, 1)
 		go func() { late <- first.WithContext(ctx).Exec(`UPDATE organizations SET display_name = 'late'`).Error }()
-		Eventually(held).Should(Receive())
-		Expect(tx.Rollback().Error).To(Succeed())
+		Eventually(proxy.waiting).WithTimeout(10 * time.Second).Should(Receive())
+		for _, tx := range busy {
+			Expect(tx.Rollback().Error).To(Succeed())
+		}
 		finish(cfg, name, first)
 
 		cfg, reused, second := create("")
 		Expect(reused).To(Equal(name))
-		release()
+		proxy.release()
 		var lateErr error
 		Eventually(late).WithTimeout(10 * time.Second).Should(Receive(&lateErr))
 		Expect(lateErr).To(MatchError(ContainSubstring("returned with DeleteTestDB")))

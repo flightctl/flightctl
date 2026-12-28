@@ -817,9 +817,15 @@ var _ = Describe("Device Agent behavior", func() {
 			alertRule := func(severity v1beta1.ResourceAlertSeverityType, percentage float32) []v1beta1.ResourceAlertRule {
 				return []v1beta1.ResourceAlertRule{{Severity: severity, Percentage: percentage, Duration: "2s"}}
 			}
+			// The agent reports whole percentages and an alert fires only above its threshold, so
+			// nothing can fire on a large host that uses almost none of its memory.
+			var usage resource.MemoryUsage
+			Expect(resource.NewMemoryMonitor(flightlog.NewPrefixLogger("test"), nil).CollectUsage(h.Context, &usage)).To(Succeed())
+			if usage.UsedPercent < 2 {
+				Skip(fmt.Sprintf("needs a host that uses at least 2%% of its memory, not %d%%", usage.UsedPercent))
+			}
+
 			var disk, memory, cpu v1beta1.ResourceMonitor
-			// Memory is the only usage that is above 0% on every host: that of a large disk can
-			// round to 0%.
 			Expect(memory.FromMemoryResourceMonitorSpec(v1beta1.MemoryResourceMonitorSpec{
 				MonitorType: resource.MemoryMonitorType, SamplingInterval: "1s",
 				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 0),
