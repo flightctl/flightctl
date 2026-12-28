@@ -181,8 +181,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: name, created: created, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeAuthProviderStore, *fakeEventsService) {

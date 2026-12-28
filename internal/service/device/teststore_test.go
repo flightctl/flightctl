@@ -462,16 +462,16 @@ func (s *fakeDeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID
 	return err
 }
 
-func (s *fakeDeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (bool, error) {
+func (s *fakeDeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (uuid.UUID, error) {
 	old, ok := s.devices[name]
 	if !ok {
-		return false, flterrors.ErrResourceNotFound
+		return uuid.Nil, flterrors.ErrResourceNotFound
 	}
 	delete(s.devices, name)
 	if eventCallback != nil {
 		eventCallback(ctx, domain.DeviceKind, orgId, name, old, nil, false, nil)
 	}
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (s *fakeDeviceStore) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error {
@@ -602,12 +602,12 @@ func (s *fakeDeviceStore) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid
 	return nil
 }
 
-func (s *fakeDeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error) {
+func (s *fakeDeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []domain.ObjectReference, error) {
 	if s.selectorErr != nil {
 		return 0, nil, s.selectorErr
 	}
-	var ids []string
-	for name, d := range s.devices {
+	var ids []domain.ObjectReference
+	for _, d := range s.devices {
 		if d.Metadata.Annotations == nil {
 			continue
 		}
@@ -619,7 +619,7 @@ func (s *fakeDeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, or
 				}
 			}
 			d.Metadata.Annotations = &newAnnotations
-			ids = append(ids, name)
+			ids = append(ids, domain.ReferenceTo(domain.DeviceKind, &d.Metadata))
 		}
 	}
 	return int64(len(ids)), ids, nil
@@ -667,7 +667,7 @@ func (f *fakeEvents) PersistEvent(_ context.Context, _ uuid.UUID, event *domain.
 	return nil
 }
 
-func (f *fakeEvents) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (f *fakeEvents) HandleGenericResourceDeletedEvents(context.Context, uuid.UUID, domain.ObjectReference, error) {
 }
 
 // fakeCatalogStore is a minimal stand-in for catalogstore.Store, implementing only GetItem.

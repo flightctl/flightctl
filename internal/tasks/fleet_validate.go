@@ -199,10 +199,10 @@ func (t *FleetValidateLogic) prepareFleetRollout(ctx context.Context, fleet *dom
 		return nil
 	}
 
-	return t.emitPrepareDeltas(ctx, fleetName, templateVersionName, fleet.Metadata.ResourceVersion)
+	return t.emitPrepareDeltas(ctx, templateVersionName, fleet)
 }
 
-func (t *FleetValidateLogic) emitPrepareDeltas(ctx context.Context, fleetName, tvName string, resourceVersion *string) error {
+func (t *FleetValidateLogic) emitPrepareDeltas(ctx context.Context, tvName string, fleet *domain.Fleet) error {
 	if t.WorkerClient == nil {
 		return fmt.Errorf("worker client is required to emit PrepareDeltas")
 	}
@@ -213,13 +213,13 @@ func (t *FleetValidateLogic) emitPrepareDeltas(ctx context.Context, fleetName, t
 	details := domain.PrepareDeltasDetails{
 		DetailType:      domain.PrepareDeltasDetailsDetailType("PrepareDeltas"),
 		TemplateVersion: &tvName,
-		ResourceVersion: resourceVersion,
+		ResourceVersion: fleet.Metadata.ResourceVersion,
 	}
 	var eventDetails domain.EventDetails
 	if err := eventDetails.FromPrepareDeltasDetails(details); err != nil {
 		return err
 	}
-	event := domain.GetBaseEventLegacy(ctx, domain.FleetKind, fleetName, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
+	event := domain.GetBaseEvent(ctx, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
 	if err := reliableClient.EmitEventWithError(ctx, t.orgId, event); err != nil {
 		return fmt.Errorf("publishing PrepareDeltas event: %w", err)
 	}

@@ -68,7 +68,7 @@ func (h *ServiceHandler) completeTPMChallenge(ctx context.Context, orgID uuid.UU
 		if err != nil || !changed {
 			return err
 		}
-		event = domain.GetBaseEventLegacy(ctx, domain.EnrollmentRequestKind, name, domain.EventReasonResourceUpdated, "Enrollment request TPM verification completed.", nil)
+		event = domain.GetBaseEvent(ctx, domain.ReferenceTo(domain.EnrollmentRequestKind, &updated.Metadata), domain.EventReasonResourceUpdated, "Enrollment request TPM verification completed.", nil)
 		return h.events.PersistEvent(txCtx, orgID, event)
 	})
 	if err != nil {

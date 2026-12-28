@@ -114,7 +114,7 @@ func (f *fakeDeviceStore) List(context.Context, uuid.UUID, devicestore.DeviceLis
 func (f *fakeDeviceStore) Labels(context.Context, uuid.UUID, store.ListParams) (domain.LabelList, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) Delete(context.Context, uuid.UUID, string, store.EventCallback) (bool, error) {
+func (f *fakeDeviceStore) Delete(context.Context, uuid.UUID, string, store.EventCallback) (uuid.UUID, error) {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) GetRendered(context.Context, uuid.UUID, string, *string, string) (*domain.Device, error) {
@@ -123,7 +123,7 @@ func (f *fakeDeviceStore) GetRendered(context.Context, uuid.UUID, string, *strin
 func (f *fakeDeviceStore) Healthcheck(context.Context, uuid.UUID, []string) error {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) ProcessAwaitingReconnectAnnotation(context.Context, uuid.UUID, string, *string) (bool, error) {
+func (f *fakeDeviceStore) ProcessAwaitingReconnectAnnotation(context.Context, uuid.UUID, string, *string) (uuid.UUID, bool, error) {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) GetLastSeen(context.Context, uuid.UUID, string) (*time.Time, error) {
@@ -138,7 +138,7 @@ func (f *fakeDeviceStore) OverwriteRepositoryRefs(context.Context, uuid.UUID, st
 func (f *fakeDeviceStore) GetRepositoryRefs(context.Context, uuid.UUID, string) (*domain.RepositoryList, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) RemoveConflictPausedAnnotation(context.Context, uuid.UUID, store.ListParams) (int64, []string, error) {
+func (f *fakeDeviceStore) RemoveConflictPausedAnnotation(context.Context, uuid.UUID, store.ListParams) (int64, []domain.ObjectReference, error) {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) SetOutOfDate(context.Context, uuid.UUID, uuid.UUID) error {
@@ -524,8 +524,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: name, created: created, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeCatalogStore, *fakeEventsService) {

@@ -88,15 +88,15 @@ func (f *fakeStore) List(_ context.Context, _ uuid.UUID, _ store.ListParams) (*d
 	return &domain.EnrollmentHookPolicyList{Items: items}, nil
 }
 
-func (f *fakeStore) Delete(_ context.Context, _ uuid.UUID, name string) (bool, error) {
+func (f *fakeStore) Delete(_ context.Context, _ uuid.UUID, name string) (uuid.UUID, error) {
 	if f.deleteErr != nil {
-		return false, f.deleteErr
+		return uuid.Nil, f.deleteErr
 	}
 	if _, exists := f.policies[name]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.policies, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 type fakeEventsService struct {
@@ -108,7 +108,7 @@ func (f *fakeEventsService) CreateEvent(_ context.Context, _ uuid.UUID, _ *domai
 	f.createdEvents++
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, _ domain.ResourceKind, _ uuid.UUID, _ string, _, _ interface{}, _ bool, _ error) {
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(context.Context, uuid.UUID, domain.ObjectReference, error) {
 	f.createdEvents++
 }
 

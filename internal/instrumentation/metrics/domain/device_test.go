@@ -96,8 +96,8 @@ func (m *MockDevice) Summary(ctx context.Context, orgId uuid.UUID, listParams st
 func (m *MockDevice) Labels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (domain.LabelList, error) {
 	return nil, nil
 }
-func (m *MockDevice) Delete(ctx context.Context, orgId uuid.UUID, name string, callback store.EventCallback) (bool, error) {
-	return true, nil
+func (m *MockDevice) Delete(ctx context.Context, orgId uuid.UUID, name string, callback store.EventCallback) (uuid.UUID, error) {
+	return uuid.New(), nil
 }
 func (m *MockDevice) GetRendered(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string, consoleGrpcEndpoint string) (*domain.Device, error) {
 	return nil, nil
@@ -130,7 +130,7 @@ func (m *MockDevice) ListDevicesByServiceCondition(ctx context.Context, orgId uu
 	return nil, nil
 }
 func (m *MockDevice) SetIntegrationTestCreateOrUpdateCallback(store.IntegrationTestCallback) {}
-func (m *MockDevice) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error) {
+func (m *MockDevice) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []domain.ObjectReference, error) {
 	return 0, nil, nil
 }
 
@@ -138,8 +138,8 @@ func (m *MockDevice) SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID
 	return nil
 }
 
-func (m *MockDevice) ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (bool, error) {
-	return false, nil
+func (m *MockDevice) ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (uuid.UUID, bool, error) {
+	return uuid.Nil, false, nil
 }
 
 func (m *MockDevice) ListDevicesByOsCatalogItemRef(ctx context.Context, orgId uuid.UUID, catalog string, item string, listParams store.ListParams) (*domain.DeviceList, error) {

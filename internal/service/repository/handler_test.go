@@ -150,10 +150,10 @@ type fakeEventsService struct {
 }
 
 type recordedCallback struct {
-	orgId   uuid.UUID
-	name    string
-	created bool
-	err     error
+	object domain.ObjectReference
+	orgId  uuid.UUID
+	name   string
+	err    error
 }
 
 func (f *fakeEventsService) CreateEvent(_ context.Context, _ uuid.UUID, event *domain.Event) {
@@ -163,8 +163,8 @@ func (f *fakeEventsService) CreateEvent(_ context.Context, _ uuid.UUID, event *d
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, _ domain.ResourceKind, orgId uuid.UUID, name string, _, _ interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: name, created: created, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, object: object, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeRepositoryStore, *fakeEventsService) {

@@ -274,7 +274,7 @@ var _ = Describe("Enrollment admission", func() {
 		certificate := load(name).Status.Certificate
 		deleted, err := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, name, nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 		_, err = requests.Create(suite.Ctx, suite.OrgID, &domain.EnrollmentRequest{
 			Metadata: domain.ObjectMeta{Name: &name}, Spec: request.Spec,
 			Status: &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, Conditions: []domain.Condition{}},

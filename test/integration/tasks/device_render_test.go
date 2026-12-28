@@ -355,10 +355,10 @@ var _ = Describe("DeviceRender", func() {
 			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedSpecHash, "old"))
 			Expect(api.FindStatusCondition(d.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeNil())
 			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
-			change := common.GetDependencyChangeDetectedEventLegacy(ctx, api.DeviceKind, deviceName, "device:agentCapabilities", "configResources")
+			change := common.GetDependencyChangeDetectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}, "device:agentCapabilities", "configResources")
 			Expect(logic.RenderDevice(ctx, orgId, *change)).To(Succeed())
 			Expect(get().Version()).To(Equal("1"))
-			Expect(logic.RenderDevice(ctx, orgId, *common.GetFleetRolloutDeviceSelectedEvent(ctx, deviceName, fleetName, staged))).To(Succeed())
+			Expect(logic.RenderDevice(ctx, orgId, *common.GetFleetRolloutDeviceSelectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}, fleetName, staged))).To(Succeed())
 			d = get()
 			Expect(d.Version()).To(Equal("2"))
 			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedTemplateVersion, staged))
@@ -2096,15 +2096,15 @@ var _ = Describe("DeviceRender", func() {
 			Expect((*device.Metadata.Annotations)[domain.DeviceAnnotationFleetRolloutRenderHold]).To(Equal("v2"))
 
 			// Selection for an old version or another Fleet must not release the hold.
-			staleSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v1")
+			staleSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName}, holdFleetName, "v1")
 			Expect(staleSelection).ToNot(BeNil())
 			Expect(logic.RenderDevice(ctx, orgId, *staleSelection)).To(Succeed())
-			wrongFleetSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, "another-fleet", "v2")
+			wrongFleetSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName}, "another-fleet", "v2")
 			Expect(wrongFleetSelection).ToNot(BeNil())
 			Expect(logic.RenderDevice(ctx, orgId, *wrongFleetSelection)).To(Succeed())
 
 			// Only selection for the matching Fleet and held template version can render.
-			selection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v2")
+			selection := common.GetFleetRolloutDeviceSelectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName}, holdFleetName, "v2")
 			Expect(selection).ToNot(BeNil())
 			err = logic.RenderDevice(ctx, orgId, *selection)
 			Expect(err).ToNot(HaveOccurred())

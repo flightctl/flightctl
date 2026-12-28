@@ -371,7 +371,7 @@ func TestEnrollmentHookNotify_EndToEnd(t *testing.T) {
 				return statusOK
 			})
 
-		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, erName,
+		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, domain.ObjectReference{Kind: domain.DeviceKind, Name: erName},
 			domain.FailurePolicyBlock, fmt.Errorf("test failure"), log)
 		require.Error(t, err)
 	})
@@ -386,7 +386,7 @@ func TestEnrollmentHookNotify_EndToEnd(t *testing.T) {
 		mockDeviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, erName, gomock.Any()).
 			Return(domain.StatusInternalServerError("db unavailable"))
 
-		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, erName,
+		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, domain.ObjectReference{Kind: domain.DeviceKind, Name: erName},
 			domain.FailurePolicyBlock, fmt.Errorf("test failure"), log)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to set EnrollmentHooks condition")
@@ -411,7 +411,7 @@ func TestEnrollmentHookNotify_EndToEnd(t *testing.T) {
 				assert.Equal(t, domain.EventReasonEnrollmentHookNotifyFailed, event.Reason)
 			}).After(conditionCall)
 
-		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, erName,
+		err := handleNotifyFailure(context.Background(), mockDeviceSvc, mockEventSvc, orgId, domain.ObjectReference{Kind: domain.DeviceKind, Name: erName},
 			domain.FailurePolicyContinue, fmt.Errorf("test failure"), log)
 		require.NoError(t, err, "Continue policy should return nil")
 	})

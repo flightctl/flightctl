@@ -28,7 +28,7 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 		if update == nil {
 			return nil
 		}
-		event := common.GetDeviceEventFromUpdateDetails(txCtx, name, *update)
+		event := common.GetDeviceEventFromUpdateDetails(txCtx, domain.ReferenceTo(domain.DeviceKind, &result.Metadata), *update)
 		// Stage and outcome reasons are history only; worker_client does not
 		// enqueue them. Persisting the row completes their delivery.
 		if err := h.events.PersistEvent(txCtx, orgID, event); err != nil {

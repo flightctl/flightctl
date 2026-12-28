@@ -672,7 +672,7 @@ func (h *ServiceHandler) callbackCertificateSigningRequestUpdated(ctx context.Co
 // callbackCertificateSigningRequestDeleted is the certificate signing request-specific callback that handles CSR deletion events
 func (h *ServiceHandler) callbackCertificateSigningRequestDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
 	})
 }
 

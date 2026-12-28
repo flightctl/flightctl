@@ -112,11 +112,11 @@ func (h *ServiceHandler) PublishEvent(ctx context.Context, orgId uuid.UUID, even
 }
 
 // HandleGenericResourceDeletedEvents handles generic resource deletion event emission logic
-func (h *ServiceHandler) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, _, _ interface{}, created bool, err error) {
+func (h *ServiceHandler) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
 	if err != nil {
-		status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-		h.CreateEvent(ctx, orgId, common.GetResourceDeletedFailureEventLegacy(ctx, resourceKind, name, status))
+		status := common.StoreErrorToApiStatus(err, false, object.Kind, &object.Name)
+		h.CreateEvent(ctx, orgId, common.GetResourceDeletedFailureEvent(ctx, object, status))
 	} else {
-		h.CreateEvent(ctx, orgId, common.GetResourceDeletedSuccessEventLegacy(ctx, resourceKind, name))
+		h.CreateEvent(ctx, orgId, common.GetResourceDeletedSuccessEvent(ctx, object))
 	}
 }

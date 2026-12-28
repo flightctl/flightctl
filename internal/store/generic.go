@@ -413,6 +413,23 @@ func (s *GenericStore[P, M, A, AL]) Delete(ctx context.Context, orgId uuid.UUID,
 	return result.RowsAffected != 0, nil
 }
 
+// DeleteReturningUID deletes the resource that matches the query and returns
+// its UID, or the zero UID if there is none.
+func (s *GenericStore[P, M, A, AL]) DeleteReturningUID(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	var resource M
+	return DeleteReturningUID(s.getDB(ctx).Unscoped().Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name), P(&resource))
+}
+
+// DeleteReturningUID deletes the resource that query matches, and returns its UID
+// or the zero UID if there is none. resource is an empty model.
+func DeleteReturningUID(query *gorm.DB, resource model.ResourceInterface) (uuid.UUID, error) {
+	result := query.Clauses(clause.Returning{Columns: []clause.Column{{Name: "uid"}}}).Delete(resource)
+	if result.Error != nil {
+		return uuid.Nil, ErrorFromGormError(result.Error)
+	}
+	return resource.GetUID(), nil
+}
+
 func (s *GenericStore[P, M, A, AL]) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *A) (*A, error) {
 	if resource == nil {
 		return nil, flterrors.ErrResourceIsNil

@@ -558,17 +558,17 @@ func (mr *MockServiceMockRecorder) ReplaceServiceOwnedStatus(ctx, orgId, name, d
 }
 
 // RequestOCIRepositoryReconcile mocks base method.
-func (m *MockService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) error {
+func (m *MockService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, device domain.ObjectReference) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RequestOCIRepositoryReconcile", ctx, orgId, name)
+	ret := m.ctrl.Call(m, "RequestOCIRepositoryReconcile", ctx, orgId, device)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // RequestOCIRepositoryReconcile indicates an expected call of RequestOCIRepositoryReconcile.
-func (mr *MockServiceMockRecorder) RequestOCIRepositoryReconcile(ctx, orgId, name any) *gomock.Call {
+func (mr *MockServiceMockRecorder) RequestOCIRepositoryReconcile(ctx, orgId, device any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestOCIRepositoryReconcile", reflect.TypeOf((*MockService)(nil).RequestOCIRepositoryReconcile), ctx, orgId, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestOCIRepositoryReconcile", reflect.TypeOf((*MockService)(nil).RequestOCIRepositoryReconcile), ctx, orgId, device)
 }
 
 // RestartDeviceApplication mocks base method.

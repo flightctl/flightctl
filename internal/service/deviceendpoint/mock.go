@@ -13,6 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	domain "github.com/flightctl/flightctl/internal/domain"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -40,17 +41,17 @@ func (m *MockService) EXPECT() *MockServiceMockRecorder {
 	return m.recorder
 }
 
-// ListOCIDeviceNames mocks base method.
-func (m *MockService) ListOCIDeviceNames(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]string, error) {
+// ListOCIDevices mocks base method.
+func (m *MockService) ListOCIDevices(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]domain.ObjectReference, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListOCIDeviceNames", ctx, orgID, endpoints, after, limit)
-	ret0, _ := ret[0].([]string)
+	ret := m.ctrl.Call(m, "ListOCIDevices", ctx, orgID, endpoints, after, limit)
+	ret0, _ := ret[0].([]domain.ObjectReference)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// ListOCIDeviceNames indicates an expected call of ListOCIDeviceNames.
-func (mr *MockServiceMockRecorder) ListOCIDeviceNames(ctx, orgID, endpoints, after, limit any) *gomock.Call {
+// ListOCIDevices indicates an expected call of ListOCIDevices.
+func (mr *MockServiceMockRecorder) ListOCIDevices(ctx, orgID, endpoints, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListOCIDeviceNames", reflect.TypeOf((*MockService)(nil).ListOCIDeviceNames), ctx, orgID, endpoints, after, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListOCIDevices", reflect.TypeOf((*MockService)(nil).ListOCIDevices), ctx, orgID, endpoints, after, limit)
 }

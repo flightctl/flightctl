@@ -20,7 +20,7 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, policy *domain.EnrollmentHookPolicy) (*domain.EnrollmentHookPolicy, *domain.EnrollmentHookPolicy, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.EnrollmentHookPolicy, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.EnrollmentHookPolicyList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 }
 
 type EnrollmentHookPolicyStore struct {
@@ -99,6 +99,6 @@ func (s *EnrollmentHookPolicyStore) List(ctx context.Context, orgId uuid.UUID, l
 	return s.genericStore.List(ctx, orgId, listParams)
 }
 
-func (s *EnrollmentHookPolicyStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, orgId, name)
+func (s *EnrollmentHookPolicyStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	return s.genericStore.DeleteReturningUID(ctx, orgId, name)
 }

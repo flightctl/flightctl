@@ -1405,7 +1405,7 @@ func (e *recordingEvents) CreateEvent(_ context.Context, _ uuid.UUID, event *dom
 	e.recorded = append(e.recorded, event)
 }
 
-func (*recordingEvents) HandleGenericResourceDeletedEvents(context.Context, domain.ResourceKind, uuid.UUID, string, interface{}, interface{}, bool, error) {
+func (*recordingEvents) HandleGenericResourceDeletedEvents(context.Context, uuid.UUID, domain.ObjectReference, error) {
 }
 
 func (e *recordingEvents) snapshot() []*domain.Event {

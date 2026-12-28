@@ -866,9 +866,9 @@ func TestCanRenderPendingFleetDevice(t *testing.T) {
 		},
 		Spec: &domain.DeviceSpec{},
 	}
-	selected := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, fleetName, "v2")
-	staleTemplate := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, fleetName, "v1")
-	otherFleet := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, "another-fleet", "v2")
+	selected := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: deviceName}, fleetName, "v2")
+	staleTemplate := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: deviceName}, fleetName, "v1")
+	otherFleet := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: deviceName}, "another-fleet", "v2")
 
 	decommissioned := *heldDevice
 	decommissioned.Metadata.Owner = nil
@@ -2006,7 +2006,7 @@ func TestRenderDeviceDependencyEventWithUnchangedSpec(t *testing.T) {
 				return tt.writeStatus
 			})
 			ctx := t.Context()
-			event := common.GetDependencyChangeDetectedEventLegacy(ctx, domain.DeviceKind, deviceName, tt.key, "")
+			event := common.GetDependencyChangeDetectedEvent(ctx, domain.ObjectReference{Kind: domain.DeviceKind, Name: deviceName}, tt.key, "")
 			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{}).WithDeviceEndpointRecorder(recording)
 			err := logic.RenderDevice(ctx, orgID, *event)
 			if tt.writeStatus.Code == http.StatusConflict {

@@ -43,8 +43,8 @@ func (m *MockResourceSync) LockForDelete(ctx context.Context, orgId uuid.UUID, n
 	return uuid.Nil, nil
 }
 
-func (m *MockResourceSync) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return true, nil
+func (m *MockResourceSync) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	return uuid.New(), nil
 }
 func (m *MockResourceSync) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, error) {
 	return nil, nil, nil

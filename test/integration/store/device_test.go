@@ -707,14 +707,14 @@ var _ = Describe("DeviceStore create", func() {
 		It("Delete device success", func() {
 			deleted, err := devStore.Delete(ctx, orgId, "mydevice-1", callback)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(deleted).To(BeTrue())
+			Expect(deleted).NotTo(Equal(uuid.Nil))
 			Expect(called).To(BeTrue())
 		})
 
 		It("Delete device success when not found", func() {
 			deleted, err := devStore.Delete(ctx, orgId, "nonexistent", callback)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(deleted).To(BeFalse())
+			Expect(deleted).To(Equal(uuid.Nil))
 			Expect(called).To(BeFalse())
 		})
 
@@ -731,7 +731,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			deleted, err := devStore.Delete(ctx, orgId, "mydevice-1", callback)
 			Expect(err).To(HaveOccurred())
-			Expect(deleted).To(BeFalse())
+			Expect(deleted).To(Equal(uuid.Nil))
 			Expect(called).To(BeFalse())
 
 			_, err = devStore.Get(ctx, orgId, "mydevice-1")
@@ -2553,7 +2553,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			deleted, err := devStore.Delete(ctx, orgId, "mydevice-1", callback)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(deleted).To(BeTrue())
+			Expect(deleted).NotTo(Equal(uuid.Nil))
 			Expect(called).To(BeTrue())
 		})
 
@@ -3071,7 +3071,7 @@ var _ = Describe("DeviceStore create", func() {
 				Spec: &api.DeviceSpec{}, Status: &status,
 			}, nil)
 			Expect(err).NotTo(HaveOccurred())
-			paused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, name, lo.ToPtr(version))
+			_, paused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, name, lo.ToPtr(version))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(paused).To(BeFalse())
 			device, err := devStore.Get(ctx, orgId, name)
@@ -3101,7 +3101,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Process awaiting reconnect annotation - should return false
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse())
 
@@ -3137,7 +3137,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Process awaiting reconnect annotation - should return false
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse())
 
@@ -3180,7 +3180,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation with device version <= service version
 			deviceReportedVersion := "3" // Lower than service version 5
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse())
 
@@ -3242,7 +3242,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation with device version > service version
 			deviceReportedVersion := "5" // Higher than service version 3
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeTrue())
 
@@ -3305,7 +3305,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Process awaiting reconnect annotation with nil device reported version
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse()) // Should be false since device version (0) <= service version (5)
 
@@ -3358,7 +3358,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation with empty device reported version
 			emptyVersion := ""
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &emptyVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &emptyVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse()) // Should be false since device version (0) <= service version (5)
 
@@ -3411,7 +3411,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation with invalid device reported version
 			invalidVersion := "not-a-number"
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &invalidVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &invalidVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse()) // Should be false since device version (0) <= service version (5)
 
@@ -3464,7 +3464,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation
 			deviceReportedVersion := "5"
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeTrue()) // Should be true since device version (5) > service version (0)
 
@@ -3520,7 +3520,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation
 			deviceReportedVersion := "5"
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeTrue()) // Should be true since device version (5) > service version (0)
 
@@ -3548,7 +3548,7 @@ var _ = Describe("DeviceStore create", func() {
 			// Try to process awaiting reconnect annotation for non-existent device
 			deviceName := "non-existent-device"
 			deviceReportedVersion := "5"
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).To(HaveOccurred())
 			Expect(wasConflictPaused).To(BeFalse())
 		})
@@ -3587,7 +3587,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			// Process awaiting reconnect annotation
 			deviceReportedVersion := "5"
-			wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
+			_, wasConflictPaused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, &deviceReportedVersion)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(wasConflictPaused).To(BeTrue())
 

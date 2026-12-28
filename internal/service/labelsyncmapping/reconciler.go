@@ -87,7 +87,7 @@ func (h *ServiceHandler) ReconcileDeviceLabels(ctx context.Context, orgID uuid.U
 		result.LabelsChanged = result.LabelsChanged || applied.LabelsChanged
 		result.ManagedLabelsChanged = result.ManagedLabelsChanged || applied.ManagedLabelsChanged
 		result.OwnershipChanged = result.OwnershipChanged || applied.OwnershipChanged
-		h.emitLabelChange(ctx, orgID, deviceName, applied)
+		h.emitLabelChange(ctx, orgID, &snapshot.Device.Device, applied)
 		latestRevision, err := h.store.GetDeviceMappingsRevision(ctx, orgID)
 		if err != nil {
 			result.MappingOutcomes = failedDeviceOutcomes(snapshot.Mappings, result.MappingOutcomes, err)
@@ -120,7 +120,7 @@ func (h *ServiceHandler) recordReconciliationFailure(ctx context.Context, orgID 
 		if err != nil {
 			return result, errors.Join(ErrConditionPersistence, failure, err)
 		}
-		h.emitLabelChange(ctx, orgID, name, applied)
+		h.emitLabelChange(ctx, orgID, &snapshot.Device, applied)
 		return result, failure
 	}
 	return result, errors.Join(ErrConditionPersistence, failure, flterrors.ErrResourceVersionConflict)
@@ -148,10 +148,10 @@ func labelReconciliationCondition(failure error) domain.Condition {
 	return condition
 }
 
-func (h *ServiceHandler) emitLabelChange(ctx context.Context, orgID uuid.UUID, name string, applied domain.DeviceLabelApplyResult) {
+func (h *ServiceHandler) emitLabelChange(ctx context.Context, orgID uuid.UUID, device *domain.Device, applied domain.DeviceLabelApplyResult) {
 	if applied.LabelsChanged || applied.ManagedLabelsChanged {
 		updates := &domain.ResourceUpdatedDetails{UpdatedFields: []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}}
-		event := common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, false, domain.DeviceKind, name, updates, h.log, nil)
+		event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), updates, h.log, nil)
 		if event != nil {
 			h.events.CreateEvent(ctx, orgID, event)
 		}

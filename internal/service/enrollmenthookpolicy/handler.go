@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	enrollmenthookpolicystore "github.com/flightctl/flightctl/internal/store/enrollmenthookpolicy"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -119,8 +120,8 @@ func (h *ServiceHandler) ReplaceEnrollmentHookPolicy(ctx context.Context, orgId 
 
 func (h *ServiceHandler) DeleteEnrollmentHookPolicy(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
 	deleted, err := h.store.Delete(ctx, orgId, name)
-	if err == nil && deleted {
-		h.callbackDeleted(ctx, domain.EnrollmentHookPolicyKind, orgId, name, nil, nil, deleted, err)
+	if err == nil && deleted != uuid.Nil {
+		h.callbackDeleted(ctx, orgId, deleted, name)
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.EnrollmentHookPolicyKind, &name)
 }
@@ -140,13 +141,14 @@ func (h *ServiceHandler) PatchEnrollmentHookPolicy(ctx context.Context, orgId uu
 
 func (h *ServiceHandler) callbackUpdated(ctx context.Context, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(domain.EnrollmentHookPolicyKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.EnrollmentHookPolicyKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 			return
 		}
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, nil, h.log, nil))
 			return
 		}
 
@@ -155,12 +157,12 @@ func (h *ServiceHandler) callbackUpdated(ctx context.Context, orgId uuid.UUID, n
 			return
 		}
 		updateDetails := common.ComputeResourceUpdatedDetails(oldPolicy.Metadata, newPolicy.Metadata)
-		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.EnrollmentHookPolicyKind, name, updateDetails, h.log, nil))
+		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, h.log, nil))
 	})
 }
 
-func (h *ServiceHandler) callbackDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackDeleted(ctx context.Context, orgId, uid uuid.UUID, name string) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, domain.ObjectReference{Kind: domain.EnrollmentHookPolicyKind, Name: name, Uid: model.UIDToAPI(uid)}, nil)
 	})
 }

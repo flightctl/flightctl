@@ -35,7 +35,7 @@ type Store interface {
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.EnrollmentRequest, apply EnrollmentRequestApplyFunc) (*domain.EnrollmentRequest, *domain.EnrollmentRequest, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.EnrollmentRequest, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.EnrollmentRequestList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 	// DenyEnrollmentRequestsForRevokedCredential denies up to limit pending
 	// Enrollment Requests of the credential in one statement. The name is for
 	// the message. Callers repeat it until it returns zero rows.
@@ -172,8 +172,8 @@ func (s *EnrollmentRequestStore) List(ctx context.Context, orgId uuid.UUID, list
 	return s.genericStore.List(ctx, orgId, listParams)
 }
 
-func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	var deleted bool
+func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	var deleted uuid.UUID
 	err := store.WithTransaction(ctx, s.dbHandler, func(txCtx context.Context) error {
 		tx := s.getDB(txCtx)
 		var request model.EnrollmentRequest
@@ -193,7 +193,9 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 			return nil
 		}
 		result := tx.Unscoped().Where("org_id = ? AND uid = ? AND spec IS NOT NULL", orgId, request.UID).Delete(&model.EnrollmentRequest{})
-		deleted = result.RowsAffected != 0
+		if result.RowsAffected != 0 {
+			deleted = request.UID
+		}
 		return store.ErrorFromGormError(result.Error)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return deleted, err

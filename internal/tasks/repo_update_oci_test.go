@@ -104,9 +104,9 @@ func TestDispatchOCIRepositoryFanOut(t *testing.T) {
 					repos.EXPECT().GetRepositoryFleetReferences(gomock.Any(), orgID, "repo").Return(&domain.FleetList{}, domain.StatusOK())
 					repos.EXPECT().GetRepositoryDeviceReferences(gomock.Any(), orgID, "repo").Return(&domain.DeviceList{}, domain.StatusOK())
 				}
-				names := make([]string, tc.pageSize)
-				for i := range names {
-					names[i] = fmt.Sprintf("device-%03d", start+i)
+				page := make([]domain.ObjectReference, tc.pageSize)
+				for i := range page {
+					page[i] = domain.ObjectReference{Kind: domain.DeviceKind, Name: fmt.Sprintf("device-%03d", start+i), Uid: lo.ToPtr(uuid.NewString())}
 				}
 				var previousCtx context.Context
 				checkContext := func(ctx context.Context) {
@@ -119,14 +119,14 @@ func TestDispatchOCIRepositoryFanOut(t *testing.T) {
 					}
 					previousCtx = ctx
 				}
-				targets.EXPECT().ListOCIDeviceNames(gomock.Any(), orgID, []string{"quay.io:5000", "quay.io:5001"}, tc.after, 100).
-					DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ []string, _ string, _ int) ([]string, error) {
+				targets.EXPECT().ListOCIDevices(gomock.Any(), orgID, []string{"quay.io:5000", "quay.io:5001"}, tc.after, 100).
+					DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ []string, _ string, _ int) ([]domain.ObjectReference, error) {
 						checkContext(ctx)
-						return names, nil
+						return page, nil
 					})
-				for _, name := range names[:tc.deliveries] {
-					devices.EXPECT().RequestOCIRepositoryReconcile(gomock.Any(), orgID, name).
-						DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ string) error {
+				for _, device := range page[:tc.deliveries] {
+					devices.EXPECT().RequestOCIRepositoryReconcile(gomock.Any(), orgID, device).
+						DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ domain.ObjectReference) error {
 							checkContext(ctx)
 							time.Sleep(tc.delay)
 							return tc.deliverErr

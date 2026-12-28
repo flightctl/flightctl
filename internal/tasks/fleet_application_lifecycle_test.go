@@ -25,7 +25,7 @@ func TestFleetApplicationLifecycleLogic_SyncFleet(t *testing.T) {
 		orgId := uuid.New()
 		log := logrus.New()
 		fleetName := "test-fleet"
-		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), fleetName, "app-1", domain.ApplicationLifecycleActionStop))
+		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), domain.ObjectReference{Kind: domain.FleetKind, Name: fleetName}, "app-1", domain.ApplicationLifecycleActionStop))
 
 		fleet := &domain.Fleet{
 			Metadata: domain.ObjectMeta{
@@ -66,7 +66,7 @@ func TestFleetApplicationLifecycleLogic_SyncFleet(t *testing.T) {
 		orgId := uuid.New()
 		log := logrus.New()
 		fleetName := "test-fleet"
-		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), fleetName, "app-1", domain.ApplicationLifecycleActionStart))
+		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), domain.ObjectReference{Kind: domain.FleetKind, Name: fleetName}, "app-1", domain.ApplicationLifecycleActionStart))
 
 		fleet := &domain.Fleet{
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr(fleetName)},
@@ -96,7 +96,7 @@ func TestFleetApplicationLifecycleLogic_SyncFleet(t *testing.T) {
 		orgId := uuid.New()
 		log := logrus.New()
 		fleetName := "test-fleet"
-		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), fleetName, "app-1", domain.ApplicationLifecycleActionStop))
+		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), domain.ObjectReference{Kind: domain.FleetKind, Name: fleetName}, "app-1", domain.ApplicationLifecycleActionStop))
 
 		fleet := &domain.Fleet{
 			Metadata: domain.ObjectMeta{
@@ -134,7 +134,7 @@ func TestFleetApplicationLifecycleLogic_SyncFleet(t *testing.T) {
 		orgId := uuid.New()
 		log := logrus.New()
 		fleetName := "test-fleet"
-		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), fleetName, "app-1", domain.ApplicationLifecycleActionStop))
+		event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(context.Background(), domain.ObjectReference{Kind: domain.FleetKind, Name: fleetName}, "app-1", domain.ApplicationLifecycleActionStop))
 
 		fleet := &domain.Fleet{
 			Metadata: domain.ObjectMeta{

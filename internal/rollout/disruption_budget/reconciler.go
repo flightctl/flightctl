@@ -172,7 +172,7 @@ func (r *reconciler) reconcileSelectionDevices(ctx context.Context, orgId uuid.U
 				continue
 			}
 			r.log.Infof("%v/%s: sending device to rendering", orgId, lo.FromPtr(d.Metadata.Name))
-			r.eventSvc.CreateEvent(ctx, orgId, common.GetFleetRolloutDeviceSelectedEvent(ctx, lo.FromPtr(d.Metadata.Name), lo.FromPtr(fleet.Metadata.Name), templateVersionName))
+			r.eventSvc.CreateEvent(ctx, orgId, common.GetFleetRolloutDeviceSelectedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &d.Metadata), lo.FromPtr(fleet.Metadata.Name), templateVersionName))
 			selected++
 		}
 		remaining -= selected

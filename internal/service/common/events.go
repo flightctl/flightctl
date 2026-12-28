@@ -137,13 +137,12 @@ func GetResourceCreatedOrUpdatedSuccessEvent(ctx context.Context, created bool, 
 }
 
 // GetDeviceEventFromUpdateDetails creates a device event from update details
-func GetDeviceEventFromUpdateDetails(ctx context.Context, resourceName string, update ResourceUpdate) *domain.Event {
+func GetDeviceEventFromUpdateDetails(ctx context.Context, device domain.ObjectReference, update ResourceUpdate) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: resourceName,
-		reason:       update.Reason,
-		message:      update.Details,
-		details:      nil,
+		object:  device,
+		reason:  update.Reason,
+		message: update.Details,
+		details: nil,
 	})
 }
 
@@ -192,51 +191,47 @@ func GetResourceDeletedSuccessEvent(ctx context.Context, object domain.ObjectRef
 }
 
 // GetEnrollmentRequestApprovedEvent creates an event for enrollment request approval
-func GetEnrollmentRequestApprovedEvent(ctx context.Context, resourceName string, log logrus.FieldLogger) *domain.Event {
+func GetEnrollmentRequestApprovedEvent(ctx context.Context, enrollmentRequest domain.ObjectReference, log logrus.FieldLogger) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.EnrollmentRequestKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonEnrollmentRequestApproved,
-		message:      formatResourceActionMessage(domain.EnrollmentRequestKind, "approved", nil),
-		details:      nil,
+		object:  enrollmentRequest,
+		reason:  domain.EventReasonEnrollmentRequestApproved,
+		message: formatResourceActionMessage(domain.EnrollmentRequestKind, "approved", nil),
+		details: nil,
 	})
 }
 
 // GetEnrollmentRequestApprovalFailedEvent creates an event for failed enrollment request approval
-func GetEnrollmentRequestApprovalFailedEvent(ctx context.Context, resourceName string, status domain.Status, log logrus.FieldLogger) *domain.Event {
+func GetEnrollmentRequestApprovalFailedEvent(ctx context.Context, enrollmentRequest domain.ObjectReference, status domain.Status, log logrus.FieldLogger) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.EnrollmentRequestKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonEnrollmentRequestApprovalFailed,
-		message:      fmt.Sprintf(formatResourceActionFailedTemplate(domain.EnrollmentRequestKind, "approval"), status.Message),
-		details:      nil,
+		object:  enrollmentRequest,
+		reason:  domain.EventReasonEnrollmentRequestApprovalFailed,
+		message: fmt.Sprintf(formatResourceActionFailedTemplate(domain.EnrollmentRequestKind, "approval"), status.Message),
+		details: nil,
 	})
 }
 
 // GetDeviceDecommissionedSuccessEvent creates an event for successful device decommission
-func GetDeviceDecommissionedSuccessEvent(ctx context.Context, _ bool, _ domain.ResourceKind, resourceName string, update *domain.ResourceUpdatedDetails, log logrus.FieldLogger) *domain.Event {
+func GetDeviceDecommissionedSuccessEvent(ctx context.Context, _ bool, device domain.ObjectReference, update *domain.ResourceUpdatedDetails, log logrus.FieldLogger) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonDeviceDecommissioned,
-		message:      formatResourceActionMessage(domain.DeviceKind, "decommissioned", nil),
-		details:      convertUpdateDetails(update),
+		object:  device,
+		reason:  domain.EventReasonDeviceDecommissioned,
+		message: formatResourceActionMessage(domain.DeviceKind, "decommissioned", nil),
+		details: convertUpdateDetails(update),
 	})
 }
 
 // GetDeviceDecommissionedFailureEvent creates an event for failed device decommission
-func GetDeviceDecommissionedFailureEvent(ctx context.Context, _ bool, _ domain.ResourceKind, resourceName string, status domain.Status) *domain.Event {
+func GetDeviceDecommissionedFailureEvent(ctx context.Context, _ bool, device domain.ObjectReference, status domain.Status) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonDeviceDecommissionFailed,
-		message:      fmt.Sprintf(formatResourceActionFailedTemplate(domain.DeviceKind, "decommission"), status.Message),
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonDeviceDecommissionFailed,
+		message: fmt.Sprintf(formatResourceActionFailedTemplate(domain.DeviceKind, "decommission"), status.Message),
+		details: nil,
 	})
 }
 
 // GetDeviceMultipleOwnersDetectedEvent creates an event for multiple fleet owners detected
-func GetDeviceMultipleOwnersDetectedEvent(ctx context.Context, deviceName string, matchingFleets []string, log logrus.FieldLogger) *domain.Event {
+func GetDeviceMultipleOwnersDetectedEvent(ctx context.Context, device domain.ObjectReference, matchingFleets []string, log logrus.FieldLogger) *domain.Event {
 	message := formatDeviceMultipleOwnersMessage(matchingFleets)
 
 	details := domain.EventDetails{}
@@ -250,16 +245,15 @@ func GetDeviceMultipleOwnersDetectedEvent(ctx context.Context, deviceName string
 	}
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceMultipleOwnersDetected,
-		message:      message,
-		details:      &details,
+		object:  device,
+		reason:  domain.EventReasonDeviceMultipleOwnersDetected,
+		message: message,
+		details: &details,
 	})
 }
 
 // GetDeviceMultipleOwnersResolvedEvent creates an event for multiple fleet owners resolved
-func GetDeviceMultipleOwnersResolvedEvent(ctx context.Context, deviceName string, resolutionType domain.DeviceMultipleOwnersResolvedDetailsResolutionType, assignedOwner *string, previousMatchingFleets []string, log logrus.FieldLogger) *domain.Event {
+func GetDeviceMultipleOwnersResolvedEvent(ctx context.Context, device domain.ObjectReference, resolutionType domain.DeviceMultipleOwnersResolvedDetailsResolutionType, assignedOwner *string, previousMatchingFleets []string, log logrus.FieldLogger) *domain.Event {
 	message := formatDeviceMultipleOwnersResolvedMessage(resolutionType, assignedOwner)
 
 	details := domain.EventDetails{}
@@ -275,168 +269,153 @@ func GetDeviceMultipleOwnersResolvedEvent(ctx context.Context, deviceName string
 	}
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceMultipleOwnersResolved,
-		message:      message,
-		details:      &details,
+		object:  device,
+		reason:  domain.EventReasonDeviceMultipleOwnersResolved,
+		message: message,
+		details: &details,
 	})
 }
 
 // GetDeviceSpecValidEvent creates an event for device spec becoming valid
-func GetDeviceSpecValidEvent(ctx context.Context, deviceName string) *domain.Event {
+func GetDeviceSpecValidEvent(ctx context.Context, device domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceSpecValid,
-		message:      "Device specification is valid.",
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonDeviceSpecValid,
+		message: "Device specification is valid.",
+		details: nil,
 	})
 }
 
 // GetDeviceSpecInvalidEvent creates an event for device spec becoming invalid
-func GetDeviceSpecInvalidEvent(ctx context.Context, deviceName string, message string) *domain.Event {
+func GetDeviceSpecInvalidEvent(ctx context.Context, device domain.ObjectReference, message string) *domain.Event {
 	msg := fmt.Sprintf("Device specification is invalid: %s.", message)
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceSpecInvalid,
-		message:      msg,
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonDeviceSpecInvalid,
+		message: msg,
+		details: nil,
 	})
 }
 
 // GetDeviceConflictResolvedEvent creates an event for device conflict being resolved
-func GetDeviceConflictResolvedEvent(ctx context.Context, deviceName string) *domain.Event {
+func GetDeviceConflictResolvedEvent(ctx context.Context, device domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceConflictResolved,
-		message:      "Device conflict has been resolved and device has been resumed.",
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonDeviceConflictResolved,
+		message: "Device conflict has been resolved and device has been resumed.",
+		details: nil,
 	})
 }
 
 // GetDeviceConflictPausedEvent creates an event for device being paused due to version conflict
-func GetDeviceConflictPausedEvent(ctx context.Context, deviceName string) *domain.Event {
+func GetDeviceConflictPausedEvent(ctx context.Context, device domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonDeviceConflictPaused,
-		message:      "Device has been paused due to version conflict after reconnection.",
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonDeviceConflictPaused,
+		message: "Device has been paused due to version conflict after reconnection.",
+		details: nil,
 	})
 }
 
 // GetFleetSpecValidEvent creates an event for fleet spec becoming valid
-func GetFleetSpecValidEvent(ctx context.Context, fleetName string) *domain.Event {
+func GetFleetSpecValidEvent(ctx context.Context, fleet domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: fleetName,
-		reason:       domain.EventReasonFleetValid,
-		message:      "Fleet specification is valid.",
-		details:      nil,
+		object:  fleet,
+		reason:  domain.EventReasonFleetValid,
+		message: "Fleet specification is valid.",
+		details: nil,
 	})
 }
 
 // GetFleetSpecInvalidEvent creates an event for fleet spec becoming invalid
-func GetFleetSpecInvalidEvent(ctx context.Context, fleetName string, message string) *domain.Event {
+func GetFleetSpecInvalidEvent(ctx context.Context, fleet domain.ObjectReference, message string) *domain.Event {
 	msg := fmt.Sprintf("Fleet specification is invalid: %s.", message)
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: fleetName,
-		reason:       domain.EventReasonFleetInvalid,
-		message:      msg,
-		details:      nil,
+		object:  fleet,
+		reason:  domain.EventReasonFleetInvalid,
+		message: msg,
+		details: nil,
 	})
 }
 
 // ResourceSync event functions
-func GetResourceSyncCommitDetectedEvent(ctx context.Context, resourceName string, commitHash string) *domain.Event {
+func GetResourceSyncCommitDetectedEvent(ctx context.Context, resourceSync domain.ObjectReference, commitHash string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncCommitDetected,
-		message:      fmt.Sprintf("New commit detected: %s.", commitHash),
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncCommitDetected,
+		message: fmt.Sprintf("New commit detected: %s.", commitHash),
+		details: nil,
 	})
 }
 
-func GetResourceSyncAccessibleEvent(ctx context.Context, resourceName string) *domain.Event {
+func GetResourceSyncAccessibleEvent(ctx context.Context, resourceSync domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncAccessible,
-		message:      "Repository is accessible.",
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncAccessible,
+		message: "Repository is accessible.",
+		details: nil,
 	})
 }
 
-func GetResourceSyncInaccessibleEvent(ctx context.Context, resourceName string, errorMessage string) *domain.Event {
+func GetResourceSyncInaccessibleEvent(ctx context.Context, resourceSync domain.ObjectReference, errorMessage string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncInaccessible,
-		message:      fmt.Sprintf("Repository is inaccessible: %s.", errorMessage),
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncInaccessible,
+		message: fmt.Sprintf("Repository is inaccessible: %s.", errorMessage),
+		details: nil,
 	})
 }
 
-func GetResourceSyncParsedEvent(ctx context.Context, resourceName string) *domain.Event {
+func GetResourceSyncParsedEvent(ctx context.Context, resourceSync domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncParsed,
-		message:      "Resources parsed successfully.",
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncParsed,
+		message: "Resources parsed successfully.",
+		details: nil,
 	})
 }
 
-func GetResourceSyncParsingFailedEvent(ctx context.Context, resourceName string, errorMessage string) *domain.Event {
+func GetResourceSyncParsingFailedEvent(ctx context.Context, resourceSync domain.ObjectReference, errorMessage string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncParsingFailed,
-		message:      fmt.Sprintf("Resource parsing failed: %s", errorMessage),
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncParsingFailed,
+		message: fmt.Sprintf("Resource parsing failed: %s", errorMessage),
+		details: nil,
 	})
 }
 
-func GetResourceSyncSyncedEvent(ctx context.Context, resourceName string) *domain.Event {
+func GetResourceSyncSyncedEvent(ctx context.Context, resourceSync domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncSynced,
-		message:      "Resources synced successfully.",
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncSynced,
+		message: "Resources synced successfully.",
+		details: nil,
 	})
 }
 
-func GetResourceSyncSyncFailedEvent(ctx context.Context, resourceName string, errorMessage string) *domain.Event {
+func GetResourceSyncSyncFailedEvent(ctx context.Context, resourceSync domain.ObjectReference, errorMessage string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.ResourceSyncKind,
-		resourceName: resourceName,
-		reason:       domain.EventReasonResourceSyncSyncFailed,
-		message:      fmt.Sprintf("Resource sync failed: %s.", errorMessage),
-		details:      nil,
+		object:  resourceSync,
+		reason:  domain.EventReasonResourceSyncSyncFailed,
+		message: fmt.Sprintf("Resource sync failed: %s.", errorMessage),
+		details: nil,
 	})
 }
 
 // GetFleetRolloutNewEvent creates an event for fleet rollout creation
-func GetFleetRolloutNewEvent(ctx context.Context, name string) *domain.Event {
+func GetFleetRolloutNewEvent(ctx context.Context, fleet domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: name,
-		reason:       domain.EventReasonFleetRolloutCreated,
-		message:      "Fleet rollout created.",
-		details:      nil,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutCreated,
+		message: "Fleet rollout created.",
+		details: nil,
 	})
 }
 
 // GetFleetRolloutBatchCompletedEvent creates an event for fleet rollout completion
-func GetFleetRolloutBatchCompletedEvent(ctx context.Context, name string, deployingTemplateVersion string, report *domain.RolloutBatchCompletionReport) *domain.Event {
+func GetFleetRolloutBatchCompletedEvent(ctx context.Context, fleet domain.ObjectReference, deployingTemplateVersion string, report *domain.RolloutBatchCompletionReport) *domain.Event {
 	details := domain.FleetRolloutBatchCompletedDetails{
 		DetailType:        domain.FleetRolloutBatchCompleted,
 		TemplateVersion:   deployingTemplateVersion,
@@ -453,16 +432,15 @@ func GetFleetRolloutBatchCompletedEvent(ctx context.Context, name string, deploy
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: name,
-		reason:       domain.EventReasonFleetRolloutBatchCompleted,
-		message:      fmt.Sprintf("Fleet rollout batch %s completed with %d%% success rate.", report.BatchName, report.SuccessPercentage),
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutBatchCompleted,
+		message: fmt.Sprintf("Fleet rollout batch %s completed with %d%% success rate.", report.BatchName, report.SuccessPercentage),
+		details: &eventDetails,
 	})
 }
 
 // GetFleetRolloutStartedEvent creates an event for fleet rollout start
-func GetFleetRolloutStartedEvent(ctx context.Context, templateVersionName string, fleetName string, immediateRollout bool, policyRemoved bool) *domain.Event {
+func GetFleetRolloutStartedEvent(ctx context.Context, templateVersionName string, fleet domain.ObjectReference, immediateRollout bool, policyRemoved bool) *domain.Event {
 	rolloutType := domain.Batched
 	if immediateRollout {
 		rolloutType = "None"
@@ -484,16 +462,15 @@ func GetFleetRolloutStartedEvent(ctx context.Context, templateVersionName string
 	}
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: fleetName,
-		reason:       domain.EventReasonFleetRolloutStarted,
-		message:      message,
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutStarted,
+		message: message,
+		details: &eventDetails,
 	})
 }
 
 // GetFleetRolloutDeviceSelectedEvent creates an event for fleet rollout device selection
-func GetFleetRolloutDeviceSelectedEvent(ctx context.Context, deviceName string, fleetName string, templateVersion string) *domain.Event {
+func GetFleetRolloutDeviceSelectedEvent(ctx context.Context, device domain.ObjectReference, fleetName string, templateVersion string) *domain.Event {
 	details := domain.FleetRolloutDeviceSelectedDetails{
 		DetailType:      domain.FleetRolloutDeviceSelected,
 		FleetName:       fleetName,
@@ -505,17 +482,16 @@ func GetFleetRolloutDeviceSelectedEvent(ctx context.Context, deviceName string, 
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonFleetRolloutDeviceSelected,
-		message:      fmt.Sprintf("Device was selected for update while rolling out fleet %s with template version %s.", fleetName, templateVersion),
-		details:      &eventDetails,
+		object:  device,
+		reason:  domain.EventReasonFleetRolloutDeviceSelected,
+		message: fmt.Sprintf("Device was selected for update while rolling out fleet %s with template version %s.", fleetName, templateVersion),
+		details: &eventDetails,
 	})
 }
 
 // GetApplicationLifecycleChangedEvent creates an event for a device-level application
 // lifecycle change (stop/start/restart).
-func GetApplicationLifecycleChangedEvent(ctx context.Context, deviceName string, appName string, action domain.ApplicationLifecycleChangedDetailsAction) *domain.Event {
+func GetApplicationLifecycleChangedEvent(ctx context.Context, device domain.ObjectReference, appName string, action domain.ApplicationLifecycleChangedDetailsAction) *domain.Event {
 	details := domain.ApplicationLifecycleChangedDetails{
 		DetailType: domain.ApplicationLifecycleChangedDT,
 		AppName:    appName,
@@ -527,17 +503,16 @@ func GetApplicationLifecycleChangedEvent(ctx context.Context, deviceName string,
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonApplicationLifecycleChanged,
-		message:      fmt.Sprintf("Requested %s of application %s on device %s.", action, appName, deviceName),
-		details:      &eventDetails,
+		object:  device,
+		reason:  domain.EventReasonApplicationLifecycleChanged,
+		message: fmt.Sprintf("Requested %s of application %s on device %s.", action, appName, device.Name),
+		details: &eventDetails,
 	})
 }
 
 // GetFleetApplicationLifecycleChangedEvent creates an event for a fleet-level application
 // lifecycle change (fleet-scoped stop/start APIs).
-func GetFleetApplicationLifecycleChangedEvent(ctx context.Context, fleetName string, appName string, action domain.ApplicationLifecycleChangedDetailsAction) *domain.Event {
+func GetFleetApplicationLifecycleChangedEvent(ctx context.Context, fleet domain.ObjectReference, appName string, action domain.ApplicationLifecycleChangedDetailsAction) *domain.Event {
 	details := domain.ApplicationLifecycleChangedDetails{
 		DetailType: domain.ApplicationLifecycleChangedDT,
 		AppName:    appName,
@@ -549,66 +524,61 @@ func GetFleetApplicationLifecycleChangedEvent(ctx context.Context, fleetName str
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: fleetName,
-		reason:       domain.EventReasonApplicationLifecycleChanged,
-		message:      fmt.Sprintf("Requested %s of application %s on fleet %s.", action, appName, fleetName),
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonApplicationLifecycleChanged,
+		message: fmt.Sprintf("Requested %s of application %s on fleet %s.", action, appName, fleet.Name),
+		details: &eventDetails,
 	})
 }
 
 // GetEnrollmentHookSucceededEvent creates an event when enrollment hooks complete successfully.
-func GetEnrollmentHookSucceededEvent(ctx context.Context, deviceName string) *domain.Event {
+func GetEnrollmentHookSucceededEvent(ctx context.Context, device domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonEnrollmentHookSucceeded,
-		message:      "Enrollment hooks completed successfully.",
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonEnrollmentHookSucceeded,
+		message: "Enrollment hooks completed successfully.",
+		details: nil,
 	})
 }
 
 // GetEnrollmentHookFailedEvent creates an event when enrollment hooks fail with Block policy.
-func GetEnrollmentHookFailedEvent(ctx context.Context, deviceName string, message string) *domain.Event {
+func GetEnrollmentHookFailedEvent(ctx context.Context, device domain.ObjectReference, message string) *domain.Event {
 	msg := fmt.Sprintf("Enrollment hook failed: %s.", message)
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonEnrollmentHookFailed,
-		message:      msg,
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonEnrollmentHookFailed,
+		message: msg,
+		details: nil,
 	})
 }
 
 // GetEnrollmentHookNotifyFailedEvent creates an event when enrollment hook notification fails
 // under Continue policy (worker patches Pending, agent proceeds).
-func GetEnrollmentHookNotifyFailedEvent(ctx context.Context, deviceName string, message string) *domain.Event {
+func GetEnrollmentHookNotifyFailedEvent(ctx context.Context, device domain.ObjectReference, message string) *domain.Event {
 	msg := fmt.Sprintf("Enrollment hook notification failed: %s.", message)
 
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonEnrollmentHookNotifyFailed,
-		message:      msg,
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonEnrollmentHookNotifyFailed,
+		message: msg,
+		details: nil,
 	})
 }
 
 // GetEnrollmentHookManualOverrideEvent creates an event when an operator manually overrides
 // a failed enrollment hook condition.
-func GetEnrollmentHookManualOverrideEvent(ctx context.Context, deviceName string) *domain.Event {
+func GetEnrollmentHookManualOverrideEvent(ctx context.Context, device domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.DeviceKind,
-		resourceName: deviceName,
-		reason:       domain.EventReasonEnrollmentHookManualOverride,
-		message:      "Enrollment hook failure was manually overridden by an operator.",
-		details:      nil,
+		object:  device,
+		reason:  domain.EventReasonEnrollmentHookManualOverride,
+		message: "Enrollment hook failure was manually overridden by an operator.",
+		details: nil,
 	})
 }
 
 // GetFleetRolloutBatchDispatchedEvent creates an event for fleet rollout batch dispatch
-func GetFleetRolloutBatchDispatchedEvent(ctx context.Context, fleetName string, templateVersion string, batch string) *domain.Event {
+func GetFleetRolloutBatchDispatchedEvent(ctx context.Context, fleet domain.ObjectReference, templateVersion string, batch string) *domain.Event {
 	details := domain.FleetRolloutBatchDispatchedDetails{
 		DetailType:      domain.FleetRolloutBatchDispatched,
 		TemplateVersion: templateVersion,
@@ -620,16 +590,15 @@ func GetFleetRolloutBatchDispatchedEvent(ctx context.Context, fleetName string, 
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: fleetName,
-		reason:       domain.EventReasonFleetRolloutBatchDispatched,
-		message:      "Fleet rollout batch dispatched.",
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutBatchDispatched,
+		message: "Fleet rollout batch dispatched.",
+		details: &eventDetails,
 	})
 }
 
 // GetFleetRolloutCompletedEvent creates an event for fleet rollout completion
-func GetFleetRolloutCompletedEvent(ctx context.Context, name string, templateVersion string) *domain.Event {
+func GetFleetRolloutCompletedEvent(ctx context.Context, fleet domain.ObjectReference, templateVersion string) *domain.Event {
 	details := domain.FleetRolloutCompletedDetails{
 		DetailType:      domain.FleetRolloutCompleted,
 		TemplateVersion: templateVersion,
@@ -640,16 +609,15 @@ func GetFleetRolloutCompletedEvent(ctx context.Context, name string, templateVer
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: name,
-		reason:       domain.EventReasonFleetRolloutCompleted,
-		message:      "Fleet rollout completed.",
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutCompleted,
+		message: "Fleet rollout completed.",
+		details: &eventDetails,
 	})
 }
 
 // GetFleetRolloutFailedEvent creates an event for fleet rollout failure
-func GetFleetRolloutFailedEvent(ctx context.Context, name string, deployingTemplateVersion string, message string) *domain.Event {
+func GetFleetRolloutFailedEvent(ctx context.Context, fleet domain.ObjectReference, deployingTemplateVersion string, message string) *domain.Event {
 	details := domain.FleetRolloutFailedDetails{
 		DetailType:      domain.FleetRolloutFailed,
 		TemplateVersion: deployingTemplateVersion,
@@ -660,33 +628,30 @@ func GetFleetRolloutFailedEvent(ctx context.Context, name string, deployingTempl
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.FleetKind,
-		resourceName: name,
-		reason:       domain.EventReasonFleetRolloutFailed,
-		message:      message,
-		details:      &eventDetails,
+		object:  fleet,
+		reason:  domain.EventReasonFleetRolloutFailed,
+		message: message,
+		details: &eventDetails,
 	})
 }
 
 // GetRepositoryAccessibleEvent creates an event for repository accessibility
-func GetRepositoryAccessibleEvent(ctx context.Context, name string) *domain.Event {
+func GetRepositoryAccessibleEvent(ctx context.Context, repository domain.ObjectReference) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.RepositoryKind,
-		resourceName: name,
-		reason:       domain.EventReasonRepositoryAccessible,
-		message:      "Repository is accessible.",
-		details:      nil,
+		object:  repository,
+		reason:  domain.EventReasonRepositoryAccessible,
+		message: "Repository is accessible.",
+		details: nil,
 	})
 }
 
 // GetRepositoryInaccessibleEvent creates an event for repository inaccessibility
-func GetRepositoryInaccessibleEvent(ctx context.Context, name string, errorMessage string) *domain.Event {
+func GetRepositoryInaccessibleEvent(ctx context.Context, repository domain.ObjectReference, errorMessage string) *domain.Event {
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: domain.RepositoryKind,
-		resourceName: name,
-		reason:       domain.EventReasonRepositoryInaccessible,
-		message:      fmt.Sprintf("Repository is inaccessible: %s.", errorMessage),
-		details:      nil,
+		object:  repository,
+		reason:  domain.EventReasonRepositoryInaccessible,
+		message: fmt.Sprintf("Repository is inaccessible: %s.", errorMessage),
+		details: nil,
 	})
 }
 
@@ -729,7 +694,7 @@ func GetDependencySyncProbeFailedEvent(ctx context.Context, object domain.Object
 }
 
 // GetReferencedRepositoryUpdatedEvent creates an event for a referenced repository being updated
-func GetReferencedRepositoryUpdatedEvent(ctx context.Context, kind domain.ResourceKind, name, repositoryName string) *domain.Event {
+func GetReferencedRepositoryUpdatedEvent(ctx context.Context, object domain.ObjectReference, repositoryName string) *domain.Event {
 	details := domain.ReferencedRepositoryUpdatedDetails{
 		DetailType: domain.ReferencedRepositoryUpdated,
 		Repository: repositoryName,
@@ -740,11 +705,10 @@ func GetReferencedRepositoryUpdatedEvent(ctx context.Context, kind domain.Resour
 		return nil
 	}
 	return getBaseEvent(ctx, resourceEvent{
-		resourceKind: kind,
-		resourceName: name,
-		reason:       domain.EventReasonReferencedRepositoryUpdated,
-		message:      fmt.Sprintf("Referenced repository %s updated.", repositoryName),
-		details:      &eventDetails,
+		object:  object,
+		reason:  domain.EventReasonReferencedRepositoryUpdated,
+		message: fmt.Sprintf("Referenced repository %s updated.", repositoryName),
+		details: &eventDetails,
 	})
 }
 

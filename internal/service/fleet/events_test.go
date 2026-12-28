@@ -29,7 +29,7 @@ func prepareTestFleetForEvents(name string) *domain.Fleet {
 
 func TestEmitFleetRolloutStartedEvent(t *testing.T) {
 	ev := &fakeEventsService{}
-	EmitFleetRolloutStartedEvent(context.Background(), ev, uuid.New(), "tv1", "fleet1", false)
+	EmitFleetRolloutStartedEvent(context.Background(), ev, uuid.New(), "tv1", domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet1"}, false)
 	require.Len(t, ev.created, 1)
 }
 
@@ -109,7 +109,7 @@ func TestEmitFleetUpdatedEvent(t *testing.T) {
 				{Type: domain.ConditionTypeFleetValid, Status: domain.ConditionStatusTrue, Reason: string(domain.EventReasonFleetValid)},
 			}},
 		}
-		emitFleetValidEvents(context.Background(), ev, uuid.New(), name, oldFleet, newFleet)
+		emitFleetValidEvents(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: name}, oldFleet, newFleet)
 		require.Len(t, ev.created, 1)
 		require.Equal(t, domain.EventReasonFleetValid, ev.created[0].Reason)
 	})
@@ -129,7 +129,7 @@ func TestEmitFleetUpdatedEvent(t *testing.T) {
 				{Type: domain.ConditionTypeFleetValid, Status: domain.ConditionStatusFalse, Reason: string(domain.EventReasonFleetInvalid), Message: "bad config"},
 			}},
 		}
-		emitFleetValidEvents(context.Background(), ev, uuid.New(), name, oldFleet, newFleet)
+		emitFleetValidEvents(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: name}, oldFleet, newFleet)
 		require.Len(t, ev.created, 1)
 		require.Equal(t, domain.EventReasonFleetInvalid, ev.created[0].Reason)
 	})
@@ -142,14 +142,14 @@ func TestEmitFleetUpdatedEvent(t *testing.T) {
 				{Type: domain.ConditionTypeFleetValid, Status: domain.ConditionStatusTrue, Reason: string(domain.EventReasonFleetValid)},
 			}},
 		}
-		emitFleetValidEvents(context.Background(), ev, uuid.New(), "f1", fleet, fleet)
+		emitFleetValidEvents(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: "f1"}, fleet, fleet)
 		require.Empty(t, ev.created)
 	})
 
 	t.Run("When the new fleet has no status it should not emit an event", func(t *testing.T) {
 		ev := &fakeEventsService{}
 		fleet := &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr("f1")}}
-		emitFleetValidEvents(context.Background(), ev, uuid.New(), "f1", fleet, fleet)
+		emitFleetValidEvents(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: "f1"}, fleet, fleet)
 		require.Empty(t, ev.created)
 	})
 

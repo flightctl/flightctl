@@ -133,6 +133,6 @@ func (h *ServiceHandler) callbackTemplateVersionUpdated(ctx context.Context, res
 // callbackTemplateVersionDeleted is the template version-specific callback that handles template version deletion events
 func (h *ServiceHandler) callbackTemplateVersionDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
 	})
 }

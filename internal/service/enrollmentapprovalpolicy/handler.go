@@ -359,7 +359,7 @@ func (handler *ServiceHandler) DeleteEnrollmentApprovalPolicy(ctx context.Contex
 	})
 	if err == nil && handler.events != nil {
 		common.SafeEventCallback(handler.log, func() {
-			handler.events.HandleGenericResourceDeletedEvents(ctx, domain.EnrollmentApprovalPolicyKind, orgID, name, nil, nil, false, nil)
+			handler.events.HandleGenericResourceDeletedEvents(ctx, orgID, domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: name}, nil)
 		})
 	}
 	return policyErrorToAPIStatus(err, name, false)

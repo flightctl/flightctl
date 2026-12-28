@@ -94,13 +94,13 @@ func (f *fakeResourceSyncStore) LockForDelete(ctx context.Context, orgId uuid.UU
 	return uuid.MustParse(lo.FromPtr(item.Metadata.Uid)), nil
 }
 
-func (f *fakeResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (f *fakeResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	f.calls = append(f.calls, "delete")
 	if _, exists := f.items[name]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.items, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeResourceSyncStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, error) {
@@ -168,10 +168,10 @@ type fakeEventsService struct {
 }
 
 type recordedCallback struct {
-	orgId   uuid.UUID
-	name    string
-	created bool
-	err     error
+	object domain.ObjectReference
+	orgId  uuid.UUID
+	name   string
+	err    error
 }
 
 func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
@@ -181,8 +181,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: name, created: created, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, object: object, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeResourceSyncStore, *fakeCatalogService, *fakeFleetService, *fakeEventsService) {

@@ -362,6 +362,6 @@ func (h *ServiceHandler) callbackAuthProviderUpdated(ctx context.Context, resour
 // callbackAuthProviderDeleted is the auth provider-specific callback that handles auth provider deletion events
 func (h *ServiceHandler) callbackAuthProviderDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
 	})
 }
