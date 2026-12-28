@@ -52,7 +52,9 @@ func (p PopulateDependencyRefsLogic) PopulateForFleet(ctx context.Context, fleet
 	}
 
 	refs := collectConfigRefs(p.log, fleet.Spec.Template.Spec.Config, fleetName, "")
-	linkToFleet(refs, fleetRef(fleet))
+	if err := linkToFleet(refs, fleetRef(fleet)); err != nil {
+		return err
+	}
 	if st := p.dependencyrefSvc.ReplaceDependencyRefsByFleet(ctx, p.orgId, fleetName, refs); st.Code != http.StatusOK {
 		return fmt.Errorf("replacing dependency refs for fleet %s: %s", fleetName, st.Message)
 	}
@@ -105,14 +107,15 @@ func (p PopulateDependencyRefsLogic) HandleDeletion(ctx context.Context, event d
 	return nil
 }
 
-func linkToFleet(refs []model.DependencyRef, fleet domain.OwnerRef) {
+func linkToFleet(refs []model.DependencyRef, fleet domain.OwnerRef) error {
 	uid, err := uuid.Parse(fleet.UID)
 	if err != nil {
-		return
+		return fmt.Errorf("parse UID %q of fleet %s: %w", fleet.UID, fleet.Name, err)
 	}
 	for i := range refs {
 		refs[i].FleetUID = &uid
 	}
+	return nil
 }
 
 func isFleetOwned(device *domain.Device) bool {

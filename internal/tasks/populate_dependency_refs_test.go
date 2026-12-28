@@ -823,3 +823,21 @@ func makeUpdateDetails(t *testing.T, fields ...domain.ResourceUpdatedDetailsUpda
 	require.NoError(t, ed.FromResourceUpdatedDetails(details))
 	return &ed
 }
+
+func TestLinkToFleet(t *testing.T) {
+	t.Run("When the fleet UID is invalid it should return an error", func(t *testing.T) {
+		refs := []model.DependencyRef{{}}
+		err := linkToFleet(refs, domain.OwnerRef{Kind: domain.FleetKind, Name: "fleet", UID: "not-a-uuid"})
+		require.Error(t, err)
+	})
+
+	t.Run("When the fleet UID is valid it should set it on every reference", func(t *testing.T) {
+		uid := uuid.New()
+		refs := []model.DependencyRef{{}, {}}
+		require.NoError(t, linkToFleet(refs, domain.OwnerRef{Kind: domain.FleetKind, Name: "fleet", UID: uid.String()}))
+		for _, ref := range refs {
+			require.NotNil(t, ref.FleetUID)
+			require.Equal(t, uid, *ref.FleetUID)
+		}
+	})
+}
