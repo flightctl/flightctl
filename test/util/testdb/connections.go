@@ -71,6 +71,13 @@ func (k *keptConnections) close() {
 	}
 }
 
+// leased reports whether the spec that got this lease still owns the database.
+func (k *keptConnections) leased(lease int) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.lease == lease
+}
+
 func (k *keptConnections) take(lease int) (*stdlib.Conn, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -138,6 +145,12 @@ func (c *leasedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		var ok bool
 		if conn, ok = opened.(*stdlib.Conn); !ok {
 			return nil, errors.Join(fmt.Errorf("unexpected connection type %T", opened), opened.Close())
+		}
+		// sql.DB hands this connection to the caller even if it was closed in the meantime, and
+		// the database may already belong to another spec. If it does not yet, reset sees the
+		// connection and has the database dropped.
+		if !c.kept.leased(c.lease) {
+			return nil, errors.Join(errLeaseEnded, conn.Close())
 		}
 	}
 	return &leasedConn{Conn: conn, kept: c.kept, lease: c.lease}, nil

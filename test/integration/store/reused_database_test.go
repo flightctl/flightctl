@@ -3,7 +3,12 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/store"
@@ -87,6 +92,51 @@ func databaseContent(ctx context.Context, db *gorm.DB) map[string]string {
 	Expect(db.WithContext(ctx).Raw(`SELECT sequencename || ' ' || coalesce(last_value::text, 'unused') FROM pg_sequences ORDER BY 1`).Scan(&sequences).Error).To(Succeed())
 	content["sequences"] = strings.Join(sequences, "\n")
 	return content
+}
+
+// startPostgresProxy forwards connections to the database server of cfg and returns its port. After
+// hold is called, it does not forward new ones until release is called. held receives a value when
+// a connection starts to wait.
+func startPostgresProxy(cfg *config.Config) (port uint, hold, release func(), held <-chan struct{}) {
+	GinkgoHelper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(listener.Close)
+	server := net.JoinHostPort(cfg.Database.Hostname, fmt.Sprint(cfg.Database.Port))
+	var holding atomic.Bool
+	released, waiting := make(chan struct{}), make(chan struct{}, 1)
+	forward := func(client net.Conn) {
+		defer client.Close()
+		if holding.Load() {
+			waiting <- struct{}{}
+			<-released
+		}
+		upstream, err := net.Dial("tcp", server)
+		if err != nil {
+			return
+		}
+		defer upstream.Close()
+		go func() {
+			_, _ = io.Copy(upstream, client)
+			upstream.Close()
+		}()
+		_, _ = io.Copy(client, upstream)
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go forward(client)
+		}
+	}()
+	release = sync.OnceFunc(func() {
+		holding.Store(false)
+		close(released)
+	})
+	DeferCleanup(release)
+	return uint(listener.Addr().(*net.TCPAddr).Port), func() { holding.Store(true) }, release, waiting //nolint:gosec // G115: a TCP port always fits.
 }
 
 var _ = Describe("Reused test databases", func() {
@@ -187,6 +237,43 @@ var _ = Describe("Reused test databases", func() {
 		Expect(second.WithContext(ctx).Table("organizations").Count(&organizations).Error).To(Succeed())
 		Expect(called).To(BeFalse())
 		Expect(first.WithContext(ctx).Exec(`DELETE FROM organizations`).Error).To(MatchError(ContainSubstring("closed")))
+		finish(cfg, reused, second)
+	})
+
+	It("When a spec is still connecting as it ends the connection should not reach the next spec's data", func() {
+		var hold, release func()
+		var held <-chan struct{}
+		throughProxy := func(cfg *config.Config, log *logrus.Logger, opts ...store.InitOption) (*gorm.DB, error) {
+			proxied, database := *cfg, *cfg.Database
+			database.Hostname = "127.0.0.1"
+			database.Port, hold, release, held = startPostgresProxy(cfg)
+			proxied.Database = &database
+			return store.InitDB(&proxied, log, opts...)
+		}
+		cfg, name, first, err := testdb.CreateTestDB(ctx, log, "", throughProxy)
+		Expect(err).NotTo(HaveOccurred())
+
+		// While this transaction uses the only open connection, the query has to open another.
+		tx := first.WithContext(ctx).Begin()
+		Expect(tx.Error).NotTo(HaveOccurred())
+		hold()
+		late := make(chan error, 1)
+		go func() { late <- first.WithContext(ctx).Exec(`UPDATE organizations SET display_name = 'late'`).Error }()
+		Eventually(held).Should(Receive())
+		Expect(tx.Rollback().Error).To(Succeed())
+		finish(cfg, name, first)
+
+		cfg, reused, second := create("")
+		Expect(reused).To(Equal(name))
+		release()
+		var lateErr error
+		Eventually(late).WithTimeout(10 * time.Second).Should(Receive(&lateErr))
+		Expect(lateErr).To(MatchError(ContainSubstring("returned with DeleteTestDB")))
+		var changed int64
+		Expect(second.WithContext(ctx).Table("organizations").Where("display_name = 'late'").Count(&changed).Error).To(Succeed())
+		Expect(changed).To(BeZero())
+		// The kept connection ends with the proxy, so have the database replaced.
+		Expect(second.WithContext(ctx).Exec(`CREATE TEMP TABLE leftover (id int)`).Error).To(Succeed())
 		finish(cfg, reused, second)
 	})
 

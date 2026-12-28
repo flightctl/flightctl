@@ -818,15 +818,17 @@ var _ = Describe("Device Agent behavior", func() {
 				return []v1beta1.ResourceAlertRule{{Severity: severity, Percentage: percentage, Duration: "2s"}}
 			}
 			var disk, memory, cpu v1beta1.ResourceMonitor
-			Expect(disk.FromDiskResourceMonitorSpec(v1beta1.DiskResourceMonitorSpec{
-				MonitorType: resource.DiskMonitorType, SamplingInterval: "1s", Path: "/",
-				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 0),
-			})).To(Succeed())
+			// Memory is the only usage that is above 0% on every host: that of a large disk can
+			// round to 0%.
 			Expect(memory.FromMemoryResourceMonitorSpec(v1beta1.MemoryResourceMonitorSpec{
 				MonitorType: resource.MemoryMonitorType, SamplingInterval: "1s",
-				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeWarning, 0),
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 0),
 			})).To(Succeed())
-			// Usage never exceeds 100%, so this one must stay healthy.
+			// Usage never exceeds 100%, so these two must stay healthy.
+			Expect(disk.FromDiskResourceMonitorSpec(v1beta1.DiskResourceMonitorSpec{
+				MonitorType: resource.DiskMonitorType, SamplingInterval: "1s", Path: "/",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 100),
+			})).To(Succeed())
 			Expect(cpu.FromCpuResourceMonitorSpec(v1beta1.CpuResourceMonitorSpec{
 				MonitorType: resource.CPUMonitorType, SamplingInterval: "1s",
 				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 100),
@@ -845,8 +847,8 @@ var _ = Describe("Device Agent behavior", func() {
 				g.Expect(device.Status).ToNot(BeNil())
 				g.Expect(device.Status.Resources).To(Equal(v1beta1.DeviceResourceStatus{
 					Cpu:    v1beta1.DeviceResourceStatusHealthy,
-					Disk:   v1beta1.DeviceResourceStatusCritical,
-					Memory: v1beta1.DeviceResourceStatusWarning,
+					Disk:   v1beta1.DeviceResourceStatusHealthy,
+					Memory: v1beta1.DeviceResourceStatusCritical,
 				}))
 				g.Expect(device.Status.Summary.Status).To(Equal(v1beta1.DeviceSummaryStatusError))
 			}, TIMEOUT, POLLING).Should(Succeed())
