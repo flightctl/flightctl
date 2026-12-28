@@ -125,6 +125,8 @@ type deploymentInfo struct {
 	Name string
 	// Internal controls which namespace is used: true → internalNamespace, false → namespace (external).
 	Internal bool
+	// Optional deployments may be absent when disabled in the Helm values.
+	Optional bool
 }
 
 // defaultDeploymentRegistry is the ordered list of FlightCtl deployments that
@@ -137,10 +139,10 @@ var defaultDeploymentRegistry = []deploymentInfo{
 	{Name: "flightctl-worker", Internal: true},
 	{Name: "flightctl-delta-worker", Internal: true},
 	{Name: "flightctl-periodic", Internal: true},
-	{Name: "flightctl-imagebuilder-api", Internal: false},
-	{Name: "flightctl-imagebuilder-worker", Internal: true},
-	{Name: "flightctl-alert-exporter", Internal: true},
-	{Name: "flightctl-alertmanager-proxy", Internal: false},
+	{Name: "flightctl-imagebuilder-api", Internal: false, Optional: true},
+	{Name: "flightctl-imagebuilder-worker", Internal: true, Optional: true},
+	{Name: "flightctl-alert-exporter", Internal: true, Optional: true},
+	{Name: "flightctl-alertmanager-proxy", Internal: false, Optional: true},
 }
 
 // Deployer performs deployment-type-specific restore operations.
@@ -1274,7 +1276,8 @@ const (
 
 // StopServices scales FlightCtl deployments to zero replicas, recording the
 // original counts so StartServices can restore them, then waits until each
-// deployment has no running pods before returning.
+// deployment has no running pods before returning. Optional deployments disabled
+// in the Helm values are skipped when not installed.
 func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1289,6 +1292,10 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 		ns := k.namespaceFor(dep)
 		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
 		if err != nil {
+			if dep.Optional && apierrors.IsNotFound(err) {
+				k.log.Infof("Skipping optional deployment %q in namespace %q: not installed", dep.Name, ns)
+				continue
+			}
 			return fmt.Errorf("failed to get deployment %q in namespace %q: %w", dep.Name, ns, err)
 		}
 		if deployment.Spec.Replicas != nil {
