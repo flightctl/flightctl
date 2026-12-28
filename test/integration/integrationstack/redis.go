@@ -35,6 +35,19 @@ const (
 	redisDataDir        = "/tmp/flightctl-redis"
 )
 
+// failedLocks keeps the files of locks that could not be released safely reachable until process
+// exit. Otherwise the os.File finalizer could close one and let another lease use the server.
+var failedLocks struct {
+	sync.Mutex
+	unlock []func()
+}
+
+func retainLockUntilExit(unlock func()) {
+	failedLocks.Lock()
+	defer failedLocks.Unlock()
+	failedLocks.unlock = append(failedLocks.unlock, unlock)
+}
+
 // redisScript keeps a server running on each port it is given. Each start gets a new empty data
 // directory, so a SAVE in one server cannot leak into another server when it restarts. The ACL
 // file keeps a management user that lease credential changes do not affect.
@@ -178,6 +191,7 @@ func LeaseRedis(ctx context.Context) (host string, port uint, password string, r
 					manager, restartErr := restartRedis(restartCtx, server, globalPassword)
 					restartCancel()
 					if restartErr != nil {
+						retainLockUntilExit(unlock)
 						logrus.Errorf("Restarting Redis server %s after a failed password restore: %v; keeping it locked", server.address(), restartErr)
 						return
 					}
