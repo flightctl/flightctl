@@ -7,12 +7,40 @@ import argparse
 import concurrent.futures
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+
+_active_processes = set()
+_active_processes_lock = threading.Lock()
+
+
+def register_process(process):
+    with _active_processes_lock:
+        _active_processes.add(process)
+
+
+def unregister_process(process):
+    with _active_processes_lock:
+        _active_processes.discard(process)
+
+
+def stop_active_processes():
+    with _active_processes_lock:
+        processes = list(_active_processes)
+    for process in processes:
+        if process.poll() is not None:
+            continue
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 DEFAULT_SUITE_SECONDS = {
@@ -124,6 +152,107 @@ def suite_name(package: Path, root: Path) -> str:
         return package.name
 
 
+def write_go_test_reports(package, root, output_dir, output, returncode, duration, args):
+    converted = subprocess.run(
+        ["go", "tool", "test2json", "-t"],
+        input=output,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=root,
+        check=True,
+    )
+    events = [json.loads(line) for line in converted.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    tests = {}
+    order = []
+    suite_start = None
+    suite_end = None
+    for event in events:
+        timestamp = event.get("Time")
+        if timestamp:
+            suite_start = suite_start or timestamp
+            suite_end = timestamp
+        name = event.get("Test")
+        action = event.get("Action")
+        if action == "run" and name:
+            order.append(name)
+            tests[name] = {"state": "pending", "elapsed": 0.0, "start": timestamp, "end": timestamp, "output": []}
+        elif name in tests:
+            if action == "output":
+                tests[name]["output"].append(event.get("Output", ""))
+            elif action in ("pass", "fail", "skip"):
+                tests[name].update(
+                    state={"pass": "passed", "fail": "failed", "skip": "skipped"}[action],
+                    elapsed=float(event.get("Elapsed", 0)),
+                    end=timestamp,
+                )
+
+    spec_reports = []
+    failures = 0
+    skipped = 0
+    for name in order:
+        test = tests[name]
+        state = test["state"]
+        if state == "failed":
+            failures += 1
+        elif state == "skipped":
+            skipped += 1
+        spec = {
+            "LeafNodeType": "It",
+            "LeafNodeText": name,
+            "State": state,
+            "StartTime": test["start"],
+            "EndTime": test["end"],
+            "RunTime": int(test["elapsed"] * 1e9),
+            "CapturedOutput": "".join(test["output"]),
+        }
+        if state == "failed":
+            spec["Failure"] = {"Message": "".join(test["output"])[-4000:]}
+        spec_reports.append(spec)
+
+    suite = {
+        "SuitePath": str(package),
+        "SuiteDescription": suite_name(package, root),
+        "SuiteLabels": [],
+        "SuiteSucceeded": returncode == 0,
+        "PreRunStats": {"TotalSpecs": len(order), "SpecsThatWillRun": len(order)},
+        "StartTime": suite_start,
+        "EndTime": suite_end,
+        "RunTime": int(duration * 1e9),
+        "SuiteConfig": {},
+        "SpecReports": spec_reports,
+    }
+    json_path = output_dir / args.json_report
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps([suite], indent=2) + "\n")
+
+    junit_path = output_dir / args.junit_report
+    junit_path.parent.mkdir(parents=True, exist_ok=True)
+    testsuite = ET.Element(
+        "testsuite",
+        name=suite["SuiteDescription"],
+        tests=str(len(order)),
+        failures=str(failures),
+        errors="0",
+        skipped=str(skipped),
+        time=f"{duration:.6f}",
+    )
+    for name in order:
+        test = tests[name]
+        testcase = ET.SubElement(
+            testsuite,
+            "testcase",
+            name=name,
+            classname=suite["SuiteDescription"],
+            time=f"{test['elapsed']:.6f}",
+        )
+        if test["state"] == "skipped":
+            ET.SubElement(testcase, "skipped")
+        elif test["state"] != "passed":
+            failure = ET.SubElement(testcase, "failure", message=f"test {test['state']}")
+            failure.text = "".join(test["output"])[-4000:]
+    ET.ElementTree(testsuite).write(junit_path, encoding="utf-8", xml_declaration=True)
+
+
 def run_package(
     index: int,
     package: Path,
@@ -138,7 +267,14 @@ def run_package(
     log_path = output_dir / "run.log"
     is_precompiled_go_test = precompiled_binaries is not None and package == root / "test/integration"
     if is_precompiled_go_test:
-        command = [str(precompiled_binaries[package]), f"-test.timeout={args.timeout}"]
+        command = [str(precompiled_binaries[package]), f"-test.timeout={args.timeout}", "-test.v"]
+    elif precompiled_binaries is not None:
+        command = [
+            str(precompiled_binaries[package]),
+            f"-test.timeout={args.timeout}",
+            f"--ginkgo.junit-report={output_dir / args.junit_report}",
+            f"--ginkgo.json-report={output_dir / args.json_report}",
+        ]
         if args.verbose:
             command.append("-test.v")
     else:
@@ -153,14 +289,14 @@ def run_package(
                 "--keep-going",
             ]
         )
-        if args.race and precompiled_binaries is None:
+        if args.race:
             command.append("--race")
         if args.verbose:
             command.append("--vv")
         command.extend(f"--focus={focus}" for focus in args.focus)
         if args.repeat_count > 1:
             command.append(f"--repeat={args.repeat_count - 1}")
-        command.append(str(precompiled_binaries[package]) if precompiled_binaries is not None else str(package))
+        command.append(str(package))
 
     start = time.monotonic()
     build_env = os.environ.copy()
@@ -168,20 +304,36 @@ def run_package(
         existing_goflags = build_env.get("GOFLAGS", "").strip()
         if args.build_procs > 0:
             build_env["GOFLAGS"] = f"{existing_goflags} -p={args.build_procs}".strip()
-    package_cwd = (
-        package if is_precompiled_go_test else root
-    )
+    package_cwd = package if is_precompiled_go_test else root
+    returncode = None
     with log_path.open("wb") as log_file:
-        completed = None
         run_count = args.repeat_count if is_precompiled_go_test else 1
         for _ in range(run_count):
-            completed = subprocess.run(
-                command, cwd=package_cwd, env=build_env, stdout=log_file, stderr=subprocess.STDOUT
+            process = subprocess.Popen(
+                command,
+                cwd=package_cwd,
+                env=build_env,
+                stdout=subprocess.PIPE if is_precompiled_go_test else log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
-            if completed.returncode != 0:
+            register_process(process)
+            try:
+                if is_precompiled_go_test:
+                    output, _ = process.communicate()
+                    log_file.write(output)
+                else:
+                    process.wait()
+            finally:
+                unregister_process(process)
+            returncode = process.returncode
+            if returncode != 0:
                 break
-    assert completed is not None
-    return package, completed.returncode, log_path, output_dir, time.monotonic() - start
+    assert returncode is not None
+    duration = time.monotonic() - start
+    if is_precompiled_go_test:
+        write_go_test_reports(package, root, output_dir, output, returncode, duration, args)
+    return package, returncode, log_path, output_dir, duration
 
 
 def compile_packages(
@@ -238,21 +390,25 @@ def remove_precompiled_binaries(packages: list[Path], existing_binaries: dict[Pa
             path.unlink(missing_ok=True)
 
 
+def require_reports(report_paths: list[Path]) -> None:
+    missing = [str(path) for path in report_paths if not path.is_file()]
+    if missing:
+        raise RuntimeError("missing test reports: " + ", ".join(missing))
+
+
 def merge_json_reports(report_paths: list[Path], destination: Path) -> None:
+    require_reports(report_paths)
     reports = []
     for path in report_paths:
-        if not path.is_file():
-            continue
         value = json.loads(path.read_text())
         reports.extend(value if isinstance(value, list) else [value])
     destination.write_text(json.dumps(reports, indent=2) + "\n")
 
 
 def merge_junit_reports(report_paths: list[Path], destination: Path) -> None:
+    require_reports(report_paths)
     suites = []
     for path in report_paths:
-        if not path.is_file():
-            continue
         document = ET.parse(path).getroot()
         if document.tag == "testsuite":
             suites.append(document)
@@ -311,7 +467,8 @@ def main() -> int:
             )
 
             futures = {}
-            with concurrent.futures.ThreadPoolExecutor(max_workers=concurrent_suites) as executor:
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=concurrent_suites)
+            try:
                 for index, package in enumerate(packages):
                     future = executor.submit(
                         run_package,
@@ -328,12 +485,13 @@ def main() -> int:
                     results[package] = (returncode, log_path, output_dir)
                     state = "passed" if returncode == 0 else f"failed (exit {returncode})"
                     print(f"{state}: {suite_name(package, root)} in {package_time:.1f}s", flush=True)
+            finally:
+                for future in futures:
+                    future.cancel()
+                stop_active_processes()
+                executor.shutdown(wait=True)
 
             ordered_outputs = [results[package][2] for package in packages]
-            report_paths = [path / args.json_report for path in ordered_outputs]
-            merge_json_reports(report_paths, report_dir / args.json_report)
-            merge_junit_reports([path / args.junit_report for path in ordered_outputs], report_dir / args.junit_report)
-
             failed = [package for package in packages if results[package][0] != 0]
             if failed:
                 for package in failed:
@@ -341,6 +499,12 @@ def main() -> int:
                     lines = log_path.read_text(errors="replace").splitlines()
                     print(f"\n--- {suite_name(package, root)} output ---", file=sys.stderr)
                     print("\n".join(lines[-80:]), file=sys.stderr)
+
+            report_paths = [path / args.json_report for path in ordered_outputs]
+            merge_json_reports(report_paths, report_dir / args.json_report)
+            merge_junit_reports([path / args.junit_report for path in ordered_outputs], report_dir / args.junit_report)
+
+            if failed:
                 print(f"{len(failed)} of {len(packages)} integration packages failed", file=sys.stderr)
                 return 1
 
