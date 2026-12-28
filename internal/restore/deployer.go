@@ -1334,6 +1334,7 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 }
 
 // StartServices scales FlightCtl deployments back to the replica counts recorded by StopServices.
+// Optional deployments removed by the restored Helm values are skipped.
 func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1353,6 +1354,11 @@ func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 		}
 		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
 		if err != nil {
+			// Restoring Helm values can remove optional deployments that were stopped.
+			if dep.Optional && apierrors.IsNotFound(err) {
+				k.log.Infof("Skipping optional deployment %q in namespace %q: no longer installed", dep.Name, ns)
+				continue
+			}
 			k.log.Warnf("Failed to get deployment %q for scale-up (manual restart required): %v", dep.Name, err)
 			if firstErr == nil {
 				firstErr = err
