@@ -178,8 +178,8 @@ func (s *ServiceTestSuite) Setup() {
 	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, redisHost, redisPort, redisPassword)
 	Expect(err).ToNot(HaveOccurred())
 	DeferCleanup(kvStore.Close)
-	// Queue consumer groups are shared through Redis. Remove messages left by earlier specs so
-	// a consumer in this spec cannot receive an event it has no services to handle.
+	// Every spec in this process shares one Redis. Start from an empty one so that
+	// task messages left by an earlier spec cannot reach this spec's consumers.
 	Expect(kvStore.DeleteAllKeys(s.Ctx)).To(Succeed())
 	s.kvStore = kvStore
 

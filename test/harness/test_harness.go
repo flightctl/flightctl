@@ -77,6 +77,10 @@ type TestHarness struct {
 	skipAutoStart  bool
 	// policyClockOffset shifts the clock the agent evaluates update schedules with.
 	policyClockOffset atomic.Int64
+	// agentExited records that the running agent tried to terminate the process,
+	// and agentRebooted that it asked to reboot the device.
+	agentExited   atomic.Bool
+	agentRebooted atomic.Bool
 
 	// internals for server
 	serverListener  net.Listener
@@ -485,6 +489,9 @@ func (h *TestHarness) Cleanup() {
 	// unset env var for the test dir path
 	os.Unsetenv(agent_config.TestRootDirEnvKey)
 	h.ctrl.Finish()
+	if h.agentExited.Load() {
+		Fail("the agent terminated itself unexpectedly; see the fatal message in the agent log")
+	}
 }
 
 func (h *TestHarness) AgentDownloadedCertificate() bool {
@@ -505,11 +512,35 @@ func (h *TestHarness) StopAgent() {
 	h.agentFinished = nil
 }
 
+// WaitForAgentReboot waits for the agent to reboot the device, which the
+// harness simulates by stopping the agent.
+func (h *TestHarness) WaitForAgentReboot(timeout time.Duration) error {
+	if h.agentFinished == nil {
+		return errors.New("agent is not running")
+	}
+	select {
+	case <-h.agentFinished:
+	case <-time.After(timeout):
+		return fmt.Errorf("agent did not reboot the device within %s", timeout)
+	}
+	if !h.agentRebooted.Load() {
+		return errors.New("agent stopped without rebooting the device")
+	}
+	return nil
+}
+
 func (h *TestHarness) StartAgent() {
 	agentLog := log.NewPrefixLogger("")
 
-	// Use SafeExecuter in tests to prevent dangerous commands like systemctl reboot
-	safeExec := testutil.NewDefaultSafeExecuter()
+	ctx, cancel := context.WithCancel(context.Background())
+	h.agentRebooted.Store(false)
+
+	// Use SafeExecuter in tests to prevent dangerous commands like systemctl reboot.
+	// A real reboot would end the agent, so stop it when it asks for one.
+	safeExec := testutil.NewDefaultSafeExecuter(testutil.WithRebootHandler(func() {
+		h.agentRebooted.Store(true)
+		cancel()
+	}))
 	agentInstance := agent.New(agentLog, h.agentConfig, "",
 		agent.WithExecuter(safeExec),
 		agent.WithPolicyManagerOptions(policy.WithClock(h.policyNow)),
@@ -523,7 +554,16 @@ func (h *TestHarness) StartAgent() {
 		),
 	)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// The agent shares this process with the specs, so a fatal log must stop only
+	// the agent. Otherwise it kills the whole parallel Ginkgo process.
+	// After a reboot request the agent may still run one more sync before it
+	// stops, so that exit is not reported.
+	agentLog.ExitFunc = func(int) {
+		if !h.agentRebooted.Load() {
+			h.agentExited.Store(true)
+		}
+		cancel()
+	}
 	h.agentFinished = make(chan struct{})
 	// start agent
 	go func() {
