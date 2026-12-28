@@ -106,15 +106,15 @@ func (f *fakeAuthProviderStore) List(ctx context.Context, orgId uuid.UUID, listP
 	return &domain.AuthProviderList{Items: items}, nil
 }
 
-func (f *fakeAuthProviderStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (f *fakeAuthProviderStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	if f.err != nil {
-		return false, f.err
+		return uuid.Nil, f.err
 	}
 	if _, exists := f.providers[name]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.providers, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeAuthProviderStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.AuthProvider) (*domain.AuthProvider, *domain.AuthProvider, error) {
@@ -168,10 +168,10 @@ type fakeEventsService struct {
 }
 
 type recordedCallback struct {
-	orgId   uuid.UUID
-	name    string
-	created bool
-	err     error
+	object domain.ObjectReference
+	orgId  uuid.UUID
+	name   string
+	err    error
 }
 
 func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
@@ -181,8 +181,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: object.Name, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, object: object, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeAuthProviderStore, *fakeEventsService) {

@@ -651,7 +651,7 @@ func (s *FleetStore) ListIgnoreOrg(ctx context.Context) ([]model.Fleet, error) {
 }
 
 func (s *FleetStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) error {
-	uid, err := s.genericStore.DeleteReturningUID(ctx, orgId, name)
+	uid, err := s.genericStore.Delete(ctx, orgId, name)
 	if err == nil && uid != uuid.Nil && eventCallback != nil {
 		deleted := &domain.Fleet{Metadata: domain.ObjectMeta{Name: &name, Uid: model.UIDToAPI(uid)}}
 		s.callEventCallback(ctx, eventCallback, orgId, name, deleted, nil, false, nil)

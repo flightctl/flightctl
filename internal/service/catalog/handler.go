@@ -16,6 +16,7 @@ import (
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -173,8 +174,8 @@ func (h *ServiceHandler) DeleteCatalog(ctx context.Context, orgId uuid.UUID, nam
 	// Product rule: refuse deleting a non-empty catalog. The service chooses store.Delete
 	// (TX primitive that returns ErrResourceNotEmpty when items exist) and maps the error.
 	deleted, err := h.store.Delete(ctx, orgId, name)
-	if err == nil && deleted {
-		h.callbackCatalogDeleted(ctx, domain.CatalogKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != uuid.Nil {
+		h.callbackCatalogDeleted(ctx, orgId, deleted, name)
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.CatalogKind, &name)
 }
@@ -1015,9 +1016,10 @@ func fleetVolumeDeployments(fleets []domain.Fleet, catalogName, itemName string,
 // callbackCatalogUpdated is the catalog-specific callback that handles catalog events
 func (h *ServiceHandler) callbackCatalogUpdated(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(resourceKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 		} else {
 			// Compute ResourceUpdatedDetails for updates
 			var updateDetails *domain.ResourceUpdatedDetails
@@ -1030,15 +1032,15 @@ func (h *ServiceHandler) callbackCatalogUpdated(ctx context.Context, resourceKin
 					updateDetails = common.ComputeResourceUpdatedDetails(oldCatalog.Metadata, newCatalog.Metadata)
 				}
 			}
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, h.log, nil))
 		}
 	})
 }
 
 // callbackCatalogDeleted is the catalog-specific callback that handles catalog deletion events
-func (h *ServiceHandler) callbackCatalogDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackCatalogDeleted(ctx context.Context, orgId, uid uuid.UUID, name string) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, domain.ObjectReference{Kind: domain.CatalogKind, Name: name, Uid: model.UIDToAPI(uid)}, nil)
 	})
 }
 

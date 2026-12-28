@@ -26,7 +26,7 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, certificatesigningrequest *domain.CertificateSigningRequest) (*domain.CertificateSigningRequest, *domain.CertificateSigningRequest, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.CertificateSigningRequest, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 	WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.CertificateSigningRequest, apply CertificateSigningRequestApplyFunc) (*domain.CertificateSigningRequest, *domain.CertificateSigningRequest, bool, error)
 	Revoke(ctx context.Context, orgId uuid.UUID, name string, revocation domain.EnrollmentCertificateRevocation, validate func(*domain.CertificateSigningRequest) error) (*domain.CertificateSigningRequest, bool, error)
@@ -215,9 +215,10 @@ func (s *CertificateSigningRequestStore) List(ctx context.Context, orgId uuid.UU
 	return s.genericStore.ListWithQuery(ctx, orgId, listParams, modify)
 }
 
-func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	db := s.getDB(ctx)
-	result := db.Exec(`
+	var deleted uuid.UUID
+	err := db.Raw(`
 		DELETE FROM certificate_signing_requests
 		WHERE org_id = CAST(@org_id AS uuid)
 		  AND name = CAST(@name AS text)
@@ -227,12 +228,13 @@ func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.
 			  AND jsonb_typeof(status->'revocation') = 'object'
 			  AND status->'revocation'->>'flaggingCompletedAt' IS NULL
 		  )
-	`, map[string]interface{}{"org_id": orgId, "name": name})
-	if result.Error != nil {
-		return false, store.ErrorFromGormError(result.Error)
+		RETURNING uid
+	`, map[string]interface{}{"org_id": orgId, "name": name}).Scan(&deleted).Error
+	if err != nil {
+		return uuid.Nil, store.ErrorFromGormError(err)
 	}
-	if result.RowsAffected > 0 {
-		return true, nil
+	if deleted != uuid.Nil {
+		return deleted, nil
 	}
 
 	var existing int64
@@ -243,12 +245,12 @@ func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.
 		  AND name = CAST(@name AS text)
 		  AND spec IS NOT NULL
 	`, map[string]interface{}{"org_id": orgId, "name": name}).Scan(&existing).Error; err != nil {
-		return false, store.ErrorFromGormError(err)
+		return uuid.Nil, store.ErrorFromGormError(err)
 	}
 	if existing > 0 {
-		return false, flterrors.ErrRevocationConsequencesPending
+		return uuid.Nil, flterrors.ErrRevocationConsequencesPending
 	}
-	return false, nil
+	return uuid.Nil, nil
 }
 
 // Mutate applies an atomic create-or-update; apply decides which resource fields change.

@@ -276,7 +276,7 @@ var _ = Describe("Identity of resources", func() {
 
 		deleted, err := devices.Delete(ctx, orgA, "edge", nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 		recreated, err := devices.Create(ctx, orgA, &device, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(recreated.Metadata.Uid).NotTo(Equal(created.Metadata.Uid))

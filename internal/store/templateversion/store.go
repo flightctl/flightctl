@@ -20,7 +20,7 @@ type Store interface {
 	Create(ctx context.Context, orgId uuid.UUID, templateVersion *domain.TemplateVersion) (*domain.TemplateVersion, error)
 	Get(ctx context.Context, orgId uuid.UUID, fleet string, name string) (*domain.TemplateVersion, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.TemplateVersionList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (uuid.UUID, error)
 
 	GetLatest(ctx context.Context, orgId uuid.UUID, fleet string) (*domain.TemplateVersion, error)
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.TemplateVersion, valid *bool) error
@@ -117,12 +117,8 @@ func (s *TemplateVersionStore) GetLatest(ctx context.Context, orgId uuid.UUID, f
 	return apiResource, nil
 }
 
-func (s *TemplateVersionStore) Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (bool, error) {
-	result := store.DB(ctx, s.dbHandler).Unscoped().Where("org_id = ? AND fleet_name = ? AND name = ? AND spec IS NOT NULL", orgId, fleet, name).Delete(&model.TemplateVersion{})
-	if result.Error != nil {
-		return false, store.ErrorFromGormError(result.Error)
-	}
-	return result.RowsAffected != 0, nil
+func (s *TemplateVersionStore) Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (uuid.UUID, error) {
+	return store.DeleteReturningUID(store.DB(ctx, s.dbHandler).Unscoped().Where("org_id = ? AND fleet_name = ? AND name = ? AND spec IS NOT NULL", orgId, fleet, name), &model.TemplateVersion{})
 }
 
 func (s *TemplateVersionStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.TemplateVersion, valid *bool) error {

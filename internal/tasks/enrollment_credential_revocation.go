@@ -10,6 +10,7 @@ import (
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
@@ -34,6 +35,10 @@ func processEnrollmentCredentialRevocation(ctx context.Context, orgId uuid.UUID,
 	}
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("get enrollment credential %q: %s", credentialName, status.Message)
+	}
+	if eventUID := event.InvolvedObject.Uid; credential != nil && eventUID != nil && *eventUID != lo.FromPtr(credential.Metadata.Uid) {
+		log.Warnf("Skipping enrollment credential revocation consequences for %q: the credential was replaced", credentialName)
+		return nil
 	}
 	if credential == nil || credential.Status == nil || !credential.Status.HasRevocation() {
 		log.Infof("Skipping enrollment credential revocation consequences for %q: credential is not revoked", credentialName)

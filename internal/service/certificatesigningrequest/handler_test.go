@@ -122,15 +122,15 @@ func (f *fakeCertificateSigningRequestStore) List(ctx context.Context, orgId uui
 	return &domain.CertificateSigningRequestList{Items: items}, nil
 }
 
-func (f *fakeCertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (f *fakeCertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	if f.deleteErr != nil {
-		return false, f.deleteErr
+		return uuid.Nil, f.deleteErr
 	}
 	if _, exists := f.items[name]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.items, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeCertificateSigningRequestStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.CertificateSigningRequest, apply csrstore.CertificateSigningRequestApplyFunc) (*domain.CertificateSigningRequest, *domain.CertificateSigningRequest, bool, error) {

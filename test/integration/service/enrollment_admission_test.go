@@ -613,7 +613,7 @@ var _ = Describe("Enrollment admission", func() {
 	})
 	It("When a policy is deleted it should reevaluate pending requests", func() {
 		request := create()
-		err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
+		_, err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
 		Expect(err).NotTo(HaveOccurred())
 		dispatchAdmissionEvent(suite.Ctx, suite, handler, worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceDeleted}})
 		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
@@ -667,7 +667,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(names).To(BeEmpty())
 		if reason == domain.EventReasonResourceDeleted {
-			err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
+			_, err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
 			Expect(err).NotTo(HaveOccurred())
 		}
 		if reason == domain.EventReasonResourceUpdated {
@@ -754,7 +754,8 @@ var _ = Describe("Enrollment admission", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 		case "delete":
-			Expect(policies.Delete(ctx, suite.OrgID, "policy")).To(Succeed())
+			_, err := policies.Delete(ctx, suite.OrgID, "policy")
+			Expect(err).NotTo(HaveOccurred())
 		case "revoke":
 			credentials := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, suite.cfg.CA.DeviceEnrollmentSignerName)
 			_, _, err := credentials.Revoke(ctx, suite.OrgID, credentialName, domain.EnrollmentCertificateRevocation{RevokedAt: time.Now(), Reason: "test", RevokedBy: "test"}, nil)

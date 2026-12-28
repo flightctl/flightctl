@@ -373,19 +373,19 @@ func (f *fakeCatalogStore) List(ctx context.Context, orgId uuid.UUID, listParams
 	return &domain.CatalogList{Items: items}, nil
 }
 
-func (f *fakeCatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (f *fakeCatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	_, exists := f.catalogs[name]
 	if !exists {
-		return false, flterrors.ErrResourceNotFound
+		return uuid.Nil, flterrors.ErrResourceNotFound
 	}
 	prefix := name + "/"
 	for key := range f.items {
 		if strings.HasPrefix(key, prefix) {
-			return false, flterrors.ErrResourceNotEmpty
+			return uuid.Nil, flterrors.ErrResourceNotEmpty
 		}
 	}
 	delete(f.catalogs, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeCatalogStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Catalog) (*domain.Catalog, *domain.Catalog, error) {
@@ -511,10 +511,10 @@ type fakeEventsService struct {
 }
 
 type recordedCallback struct {
-	orgId   uuid.UUID
-	name    string
-	created bool
-	err     error
+	object domain.ObjectReference
+	orgId  uuid.UUID
+	name   string
+	err    error
 }
 
 func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
@@ -524,8 +524,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
-	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, name: object.Name, err: err})
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
+	f.deleted = append(f.deleted, recordedCallback{orgId: orgId, object: object, name: object.Name, err: err})
 }
 
 func newTestHandler() (*ServiceHandler, *fakeCatalogStore, *fakeEventsService) {

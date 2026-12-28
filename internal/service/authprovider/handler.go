@@ -12,6 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	authproviderstore "github.com/flightctl/flightctl/internal/store/authprovider"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -306,8 +307,8 @@ func (h *ServiceHandler) PatchAuthProvider(ctx context.Context, orgId uuid.UUID,
 func (h *ServiceHandler) DeleteAuthProvider(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
 
 	deleted, err := h.store.Delete(ctx, orgId, name)
-	if err == nil && deleted {
-		h.callbackAuthProviderDeleted(ctx, domain.AuthProviderKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != uuid.Nil {
+		h.callbackAuthProviderDeleted(ctx, orgId, deleted, name)
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.AuthProviderKind, &name)
 }
@@ -333,15 +334,16 @@ func (h *ServiceHandler) GetAuthConfig(ctx context.Context, authConfig *domain.A
 // callbackAuthProviderUpdated is the auth provider-specific callback that handles auth provider update events
 func (h *ServiceHandler) callbackAuthProviderUpdated(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(domain.AuthProviderKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.AuthProviderKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEventLegacy(ctx, created, domain.AuthProviderKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 			return
 		}
 
 		// Emit success event for create
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, created, domain.AuthProviderKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, nil, h.log, nil))
 		} else {
 			// Handle update events
 			var oldAuthProvider, newAuthProvider *domain.AuthProvider
@@ -353,15 +355,15 @@ func (h *ServiceHandler) callbackAuthProviderUpdated(ctx context.Context, resour
 			updateDetails := common.ComputeResourceUpdatedDetails(oldAuthProvider.Metadata, newAuthProvider.Metadata)
 			// Generate ResourceUpdated event if there are spec changes
 			if updateDetails != nil {
-				h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEventLegacy(ctx, false, domain.AuthProviderKind, name, updateDetails, h.log, nil))
+				h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, object, updateDetails, h.log, nil))
 			}
 		}
 	})
 }
 
 // callbackAuthProviderDeleted is the auth provider-specific callback that handles auth provider deletion events
-func (h *ServiceHandler) callbackAuthProviderDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackAuthProviderDeleted(ctx context.Context, orgId, uid uuid.UUID, name string) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, domain.ObjectReference{Kind: domain.AuthProviderKind, Name: name, Uid: model.UIDToAPI(uid)}, nil)
 	})
 }

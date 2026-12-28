@@ -283,14 +283,3 @@ func GetDeviceDeltaGenerationCompletedEvent(ctx context.Context, device ObjectRe
 	(*event.Metadata.Annotations)[EventAnnotationDeltaGeneration] = strconv.FormatInt(generation, 10)
 	return event
 }
-
-// GetBaseEventLegacy keeps callers that move in a later PR compiling.
-func GetBaseEventLegacy(ctx context.Context, resourceKind ResourceKind, resourceName string, reason EventReason, message string, details *EventDetails) *Event {
-	return GetBaseEvent(ctx, ObjectReference{Kind: string(resourceKind), Name: resourceName}, reason, message, details)
-}
-
-// GetDeviceDeltaGenerationCompletedEventLegacy keeps callers that move in a
-// later PR compiling.
-func GetDeviceDeltaGenerationCompletedEventLegacy(ctx context.Context, name string, generation int64) *Event {
-	return GetDeviceDeltaGenerationCompletedEvent(ctx, ObjectReference{Kind: string(DeviceKind), Name: name}, generation)
-}

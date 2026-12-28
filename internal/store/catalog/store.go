@@ -24,7 +24,7 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, catalog *domain.Catalog) (*domain.Catalog, *domain.Catalog, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Catalog, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CatalogList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Catalog) (*domain.Catalog, *domain.Catalog, error)
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
 	UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error
@@ -144,7 +144,7 @@ func (s *CatalogStore) List(ctx context.Context, orgId uuid.UUID, listParams sto
 	return s.genericStore.List(ctx, orgId, listParams)
 }
 
-func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	var existingRecord model.Catalog
 	// Join caller TX when present so multi-store cascades stay atomic.
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
@@ -174,12 +174,12 @@ func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string)
 
 	if err != nil {
 		if errors.Is(err, flterrors.ErrResourceNotFound) {
-			return false, nil
+			return uuid.Nil, nil
 		}
-		return false, err
+		return uuid.Nil, err
 	}
 
-	return true, nil
+	return existingRecord.UID, nil
 }
 
 func (s *CatalogStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Catalog) (*domain.Catalog, *domain.Catalog, error) {

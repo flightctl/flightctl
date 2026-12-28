@@ -100,5 +100,5 @@ func (s *EnrollmentHookPolicyStore) List(ctx context.Context, orgId uuid.UUID, l
 }
 
 func (s *EnrollmentHookPolicyStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
-	return s.genericStore.DeleteReturningUID(ctx, orgId, name)
+	return s.genericStore.Delete(ctx, orgId, name)
 }

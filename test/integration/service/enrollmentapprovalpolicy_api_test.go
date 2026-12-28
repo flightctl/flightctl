@@ -1009,7 +1009,8 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 					return
 				}
 				Expect(policies.WithTransaction(ctx, func(txCtx context.Context) error {
-					return policies.Delete(txCtx, suite.OrgID, "west")
+					_, err := policies.Delete(txCtx, suite.OrgID, "west")
+					return err
 				})).To(Succeed())
 			})).To(Succeed())
 			defer func() { Expect(suite.DB.Callback().Query().Remove(callbackName)).To(Succeed()) }()

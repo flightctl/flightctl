@@ -404,18 +404,8 @@ func (s *GenericStore[P, M, A, AL]) Get(ctx context.Context, orgId uuid.UUID, na
 	return apiResource, err
 }
 
-func (s *GenericStore[P, M, A, AL]) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	var resource M
-	result := s.getDB(ctx).Unscoped().Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Delete(&resource)
-	if result.Error != nil {
-		return false, ErrorFromGormError(result.Error)
-	}
-	return result.RowsAffected != 0, nil
-}
-
-// DeleteReturningUID deletes the resource that matches the query and returns
-// its UID, or the zero UID if there is none.
-func (s *GenericStore[P, M, A, AL]) DeleteReturningUID(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+// Delete returns the UID of the deleted resource, or the zero UID if there was none.
+func (s *GenericStore[P, M, A, AL]) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	var resource M
 	return DeleteReturningUID(s.getDB(ctx).Unscoped().Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name), P(&resource))
 }
