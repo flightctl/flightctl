@@ -831,6 +831,12 @@ func TestLinkToFleet(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("When the fleet UID is empty it should leave the references unlinked", func(t *testing.T) {
+		refs := []model.DependencyRef{{}}
+		require.NoError(t, linkToFleet(refs, domain.OwnerRef{Kind: domain.FleetKind, Name: "fleet"}))
+		require.Nil(t, refs[0].FleetUID)
+	})
+
 	t.Run("When the fleet UID is valid it should set it on every reference", func(t *testing.T) {
 		uid := uuid.New()
 		refs := []model.DependencyRef{{}, {}}

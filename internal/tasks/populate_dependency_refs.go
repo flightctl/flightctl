@@ -108,6 +108,10 @@ func (p PopulateDependencyRefsLogic) HandleDeletion(ctx context.Context, event d
 }
 
 func linkToFleet(refs []model.DependencyRef, fleet domain.OwnerRef) error {
+	if fleet.UID == "" {
+		// A fleet without a UID has no identity to link, so its references stay unlinked.
+		return nil
+	}
 	uid, err := uuid.Parse(fleet.UID)
 	if err != nil {
 		return fmt.Errorf("parse UID %q of fleet %s: %w", fleet.UID, fleet.Name, err)
