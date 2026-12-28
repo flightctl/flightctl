@@ -1,21 +1,12 @@
 FROM docker.io/golangci/golangci-lint:v2.14.0
 
-# Install libvirt and TPM development packages
+# Install the C headers needed to type-check the cgo dependencies (libvirt, TPM
+# simulator, PAM). Go modules are deliberately not downloaded here: the lint
+# targets mount a cache volume over /go/pkg/mod, which would hide them.
 USER root
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     libvirt-dev \
     pkg-config \
-    swtpm \
     libssl-dev \
     libpam0g-dev \
     && rm -rf /var/lib/apt/lists/*
-
-# Copy go.mod and go.sum to download dependencies
-COPY go.mod go.sum ./
-RUN go mod download
-
-# Build go-tpm-tools to generate export data
-RUN go build -o /dev/null github.com/google/go-tpm-tools/simulator
-
-# Switch back to the original user
-USER golangci-lint
