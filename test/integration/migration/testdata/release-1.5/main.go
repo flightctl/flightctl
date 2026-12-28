@@ -65,7 +65,12 @@ func main() {
 	check(err)
 	cfg := config.NewDefault()
 	cfg.Database.Hostname, cfg.Database.Port, cfg.Database.Name = "localhost", uint(port), os.Args[2]
-	cfg.Database.MigrationUser, cfg.Database.MigrationPassword = "postgres", "adminpass"
+	cfg.Database.MigrationUser = "postgres"
+	cfg.Database.MigrationPassword = os.Getenv("FLIGHTCTL_POSTGRESQL_MASTER_PASSWORD")
+	if cfg.Database.MigrationPassword == "" {
+		// Local test default; the integration harness sets the variable.
+		cfg.Database.MigrationPassword = "adminpass"
+	}
 	logger := logrus.New()
 	logger.SetLevel(logrus.WarnLevel)
 	db, err := store.InitMigrationDB(cfg, logger)
