@@ -334,7 +334,9 @@ func (f FleetRolloutsLogic) updateDeviceToFleetTemplate(ctx context.Context, dev
 		return nil, fmt.Errorf("failed validating device spec for %s/%s: %w", f.orgId, *device.Metadata.Name, errors.Join(verrs...))
 	}
 
-	linkToFleet(depRefs, f.owner)
+	if err := linkToFleet(depRefs, f.owner); err != nil {
+		return nil, fmt.Errorf("link dependency refs to fleet: %w", err)
+	}
 	f.log.Infof("Rolling out device %s/%s to templateVersion %s", f.orgId, *device.Metadata.Name, *templateVersion.Metadata.Name)
 	// Write Spec and templateVersion in the same Replace so a Spec ResourceUpdated
 	// render already sees the annotation, and RV-race owner checks still run on
