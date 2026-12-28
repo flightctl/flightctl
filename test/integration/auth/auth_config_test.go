@@ -41,7 +41,7 @@ func TestAuthConfigIntegration(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = util.InitSuiteTracerForGinkgo("Auth Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 })
 
 var _ = Describe("Auth Config Integration Tests", func() {

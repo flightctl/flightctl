@@ -72,7 +72,7 @@ var _ = SynchronizedBeforeSuite(func(ctx context.Context) {
 }, func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Agent Suite")
 	integrationstack.EnsureTestEncryption(flightlog.InitLogs())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(

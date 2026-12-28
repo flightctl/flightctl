@@ -1,8 +1,8 @@
-// Package integrationstack starts or stops the named Postgres and Alertmanager
+// Package integrationstack starts or stops the named Postgres, Alertmanager and Redis
 // testcontainers used by integration tests. Host ports are assigned by the runtime (ephemeral);
 // tests resolve them via PublishedTCPPort which queries podman/docker port.
-// Redis is NOT part of the shared stack - each test suite creates its own ephemeral Redis
-// via testdb.CreateTestRedis() to enable parallel test execution.
+// Postgres and Alertmanager are shared; each test process gets a Redis server of its own
+// via testdb.CreateTestRedis().
 package integrationstack
 
 import (
@@ -36,13 +36,13 @@ import (
 var ensureTestEncryptionOnce sync.Once
 
 // Container names for integration stack services.
-// Note: Redis is NOT part of the shared stack - each test suite creates its own ephemeral Redis.
 // FLIGHTCTL_INTEGRATION_STACK_NAME overrides the name prefix so that several checkouts can run
 // integration tests on one host without sharing (or removing) each other's containers.
 var (
 	stackName                 = envOrDefault("FLIGHTCTL_INTEGRATION_STACK_NAME", "flightctl-integration")
 	PostgresContainerName     = stackName + "-postgres"
 	AlertmanagerContainerName = stackName + "-alertmanager"
+	RedisContainerName        = stackName + "-redis"
 
 	// stackStatePath records the migrated stack (see stackState) so that later test processes can
 	// find it without running the container CLI or migrating again.
@@ -119,9 +119,10 @@ func (e endpoint) reachable() bool {
 
 // stackState describes a running stack whose flightctl database has been migrated.
 type stackState struct {
-	DatabaseID   string   `json:"databaseID"`
-	Postgres     endpoint `json:"postgres"`
-	Alertmanager endpoint `json:"alertmanager"`
+	DatabaseID   string     `json:"databaseID"`
+	Postgres     endpoint   `json:"postgres"`
+	Alertmanager endpoint   `json:"alertmanager"`
+	Redis        []endpoint `json:"redis"`
 }
 
 var (
@@ -149,6 +150,15 @@ func verifiedEndpoint(containerName string) (endpoint, bool) {
 		return verifiedStack.Alertmanager, true
 	}
 	return endpoint{}, false
+}
+
+func verifiedRedisServers() []endpoint {
+	verifiedStackMu.Lock()
+	defer verifiedStackMu.Unlock()
+	if verifiedStack == nil {
+		return nil
+	}
+	return verifiedStack.Redis
 }
 
 func connectAsAdmin(ctx context.Context, postgres endpoint, database string) (*pgx.Conn, error) {
@@ -192,7 +202,7 @@ func useRecordedStack(ctx context.Context) bool {
 		return false
 	}
 	var state stackState
-	if err := json.Unmarshal(data, &state); err != nil || state.DatabaseID == "" {
+	if err := json.Unmarshal(data, &state); err != nil || state.DatabaseID == "" || len(state.Redis) != redisServers {
 		setVerifiedStack(nil)
 		return false
 	}
@@ -221,6 +231,11 @@ func recordStack(ctx context.Context) error {
 		}
 		*target.e = endpoint{Host: host, Port: port}
 	}
+	servers, ok := lookupRedisServers()
+	if !ok {
+		return fmt.Errorf("container %q does not publish all Redis servers", RedisContainerName)
+	}
+	state.Redis = servers
 	id, err := flightctlDatabaseID(ctx, state.Postgres)
 	if err != nil {
 		return fmt.Errorf("reading flightctl database ID: %w", err)
@@ -244,20 +259,20 @@ func recordStack(ctx context.Context) error {
 
 // lockStack takes the cross-process stack lock and returns the function that releases it.
 func lockStack() (func(), error) {
-	return lockStackMode(syscall.LOCK_EX)
+	return lockFile(stackLockPath, syscall.LOCK_EX)
 }
 
-func lockStackMode(mode int) (func(), error) {
-	lockFile, err := os.OpenFile(stackLockPath, os.O_CREATE|os.O_RDWR, 0600)
+func lockFile(path string, mode int) (func(), error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return nil, fmt.Errorf("open stack lock file: %w", err)
+		return nil, fmt.Errorf("open lock file: %w", err)
 	}
-	if err := syscall.Flock(int(lockFile.Fd()), mode); err != nil {
-		return nil, errors.Join(fmt.Errorf("acquire stack lock: %w", err), lockFile.Close())
+	if err := syscall.Flock(int(file.Fd()), mode); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), file.Close())
 	}
 	return func() {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-		_ = lockFile.Close()
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		_ = file.Close()
 	}, nil
 }
 
@@ -266,7 +281,7 @@ func lockStackMode(mode int) (func(), error) {
 // replace the stack or migrate the template database underneath them. Shared holders do not
 // block each other.
 func WithStackSharedLock(fn func() error) error {
-	unlock, err := lockStackMode(syscall.LOCK_SH)
+	unlock, err := lockFile(stackLockPath, syscall.LOCK_SH)
 	if err != nil {
 		return err
 	}
@@ -275,7 +290,7 @@ func WithStackSharedLock(fn func() error) error {
 }
 
 func integrationStackAlreadyRunning() bool {
-	for _, n := range []string{PostgresContainerName, AlertmanagerContainerName} {
+	for _, n := range []string{PostgresContainerName, AlertmanagerContainerName, RedisContainerName} {
 		if !containers.ContainerRunningByName(n) {
 			return false
 		}
@@ -293,6 +308,16 @@ func PublishedTCPPort(containerName, containerTCPPort string) (host string, port
 }
 
 func lookupPublishedTCPPort(containerName, containerTCPPort string) (host string, port uint, found bool) {
+	found = queryPublishedPorts(func(output string) (ok bool) {
+		host, port, ok = parseHostPort(output)
+		return ok
+	}, containerName, containerTCPPort)
+	return host, port, found
+}
+
+// queryPublishedPorts passes the output of the container CLI's "port" command to parse. It tries
+// the other CLI when the preferred one fails or parse rejects its output.
+func queryPublishedPorts(parse func(output string) bool, args ...string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), containerCLITimeout)
 	defer cancel()
 	preferred := containers.RuntimeCLIName()
@@ -301,18 +326,13 @@ func lookupPublishedTCPPort(containerName, containerTCPPort string) (host string
 		fallback = "docker"
 	}
 	for _, cli := range []string{preferred, fallback} {
-		//nolint:gosec // G204: cli is docker|podman; name/port are fixed integration constants.
-		cmd := exec.CommandContext(ctx, cli, "port", containerName, containerTCPPort)
-		out, err := cmd.Output()
-		if err != nil {
-			continue
-		}
-		h, p, ok := parseHostPort(string(out))
-		if ok {
-			return h, p, true
+		//nolint:gosec // G204: cli is docker|podman; args are fixed integration constants.
+		out, err := exec.CommandContext(ctx, cli, append([]string{"port"}, args...)...).Output()
+		if err == nil && parse(string(out)) {
+			return true
 		}
 	}
-	return "", 0, false
+	return false
 }
 
 func parseHostPort(output string) (host string, port uint, ok bool) {
@@ -402,13 +422,12 @@ func runningPostgresPassword(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("inspecting %s failed", PostgresContainerName)
 }
 
-// EnsureRunning starts Postgres and Alertmanager with reuse if they are not already running,
+// EnsureRunning starts Postgres, Alertmanager and Redis with reuse if they are not already running,
 // then runs database migrations using the flightctl-db-migrate code path (same as production).
 // When a previous process recorded a stack that is still running and accepts the FLIGHTCTL_*
 // credentials, that is all it checks. Otherwise the stack is started, replaced (when credentials
 // differ, so init SQL applies) and migrated under a file lock, so that parallel test processes
 // neither remove each other's containers nor deadlock on CREATE INDEX.
-// Note: Redis is NOT started here - each test suite creates its own ephemeral Redis via testdb.CreateTestRedis().
 func EnsureRunning(ctx context.Context) error {
 	EnsureTestEncryption(logrus.StandardLogger())
 	if useRecordedStack(ctx) {
@@ -466,6 +485,10 @@ func EnsureTestEncryption(log *logrus.Logger) {
 		}
 		if err := encryption.InitGlobalEncryption(log, cfg); err != nil {
 			log.Fatalf("initializing test encryption: %v", err)
+		}
+		// Initialization has read the key; nothing opens the file again.
+		if err := os.RemoveAll(dir); err != nil {
+			log.Warnf("removing test encryption key: %v", err)
 		}
 	})
 }
@@ -552,7 +575,7 @@ func ensureContainersRunning(ctx context.Context) error {
 		return fmt.Errorf("alertmanager container: %w", err)
 	}
 	logrus.Info("Alertmanager integration container is up")
-	return nil
+	return startRedis(ctx)
 }
 
 // Stop removes integration containers by name (best effort for each).
@@ -575,6 +598,7 @@ func stopLocked(_ context.Context) error {
 	for _, name := range []string{
 		AlertmanagerContainerName,
 		PostgresContainerName,
+		RedisContainerName,
 	} {
 		if err := containers.RemoveContainerByName(name); err != nil {
 			logrus.Warnf("remove %s: %v", name, err)

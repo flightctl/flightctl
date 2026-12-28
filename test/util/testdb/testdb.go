@@ -12,6 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/test/harness/containers"
+	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/testcontainers/testcontainers-go"
@@ -21,20 +22,24 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-const redisImage = "docker.io/library/redis:7-alpine"
-
 // InitDBFunc is a function that initializes a database connection
 type InitDBFunc func(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error)
 
-// CreateTestRedis starts an ephemeral Redis container for test isolation.
-// Each test suite gets its own Redis instance, enabling parallel test execution.
+// CreateTestRedis returns an empty Redis server that nothing else uses until cleanup is called, so
+// test processes can run in parallel. The server belongs to the integration stack; when the stack
+// is not running or has no free server, it is an ephemeral container.
 // Returns connection params and a cleanup function. Call cleanup in AfterSuite.
 func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port uint, password domain.SecureString, cleanup func(), err error) {
-	containers.ConfigureDockerHost()
 	password = IntegrationRedisPassword()
+	host, port, cleanup, err = integrationstack.LeaseRedis(ctx)
+	if err == nil {
+		return host, port, password, cleanup, nil
+	}
+	log.Warnf("Starting an ephemeral Redis container: %v", err)
+	containers.ConfigureDockerHost()
 
 	req := testcontainers.ContainerRequest{
-		Image:        redisImage,
+		Image:        integrationstack.RedisImage,
 		ExposedPorts: []string{"6379/tcp"},
 		// Nothing is persisted: snapshots would only slow down the shutdown.
 		Cmd: []string{"redis-server", "--requirepass", string(password), "--save", "", "--appendonly", "no"},
@@ -67,8 +72,8 @@ func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port
 }
 
 // CreateTestDB creates a temporary test database by cloning from the migrated 'flightctl' database.
-// With an empty prefix and an active UseBackgroundClones pool, the clone was prepared in the
-// background and DeleteTestDB returns it to the pool's drop queue.
+// With an empty prefix, a suite that called ReuseDatabases gets a database that an earlier spec of
+// this process has used and DeleteTestDB has reset.
 // IMPORTANT: Call integrationstack.EnsureRunning() in your test suite's BeforeSuite before using this.
 // Returns the config, db name, gorm.DB connection, and any error.
 func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB InitDBFunc) (*config.Config, string, *gorm.DB, error) {
@@ -78,15 +83,30 @@ func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB
 	cfg := config.NewDefault()
 	ApplyIntegrationConnectionOverrides(cfg)
 
-	dbName, err := cloneMigratedDB(ctx, cfg, log, prefix)
+	p := activePool()
+	if p != nil && !p.serves(prefix, initDB) {
+		p = nil
+	}
+	var dbName string
+	var err error
+	if p != nil {
+		dbName, err = p.take(ctx)
+	} else {
+		dbName, err = cloneMigratedDB(ctx, cfg, log, prefix)
+	}
 	if err != nil {
 		return nil, "", nil, err
 	}
 	log.Debugf("Test DB name: %s", dbName)
 
-	// Connect with initDB, as the application user, for the actual test operations.
+	// Connect as the application user for the actual test operations.
 	cfg.Database.Name = dbName
-	gormDb, err := initDB(cfg, log)
+	var gormDb *gorm.DB
+	if p != nil {
+		gormDb, err = p.open(cfg, log, dbName)
+	} else {
+		gormDb, err = initDB(cfg, log)
+	}
 	if err != nil {
 		return nil, "", nil, errors.Join(fmt.Errorf("initializing data store: %w", err),
 			DeleteTestDB(context.WithoutCancel(ctx), log, cfg, nil, dbName))
@@ -154,27 +174,26 @@ func CreateEmptyTestDB(ctx context.Context, log *logrus.Logger, prefix string, i
 // making it suitable for temporary throwaway connections that only run DDL statements.
 // Uses postgres admin credentials from IntegrationPostgresAdminUser/Password.
 func OpenMinimalAdminDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
+	gormLogger := logger.New(log, logger.Config{
+		LogLevel:             logger.Warn,
+		ParameterizedQueries: true,
+	})
+
+	return gorm.Open(postgres.Open(connectionString(cfg)), &gorm.Config{Logger: gormLogger})
+}
+
+func connectionString(cfg *config.Config) string {
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
 		cfg.Database.Hostname,
 		cfg.Database.Port,
 		cfg.Database.User,
 		cfg.Database.Password.Value(),
 		cfg.Database.Name,
 	)
-
-	gormLogger := logger.New(log, logger.Config{
-		LogLevel:             logger.Warn,
-		ParameterizedQueries: true,
-	})
-
-	return gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: gormLogger})
 }
 
 // cloneMigratedDB returns the name of a new copy of the already-migrated 'flightctl' database.
 func cloneMigratedDB(ctx context.Context, cfg *config.Config, log *logrus.Logger, prefix string) (string, error) {
-	if p := activePool(); p != nil && prefix == "" {
-		return p.take()
-	}
 	admin, err := sharedAdminDB(cfg, log)
 	if err != nil {
 		return "", err
@@ -184,13 +203,14 @@ func cloneMigratedDB(ctx context.Context, cfg *config.Config, log *logrus.Logger
 }
 
 // DeleteTestDB closes db and drops the test database, including any connections still open to it.
-// While UseBackgroundClones is active the drop happens in the background, and its error is
-// reported at the end of the suite.
+// In a suite that called ReuseDatabases it resets the database for a later spec if it can.
 func DeleteTestDB(ctx context.Context, log *logrus.Logger, cfg *config.Config, db *gorm.DB, dbName string) error {
 	CloseDB(db)
 
-	if p := activePool(); p != nil && p.enqueueDrop(dbName) {
-		return nil
+	if p := activePool(); p != nil {
+		if pooled, err := p.release(ctx, dbName); pooled {
+			return err
+		}
 	}
 	admin, err := sharedAdminDB(cfg, log)
 	if err != nil {

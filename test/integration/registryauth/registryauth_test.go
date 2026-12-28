@@ -78,6 +78,10 @@ func TestRegistryAuth(t *testing.T) {
 	RunSpecs(t, "Registry Auth Integration Suite")
 }
 
+// containerPollInterval paces container readiness checks. The first check waits for one interval too,
+// and nearly every spec starts a registry.
+const containerPollInterval = 10 * time.Millisecond
+
 type appCollector struct {
 	collect func(context.Context, *v1beta1.DeviceSpec) (*dependency.OCICollection, error)
 }
@@ -457,7 +461,7 @@ func startPrivateRegistryOnNetwork(ctx context.Context, dir, password string, ca
 		},
 		Files: []testcontainers.ContainerFile{{HostFilePath: passwd, ContainerFilePath: "/auth/htpasswd", FileMode: 0o644}},
 	}
-	ready := wait.ForHTTP("/v2/").WithPort("5000/tcp").WithBasicAuth(registryUser, password)
+	ready := wait.ForHTTP("/v2/").WithPort("5000/tcp").WithBasicAuth(registryUser, password).WithPollInterval(containerPollInterval)
 	var dnsNames []string
 	if network != "" {
 		request.Networks = []string{network}

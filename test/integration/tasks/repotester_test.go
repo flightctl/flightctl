@@ -10,7 +10,7 @@ import (
 	b64 "encoding/base64"
 	"encoding/pem"
 	"fmt"
-	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,33 +43,40 @@ func newOciAuth(username, password string) *api.OciAuth {
 	return auth
 }
 
-func startHttpsMTLSRepo(tlsConfig *tls.Config) {
-	server := http.Server{
-		Addr: "localhost:4443",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			path, err := filepath.Abs("./git/base")
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			indexData, err := os.ReadFile(path)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			_, _ = w.Write(indexData)
-		}),
-		TLSConfig: tlsConfig,
-	}
-	log.Fatal(server.ListenAndServeTLS("", ""))
+// startHttpsMTLSRepo serves on a free port until the spec ends and returns the repository URL.
+// The URL uses the host name localhost, which the server certificate must cover.
+func startHttpsMTLSRepo(tlsConfig *tls.Config) string {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		path, err := filepath.Abs("./git/base")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		indexData, err := os.ReadFile(path)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(indexData)
+	}))
+	server.TLS = tlsConfig
+	server.StartTLS()
+	DeferCleanup(server.Close)
+
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	Expect(err).NotTo(HaveOccurred())
+	return "https://localhost:" + port
 }
 
-func startSshGitRepo(ctx context.Context, pubKey gossh.PublicKey) <-chan error {
+// startSshGitRepo serves on a free port until ctx ends and returns the server's address.
+func startSshGitRepo(ctx context.Context, pubKey gossh.PublicKey) (string, <-chan error) {
 	errCh := make(chan error, 1)
 
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	Expect(err).NotTo(HaveOccurred())
+
 	server := &ssh.Server{
-		Addr: "127.0.0.1:2222",
 		Handler: func(s ssh.Session) {
 			path, err := filepath.Abs("./git/base")
 			if err != nil {
@@ -92,7 +99,7 @@ func startSshGitRepo(ctx context.Context, pubKey gossh.PublicKey) <-chan error {
 	}
 
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != ssh.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != ssh.ErrServerClosed {
 			errCh <- fmt.Errorf("SSH server error: %w", err)
 		}
 	}()
@@ -102,7 +109,7 @@ func startSshGitRepo(ctx context.Context, pubKey gossh.PublicKey) <-chan error {
 		_ = server.Shutdown(context.Background())
 	}()
 
-	return errCh
+	return listener.Addr().String(), errCh
 }
 
 func startTLSOciRegistryServer(mock *MockOciRegistry) (*httptest.Server, string) {
@@ -152,7 +159,7 @@ var _ = Describe("RepoTester", func() {
 			_, tlsConfig, err := crypto.TLSConfigForServer(testCA.GetCABundleX509(), serverCerts)
 			Expect(err).NotTo(HaveOccurred())
 
-			go startHttpsMTLSRepo(tlsConfig)
+			repoURL := startHttpsMTLSRepo(tlsConfig)
 			repotester := tasks.GitRepoTester{}
 
 			clientCertPEM, clientKeyPEM, err := adminCert.GetPEMBytes()
@@ -166,7 +173,7 @@ var _ = Describe("RepoTester", func() {
 
 			spec := api.RepositorySpec{}
 			err = spec.FromHttpRepoSpec(api.HttpRepoSpec{
-				Url:  "https://localhost:4443",
+				Url:  repoURL,
 				Type: api.HttpRepoSpecTypeHttp,
 				HttpConfig: &api.HttpConfig{
 					TlsKey: &clientKeyB64,
@@ -189,7 +196,7 @@ var _ = Describe("RepoTester", func() {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			sshErrCh := startSshGitRepo(ctx, publicRsaKey)
+			sshAddr, sshErrCh := startSshGitRepo(ctx, publicRsaKey)
 
 			repotester := tasks.GitRepoTester{}
 
@@ -203,7 +210,7 @@ var _ = Describe("RepoTester", func() {
 
 			spec := api.RepositorySpec{}
 			err = spec.FromGitRepoSpec(api.GitRepoSpec{
-				Url:  "ssh://root@127.0.0.1:2222",
+				Url:  "ssh://root@" + sshAddr,
 				Type: api.GitRepoSpecTypeGit,
 				SshConfig: &api.SshConfig{
 					SshPrivateKey:          &privKey,

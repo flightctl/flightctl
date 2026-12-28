@@ -70,7 +70,7 @@ func TestServiceSuite(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Service Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	var redisCleanup func()

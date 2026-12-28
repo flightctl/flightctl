@@ -100,6 +100,7 @@ make integration-test
 | `TEST_DIR` | `./test/integration/...` | Directory to run tests from (e.g., `./test/integration/store`). |
 | `INTEGRATION_GINKGO_FOCUS` | (none) | Ginkgo focus regex to run specific tests (e.g., `"should create device"`). |
 | `TESTS` | (none) | Alternative to `INTEGRATION_GINKGO_FOCUS` for focus regex. |
+| `RACE` | `1` | Set to `0` to run without the race detector. Uses much less CPU and memory; CI keeps it on. |
 | `KEEP_INTEGRATION_STACK` | `0` | Set to `1` to keep containers running after tests (useful for debugging). |
 
 Examples:
@@ -126,11 +127,10 @@ Integration tests use **testcontainers** to automatically start ephemeral Postgr
 Redis, and Alertmanager instances. No manual deployment or external containers are
 required - everything is managed by the test framework.
 
-- **Postgres**: A shared integration container runs migrations once; each test suite
-  gets its own isolated database cloned from the migrated template for fast,
-  parallel-safe execution.
-- **Redis**: Each test suite creates its own ephemeral Redis instance via
-  `testdb.CreateTestRedis()`.
+- **Postgres**: A shared integration container runs migrations once; each test process
+  gets its own database cloned from the migrated template and resets it between specs.
+- **Redis**: A shared integration container runs several Redis servers; each test process
+  gets one of them, restarted and empty, from `testdb.CreateTestRedis()`.
 - **Alertmanager**: Shared integration container for alert-related tests.
 
 The test framework handles service setup, migrations, and teardown automatically.

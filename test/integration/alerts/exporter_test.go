@@ -58,7 +58,7 @@ const unresolvableHostname = "alertmanager.invalid"
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Tasks Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(

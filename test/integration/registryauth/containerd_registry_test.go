@@ -183,7 +183,7 @@ state = "/run/flightctl-fixture"
 			hc.Binds = []string{f.rw.PathFor("/etc/containerd") + ":/etc/containerd:ro,z", socketDir + ":/run/fixture:rw,z"}
 		},
 		// The private socket directory limits access even when rootful runtimes map the daemon to a different UID.
-		WaitingFor: wait.ForExec([]string{"/bin/sh", "-ec", "/usr/local/bin/crictl --runtime-endpoint unix:///run/fixture/containerd.sock info && chmod 0666 /run/fixture/containerd.sock"}).WithStartupTimeout(40 * time.Second),
+		WaitingFor: wait.ForExec([]string{"/bin/sh", "-ec", "/usr/local/bin/crictl --runtime-endpoint unix:///run/fixture/containerd.sock info && chmod 0666 /run/fixture/containerd.sock"}).WithPollInterval(containerPollInterval).WithStartupTimeout(40 * time.Second),
 	}, false)
 	if d != nil {
 		// The image's stop signal targets systemd, so containerd ignores it and

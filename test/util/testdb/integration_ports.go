@@ -24,8 +24,8 @@ func integrationPostgresPublished() (host string, port uint, ok bool) {
 // ApplyIntegrationConnectionOverrides points DB and Alertmanager (when present in cfg) at
 // published ports for the integration stack when flightctl-integration-postgres is running.
 // If that container is absent, cfg is unchanged (e.g. unit tests using localhost defaults).
-// Note: KV (Redis) is NOT configured here - each test suite creates its own ephemeral Redis
-// via CreateTestRedis() and passes connection params explicitly.
+// Note: KV (Redis) is NOT configured here - each test suite gets its own Redis server
+// from CreateTestRedis() and passes connection params explicitly.
 func ApplyIntegrationConnectionOverrides(cfg *config.Config) {
 	h, p, ok := integrationPostgresPublished()
 	if !ok {
@@ -45,16 +45,8 @@ func ApplyIntegrationConnectionOverrides(cfg *config.Config) {
 }
 
 // IntegrationRedisPassword returns the Redis password for integration tests.
-// Reads KV_PASSWORD, then FLIGHTCTL_KV_PASSWORD (same as make integration-test), else adminpass
-// to match test/integration/integrationstack Redis --requirepass.
 func IntegrationRedisPassword() domain.SecureString {
-	if p := strings.TrimSpace(os.Getenv("KV_PASSWORD")); p != "" {
-		return domain.SecureString(p)
-	}
-	if p := strings.TrimSpace(os.Getenv("FLIGHTCTL_KV_PASSWORD")); p != "" {
-		return domain.SecureString(p)
-	}
-	return domain.SecureString("adminpass")
+	return domain.SecureString(integrationstack.RedisPassword())
 }
 
 // IntegrationPostgresAdminUser returns "postgres" (the admin user for test infrastructure ops

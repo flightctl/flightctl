@@ -38,7 +38,7 @@ func TestCatalogCollectorSuite(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Catalog Collector Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	log := flightlog.InitLogs()
 

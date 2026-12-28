@@ -84,7 +84,7 @@ func TestStore(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Store Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-	DeferCleanup(testdb.UseBackgroundClones())
+	DeferCleanup(testdb.ReuseDatabases())
 })
 
 func seedStatusVersion(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name string, version int64, appName string) {

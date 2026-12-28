@@ -58,7 +58,7 @@ var _ = SynchronizedBeforeSuite(
 	func(ctx context.Context, binaryPathBytes []byte) {
 		suiteCtx = testutil.InitSuiteTracerForGinkgo("VmRender Suite")
 		Expect(integrationstack.EnsureRunning(ctx)).To(Succeed())
-		DeferCleanup(testdb.UseBackgroundClones())
+		DeferCleanup(testdb.ReuseDatabases())
 
 		var err error
 		redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(

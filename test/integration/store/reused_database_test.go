@@ -1,0 +1,205 @@
+package store_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/store"
+	flightlog "github.com/flightctl/flightctl/pkg/log"
+	testutil "github.com/flightctl/flightctl/test/util"
+	"github.com/flightctl/flightctl/test/util/testdb"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+	"gorm.io/gorm"
+)
+
+// changeEveryTable inserts a row into each empty table, filling only the columns that need a
+// value, and changes or removes the rows that migrations created. It also advances the sequences.
+const changeEveryTable = `
+DO $$
+DECLARE
+	tbl name;
+	seq name;
+	seeded boolean;
+	cols text;
+	vals text;
+BEGIN
+	SET LOCAL session_replication_role = replica;
+	FOR tbl IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+		EXECUTE format('SELECT EXISTS (SELECT FROM %I)', tbl) INTO seeded;
+		IF tbl = 'organizations' THEN
+			UPDATE organizations SET display_name = 'changed';
+		ELSIF seeded THEN
+			EXECUTE format('DELETE FROM %I', tbl);
+		ELSE
+			SELECT string_agg(quote_ident(column_name), ','), string_agg(CASE data_type
+					WHEN 'uuid' THEN 'gen_random_uuid()'
+					WHEN 'bigint' THEN '1'
+					WHEN 'bytea' THEN $v$'\x00'$v$
+					WHEN 'jsonb' THEN $v$'{"certificateName": "x"}'$v$
+					WHEN 'timestamp with time zone' THEN 'now()'
+					ELSE $v$'x'$v$ END, ',')
+				INTO cols, vals FROM information_schema.columns
+				WHERE table_schema = 'public' AND table_name = tbl AND ((is_nullable = 'NO' AND column_default IS NULL)
+					OR (table_name = 'enrollment_approval_policies' AND column_name = 'spec'));
+			EXECUTE format('INSERT INTO %I (%s) VALUES (%s)', tbl, cols, vals);
+		END IF;
+	END LOOP;
+	FOR seq IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
+		PERFORM nextval(quote_ident(seq));
+	END LOOP;
+END $$`
+
+// databaseContent returns every row and sequence of the public schema, by table. It does not
+// depend on how the database was reset, so it also notices tables that a reset would miss.
+func databaseContent(ctx context.Context, db *gorm.DB) map[string]string {
+	content := map[string]string{}
+	var tables []string
+	Expect(db.WithContext(ctx).Raw(`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`).Scan(&tables).Error).To(Succeed())
+	Expect(tables).To(ContainElements("devices", "organizations", "catalogs"))
+	for _, table := range tables {
+		var rows []string
+		Expect(db.WithContext(ctx).Raw(fmt.Sprintf(`SELECT t::text FROM public.%q t ORDER BY 1`, table)).Scan(&rows).Error).To(Succeed())
+		content[table] = strings.Join(rows, "\n")
+	}
+	var sequences []string
+	Expect(db.WithContext(ctx).Raw(`SELECT sequencename || ' ' || coalesce(last_value::text, 'unused') FROM pg_sequences ORDER BY 1`).Scan(&sequences).Error).To(Succeed())
+	content["sequences"] = strings.Join(sequences, "\n")
+	return content
+}
+
+var _ = Describe("Reused test databases", func() {
+	var (
+		ctx context.Context
+		log *logrus.Logger
+	)
+
+	create := func(prefix string) (*config.Config, string, *gorm.DB) {
+		GinkgoHelper()
+		cfg, name, db, err := testdb.CreateTestDB(ctx, log, prefix, store.InitDBForTest)
+		Expect(err).NotTo(HaveOccurred())
+		return cfg, name, db
+	}
+	finish := func(cfg *config.Config, name string, db *gorm.DB) {
+		GinkgoHelper()
+		Expect(testdb.DeleteTestDB(ctx, log, cfg, db, name)).To(Succeed())
+	}
+	backend := func(db *gorm.DB) (pid int) {
+		GinkgoHelper()
+		Expect(db.WithContext(ctx).Raw(`SELECT pg_backend_pid()`).Scan(&pid).Error).To(Succeed())
+		return pid
+	}
+
+	BeforeEach(func() {
+		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
+		log = flightlog.InitLogs()
+	})
+
+	It("When a spec wrote to every table it should give the next spec the template's content", func() {
+		cfg, name, db := create("clone")
+		want := databaseContent(ctx, db)
+		finish(cfg, name, db)
+
+		cfg, name, db = create("")
+		Expect(databaseContent(ctx, db)).To(Equal(want))
+		pid := backend(db)
+		adminCfg := config.NewDefault()
+		testdb.ApplyIntegrationConnectionOverrides(adminCfg)
+		adminCfg.Database.Name = name
+		adminCfg.Database.User = testdb.IntegrationPostgresAdminUser()
+		adminCfg.Database.Password = testdb.IntegrationPostgresAdminPassword()
+		admin, err := testdb.OpenMinimalAdminDB(adminCfg, log)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(admin.Exec(changeEveryTable).Error).To(Succeed())
+		testdb.CloseDB(admin)
+		dirty := databaseContent(ctx, db)
+		for table, rows := range want {
+			Expect(dirty[table]).NotTo(Equal(rows), "%s must differ for this test to be useful", table)
+		}
+		finish(cfg, name, db)
+
+		cfg, reused, db := create("")
+		Expect(reused).To(Equal(name))
+		Expect(backend(db)).To(Equal(pid), "the connection should be kept")
+		Expect(databaseContent(ctx, db)).To(Equal(want))
+		finish(cfg, reused, db)
+	})
+
+	It("When a spec changed its session it should give the next spec a new session state", func() {
+		cfg, name, db := create("")
+		sqlDB, err := db.DB()
+		Expect(err).NotTo(HaveOccurred())
+		sqlDB.SetMaxOpenConns(1)
+		pid := backend(db)
+		for _, statement := range []string{
+			`SET work_mem = '123MB'`, `PREPARE leftover AS SELECT 1`, `SELECT pg_advisory_lock(42)`, `LISTEN leftover`,
+		} {
+			Expect(db.WithContext(ctx).Exec(statement).Error).To(Succeed())
+		}
+		finish(cfg, name, db)
+
+		cfg, reused, db := create("")
+		Expect(reused).To(Equal(name))
+		Expect(backend(db)).To(Equal(pid))
+		var state struct {
+			WorkMem                     string
+			Prepared, Locks, Subscribed int
+		}
+		Expect(db.WithContext(ctx).Raw(`SELECT current_setting('work_mem') AS work_mem,
+			(SELECT count(*) FROM pg_prepared_statements WHERE name = 'leftover') AS prepared,
+			(SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS locks,
+			(SELECT count(*) FROM pg_listening_channels()) AS subscribed`).Scan(&state).Error).To(Succeed())
+		Expect(state.WorkMem).NotTo(Equal("123MB"))
+		Expect([]int{state.Prepared, state.Locks, state.Subscribed}).To(Equal([]int{0, 0, 0}))
+		finish(cfg, reused, db)
+	})
+
+	It("When a spec registered a callback or kept its handle neither should affect the next spec", func() {
+		cfg, name, first := create("")
+		called := false
+		Expect(first.Callback().Query().Before("gorm:query").Register("test:leftover", func(*gorm.DB) { called = true })).To(Succeed())
+		finish(cfg, name, first)
+
+		cfg, reused, second := create("")
+		Expect(reused).To(Equal(name))
+		var organizations int64
+		Expect(second.WithContext(ctx).Table("organizations").Count(&organizations).Error).To(Succeed())
+		Expect(called).To(BeFalse())
+		Expect(first.WithContext(ctx).Exec(`DELETE FROM organizations`).Error).To(MatchError(ContainSubstring("closed")))
+		finish(cfg, reused, second)
+	})
+
+	DescribeTable("should not reuse a database",
+		func(leave func(name string, db *gorm.DB) (cleanup func())) {
+			cfg, name, db := create("")
+			cleanup := leave(name, db)
+			finish(cfg, name, db)
+			cleanup()
+
+			cfg, next, db := create("")
+			Expect(next).NotTo(Equal(name))
+			var exists bool
+			Expect(db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT FROM pg_database WHERE datname = ?)`, name).Scan(&exists).Error).To(Succeed())
+			Expect(exists).To(BeFalse(), "the database should be dropped")
+			finish(cfg, next, db)
+		},
+		Entry("when the spec changed the schema", func(_ string, db *gorm.DB) func() {
+			Expect(db.WithContext(ctx).Exec(`CREATE TEMP TABLE leftover (id int)`).Error).To(Succeed())
+			return func() {}
+		}),
+		Entry("when the spec left a transaction open", func(_ string, db *gorm.DB) func() {
+			tx := db.WithContext(ctx).Begin()
+			Expect(tx.Exec(`DELETE FROM catalogs`).Error).To(Succeed())
+			// The dropped database has already ended the transaction, so the result is irrelevant.
+			return func() { _ = tx.Rollback() }
+		}),
+		Entry("when the spec wrote a lot of data", func(_ string, db *gorm.DB) func() {
+			Expect(db.WithContext(ctx).Exec(`INSERT INTO organizations (id, external_id, display_name)
+				SELECT gen_random_uuid(), g::text, repeat(md5(g::text), 60) FROM generate_series(1, 6000) g`).Error).To(Succeed())
+			return func() {}
+		}),
+	)
+})
