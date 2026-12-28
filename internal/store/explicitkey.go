@@ -37,6 +37,7 @@ func requireExplicitKey(tx *gorm.DB, needsCondition bool) {
 	}
 	implicit := !hasExplicitCondition(stmt) && (needsCondition || !isZeroInModel(stmt, "org_id"))
 	if implicit || carriesNameWithoutUID(stmt) {
+		// GORM records the error on tx.Error, so it still reaches the caller.
 		_ = tx.AddError(fmt.Errorf("%w: table %s", ErrImplicitKey, stmt.Table))
 	}
 }
