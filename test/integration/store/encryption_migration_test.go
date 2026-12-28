@@ -3,13 +3,17 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
+	canaryservice "github.com/flightctl/flightctl/internal/service/canary"
 	"github.com/flightctl/flightctl/internal/store"
+	canarystore "github.com/flightctl/flightctl/internal/store/canary"
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
@@ -24,6 +28,20 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
+
+// unreadableCheckpoint fails to read one checkpoint while err is set.
+type unreadableCheckpoint struct {
+	tasks.CheckpointStore
+	key string
+	err error
+}
+
+func (c *unreadableCheckpoint) Get(ctx context.Context, consumer, key string) ([]byte, error) {
+	if c.err != nil && key == c.key {
+		return nil, c.err
+	}
+	return c.CheckpointStore.Get(ctx, consumer, key)
+}
 
 var _ = Describe("Encryption migration", func() {
 	var (
@@ -353,6 +371,41 @@ var _ = Describe("Encryption migration", func() {
 			expectedSecret := fmt.Sprintf("secret-%d", i+1)
 			Expect(decryptString(readStoredRepoPassword(db, ctx, orgId, name))).To(Equal(expectedSecret), "repo %s secret should decrypt", name)
 		}
+	})
+
+	It("When the remaining work cannot be determined it should keep the canaries of retired keys", func() {
+		canaries := canarystore.NewCanaryStore(db, log.WithField("pkg", "canary-store"))
+		Expect(canaries.Create(ctx, &model.EncryptionCanary{Strategy: "v1", KeyID: "retired", EncryptedValue: []byte("x")})).To(Succeed())
+		checkpoints := &unreadableCheckpoint{
+			CheckpointStore: checkpointstore.NewCheckpointStore(db, log.WithField("pkg", "checkpoint-store")),
+			key:             tasks.EncryptionMigrationCheckpointKey(domain.AuthProviderKind, orgId),
+			err:             errors.New("checkpoint is unreadable"),
+		}
+		migrator := tasks.NewEncryptionMigrator(ctx, db, encryption.GlobalManager(), checkpoints, nil,
+			canaryservice.NewServiceHandler(canaries), nil, log)
+
+		// Finish everything except one kind, so that completing it is what triggers the retirement.
+		last := tasks.EncryptionMigrationWork{Kind: domain.RepositoryKind, OrgID: orgId}
+		work, err := newMigrator().IncompleteWork(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(work).To(ContainElement(last))
+		for _, item := range work {
+			if item != last {
+				runUntilComplete(newMigrator(), item.Kind, item.OrgID)
+			}
+		}
+
+		runUntilComplete(migrator, last.Kind, last.OrgID)
+		_, err = migrator.NeedsMigration(ctx)
+		Expect(err).To(MatchError(checkpoints.err))
+		_, err = canaries.Get(ctx, "v1", "retired")
+		Expect(err).ToNot(HaveOccurred())
+
+		checkpoints.err = nil
+		Expect(migrator.NeedsMigration(ctx)).To(BeFalse())
+		Expect(tasks.EnqueueEncryptionMigrationIfNeeded(ctx, nil, migrator, log)).To(Succeed())
+		_, err = canaries.Get(ctx, "v1", "retired")
+		Expect(err).To(MatchError(flterrors.ErrResourceNotFound))
 	})
 
 	It("When multiple orgs exist it should migrate each independently", func() {

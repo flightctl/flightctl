@@ -19,6 +19,7 @@ import (
 	"github.com/ccoveille/go-safecast"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/certmanager/provider"
+	"github.com/flightctl/flightctl/internal/agent/device/resource"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -808,6 +809,47 @@ var _ = Describe("Device Agent behavior", func() {
 			h.SetPolicyTime(updateWindowStart)
 			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(queuedRenderedSpecVersion))
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("future"), lo.ToPtr(0600))
+		})
+	})
+
+	Context("resource monitoring", func() {
+		It("When usage stays above an alert threshold it should report the alert to the service", func() {
+			alertRule := func(severity v1beta1.ResourceAlertSeverityType, percentage float32) []v1beta1.ResourceAlertRule {
+				return []v1beta1.ResourceAlertRule{{Severity: severity, Percentage: percentage, Duration: "2s"}}
+			}
+			var disk, memory, cpu v1beta1.ResourceMonitor
+			Expect(disk.FromDiskResourceMonitorSpec(v1beta1.DiskResourceMonitorSpec{
+				MonitorType: resource.DiskMonitorType, SamplingInterval: "1s", Path: "/",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 0),
+			})).To(Succeed())
+			Expect(memory.FromMemoryResourceMonitorSpec(v1beta1.MemoryResourceMonitorSpec{
+				MonitorType: resource.MemoryMonitorType, SamplingInterval: "1s",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeWarning, 0),
+			})).To(Succeed())
+			// Usage never exceeds 100%, so this one must stay healthy.
+			Expect(cpu.FromCpuResourceMonitorSpec(v1beta1.CpuResourceMonitorSpec{
+				MonitorType: resource.CPUMonitorType, SamplingInterval: "1s",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 100),
+			})).To(Succeed())
+
+			dev := enrollAndWaitForDevice(h, testutil.TestEnrollmentApproval())
+			deviceName := lo.FromPtr(dev.Metadata.Name)
+			ctx := h.AuthenticatedContext(h.Context)
+			dev.Spec = &v1beta1.DeviceSpec{Resources: &[]v1beta1.ResourceMonitor{disk, memory, cpu}}
+			_, status := h.Device.ReplaceDevice(ctx, org.DefaultID, deviceName, *dev, nil, false, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			Eventually(func(g Gomega) {
+				device, status := h.Device.GetDevice(ctx, org.DefaultID, deviceName)
+				g.Expect(status.Code).To(BeEquivalentTo(http.StatusOK))
+				g.Expect(device.Status).ToNot(BeNil())
+				g.Expect(device.Status.Resources).To(Equal(v1beta1.DeviceResourceStatus{
+					Cpu:    v1beta1.DeviceResourceStatusHealthy,
+					Disk:   v1beta1.DeviceResourceStatusCritical,
+					Memory: v1beta1.DeviceResourceStatusWarning,
+				}))
+				g.Expect(device.Status.Summary.Status).To(Equal(v1beta1.DeviceSummaryStatusError))
+			}, TIMEOUT, POLLING).Should(Succeed())
 		})
 	})
 

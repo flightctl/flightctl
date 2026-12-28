@@ -547,9 +547,10 @@ func (h *TestHarness) StartAgent() {
 		agent.WithSpecManagerOptions(
 			spec.WithMinPollDelay(minPollDelay),
 			spec.WithQueuePollConfig(poll.Config{
-				BaseDelay: specQueueBaseDelay,
-				MaxDelay:  specQueueMaxDelay,
-				Factor:    1.5,
+				BaseDelay:    specQueueBaseDelay,
+				MaxDelay:     specQueueMaxDelay,
+				Factor:       1.5,
+				JitterFactor: 0.1,
 			}),
 		),
 	)

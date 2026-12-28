@@ -272,6 +272,10 @@ var _ = Describe("LabelSyncMapping store CRUD", func() {
 		Expect(succeeded).To(Equal(1))
 		Expect(conflicts).To(Equal(1))
 
+		// Both versions are out of date now, so a later update must be rejected as well.
+		_, _, err = mappingStore.Update(ctx, orgID, second)
+		Expect(err).To(MatchError(flterrors.ErrResourceVersionConflict))
+
 		updated, err := mappingStore.Get(ctx, orgID, "architecture")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(lo.FromPtr(updated.Metadata.ResourceVersion)).NotTo(Equal(lo.FromPtr(created.Metadata.ResourceVersion)))
