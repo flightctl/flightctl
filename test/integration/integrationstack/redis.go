@@ -171,7 +171,17 @@ func LeaseRedis(ctx context.Context) (host string, port uint, password string, r
 				ctx, cancel := context.WithTimeout(context.Background(), redisRestartTimeout)
 				defer cancel()
 				if err := resetRedisDefaultPassword(ctx, server, globalPassword); err != nil {
-					logrus.Warnf("Restoring the Redis password for %s: %v", server.address(), err)
+					logrus.Warnf("Restoring the Redis password for %s: %v; restarting the server", server.address(), err)
+					// A restart rewrites the ACL file and restores the global default password. If that
+					// fails too, keep the lock so no other lease can use the server.
+					restartCtx, restartCancel := context.WithTimeout(context.Background(), redisRestartTimeout)
+					manager, restartErr := restartRedis(restartCtx, server, globalPassword)
+					restartCancel()
+					if restartErr != nil {
+						logrus.Errorf("Restarting Redis server %s after a failed password restore: %v; keeping it locked", server.address(), restartErr)
+						return
+					}
+					_ = manager.Close()
 				}
 				unlock()
 			})

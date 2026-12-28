@@ -120,6 +120,11 @@ build-integration-preflight:
 	@mkdir -p "$(ROOT_DIR)/bin"
 	cd "$(ROOT_DIR)" && go build -o "$(BIN_PREFLIGHT)" ./test/integration/preflight
 
+# Teardown must not need a build: a compile error elsewhere must not leave containers running.
+$(BIN_PREFLIGHT):
+	@mkdir -p "$(ROOT_DIR)/bin"
+	cd "$(ROOT_DIR)" && go build -o "$@" ./test/integration/preflight
+
 # Start integration testcontainers (Postgres, Alertmanager, Redis) and run migrations.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
 start-integration-services: build-integration-preflight
@@ -127,7 +132,7 @@ start-integration-services: build-integration-preflight
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" migrate
 
 # Stop integration testcontainers.
-stop-integration-services: build-integration-preflight
+stop-integration-services: $(BIN_PREFLIGHT)
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true
 
 integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass
