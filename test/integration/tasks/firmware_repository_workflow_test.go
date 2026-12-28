@@ -102,6 +102,10 @@ func workflowFirmware(artifactRepository, signatureRepository string) *api.Firmw
 }
 
 var _ = Describe("Firmware repository references in the reconcile workflow", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	var (
 		log            *logrus.Logger
 		ctx            context.Context

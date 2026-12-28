@@ -29,6 +29,7 @@ import (
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
+	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
@@ -38,6 +39,10 @@ import (
 )
 
 var _ = Describe("Private updater policy delivery", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	var suite *ServiceTestSuite
 	var catalog *catalogservice.Service
 	var hub *rendered.FirmwarePolicyHub
@@ -53,6 +58,12 @@ var _ = Describe("Private updater policy delivery", func() {
 		Expect(err).NotTo(HaveOccurred())
 		hub, err = rendered.NewFirmwarePolicyHub(suite.Ctx, broker, rendered.WithFirmwarePolicyWatchLimit(1))
 		Expect(err).NotTo(HaveOccurred())
+		migrationDB, err := testdb.OpenIntegrationMigrationDB(suite.cfg, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		migrationStore, err := catalogstore.NewStore(migrationDB)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(migrationStore.InitialMigration(suite.Ctx)).To(Succeed())
+		testdb.CloseDB(migrationDB)
 		st, err := catalogstore.NewStore(suite.DB)
 		Expect(err).NotTo(HaveOccurred())
 		catalog, err = catalogservice.NewService(st)

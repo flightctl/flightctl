@@ -22,7 +22,6 @@ import (
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/logsession"
-	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
@@ -34,7 +33,6 @@ import (
 	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/service/tpmcsr"
-	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	certificatesigningrequeststore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -67,7 +65,6 @@ type AgentServer struct {
 	queuesProvider           queues.Provider
 	tlsConfig                *tls.Config
 	agentGrpcServer          *AgentGrpcServer
-	policyHub                *rendered.FirmwarePolicyHub
 	deviceSvc                deviceservice.Service
 	enrollmentRequestSvc     enrollmentrequestservice.Service
 	csrSvc                   certificatesigningrequestservice.Service
@@ -135,11 +132,6 @@ func (s *AgentServer) init(ctx context.Context) error {
 	}
 	workerClient := worker_client.NewWorkerClient(publisher, s.log, worker_client.WithLabelSyncPublisher(labelSyncPublisher))
 
-	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
-	if err != nil {
-		return fmt.Errorf("initialize approved updater catalog: %w", err)
-	}
-
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
 	labelSyncMappingStore := labelsyncmappingstore.NewStore(s.db, s.log.WithField("pkg", "labelsyncmapping-store"))
 	labelSyncMappingSvc, err := labelsyncmappingservice.NewService(labelSyncMappingStore, deviceStore, eventsSvc, s.log)
@@ -147,17 +139,11 @@ func (s *AgentServer) init(ctx context.Context) error {
 		return fmt.Errorf("failed initializing LabelSyncMapping service: %w", err)
 	}
 
-	s.policyHub, err = rendered.NewFirmwarePolicyHub(ctx, s.queuesProvider)
-	if err != nil {
-		return fmt.Errorf("initialize firmware policy notifications: %w", err)
-	}
-
 	repositorySvc := repositoryservice.WrapWithTracing(
 		repositoryservice.NewServiceHandler(
 			repositorystore.NewRepositoryStore(s.db, s.log.WithField("pkg", "repository-store")), eventsSvc, s.log))
 	s.deviceSvc = deviceservice.WrapWithTracing(
 		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log,
-			deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
 			deviceservice.WithRepositoryService(repositorySvc), deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
 	healthchecker.HealthChecks.Initialize(ctx, s.deviceSvc, s.log)
 	ehPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
@@ -211,9 +197,6 @@ func (s *AgentServer) init(ctx context.Context) error {
 
 // Stop cleans up all resources
 func (s *AgentServer) Stop() {
-	if s.policyHub != nil {
-		s.policyHub.Close()
-	}
 	if s.agentGrpcServer != nil {
 		s.agentGrpcServer.Close()
 	}

@@ -857,6 +857,7 @@ func TestPatchDeviceStatusKeepsStatusVersion(t *testing.T) {
 }
 
 func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	tests := []struct {
 		name string
 		op   domain.PatchRequestOp

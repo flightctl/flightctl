@@ -101,7 +101,7 @@ func validateRawFirmware(value any, path, schemaName string) error {
 	}
 	schema := swagger.Components.Schemas[schemaName]
 	if schema == nil || schema.Value == nil {
-		return fmt.Errorf("the API schema has no %s definition", schemaName)
+		return fmt.Errorf("%s is not supported in v1beta1", path)
 	}
 	if err := schema.Value.VisitJSON(value, openapi3.MultiErrors(), openapi3.VisitAsRequest()); err != nil {
 		return fmt.Errorf("patch produced an invalid resource: %s", firmwareSchemaErrors(path, err))

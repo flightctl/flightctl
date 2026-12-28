@@ -2467,8 +2467,6 @@ Each device can define two independent schedules in the `updatePolicy` section o
 
 The download and update schedules are evaluated independently. A download can be allowed during a different window than the corresponding update, or both schedules can use equivalent windows.
 
-Firmware updater authorization metadata can be refreshed outside download windows so that devices can receive updater revocations. This does not download updater programs or firmware artifacts.
-
 If no schedule is configured for an activity, the activity is not restricted. If a schedule is configured but no applicable window is currently open, the agent waits and retries. An empty schedule is invalid, and a schedule whose one-time windows have expired remains restrictive until it is updated or removed.
 
 ### Recurring schedules

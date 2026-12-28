@@ -145,6 +145,10 @@ func (p *firmwareDescriptors) LookupSchemaByDigest(context.Context, string, stri
 }
 
 var _ = Describe("Firmware admission at the write boundary", func() {
+	BeforeEach(func() {
+		Skip("firmware updates are not supported in 1.5")
+	})
+
 	var (
 		suite       *ServiceTestSuite
 		ctx         context.Context

@@ -97,7 +97,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response
 		if err == nil {
@@ -142,7 +142,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response - should be generic 404, not ErrDeviceNotFound
 		require.NoError(err)
@@ -182,7 +182,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response - should be generic 404, not ErrDeviceNotFound
 		require.NoError(err)
@@ -208,11 +208,38 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.NoError(err)
 	managementClient := NewManagement(httpClient, nil)
 
-	device, statusCode, _, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
+	device, statusCode, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
 	require.NoError(err)
 	require.Equal(http.StatusAccepted, statusCode)
 	require.NotNil(device)
 	require.Equal("true", (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedConsoleOnly])
+}
+
+func TestManagementClient_IgnoresFirmwarePolicySignal(t *testing.T) {
+	require := require.New(t)
+	var checkPolicyHeader string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkPolicyHeader = r.Header.Get("Flightctl-Check-Firmware-Policy")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Flightctl-Firmware-Policy-Required", "true")
+		w.WriteHeader(http.StatusOK)
+		_, err := w.Write([]byte(`{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"test-device"}}`))
+		require.NoError(err)
+	}))
+	defer server.Close()
+
+	config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+	retryConfig := poll.Config{BaseDelay: 10 * time.Millisecond, Factor: 2.0, MaxDelay: 100 * time.Millisecond, MaxSteps: 3}
+	logger := log.NewPrefixLogger("test")
+	httpClient, err := NewFromConfig(config, logger, WithHTTPRetry(retryConfig))
+	require.NoError(err)
+	managementClient := NewManagement(httpClient, nil)
+
+	device, statusCode, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
+	require.NoError(err)
+	require.Equal(http.StatusOK, statusCode)
+	require.NotNil(device)
+	require.Empty(checkPolicyHeader, "the 1.5 agent must not request firmware policy delivery")
 }
 
 func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {

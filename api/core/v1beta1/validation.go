@@ -134,7 +134,7 @@ func (r DeviceSpec) Validate(fleetTemplate bool) []error {
 		}
 	}
 	if r.Firmware != nil {
-		allErrs = append(allErrs, r.Firmware.Validate(fleetTemplate)...)
+		allErrs = append(allErrs, errors.New("spec.firmware is not supported in v1beta1"))
 	}
 	return allErrs
 }

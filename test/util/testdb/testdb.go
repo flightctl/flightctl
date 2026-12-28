@@ -173,6 +173,19 @@ func OpenMinimalAdminDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error
 	return gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: gormLogger})
 }
 
+// OpenIntegrationMigrationDB opens a minimal migration-user connection to the database configured in cfg.
+func OpenIntegrationMigrationDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
+	if cfg == nil || cfg.Database == nil {
+		return nil, fmt.Errorf("integration migration connection requires database config")
+	}
+	migrationCfg := *cfg
+	migrationDatabase := *cfg.Database
+	migrationDatabase.User = "flightctl_migrator"
+	migrationDatabase.Password = IntegrationPostgresMigrationPassword()
+	migrationCfg.Database = &migrationDatabase
+	return OpenMinimalAdminDB(&migrationCfg, log)
+}
+
 // cloneFromMigratedDB creates a new database by cloning from the already-migrated 'flightctl' database.
 // Uses a minimal admin connection (postgres user) for CREATE DATABASE - no prometheus/tracing plugins.
 // Returns a full-featured connection (via initDB) using the app user for actual test operations.

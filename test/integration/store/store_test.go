@@ -78,6 +78,28 @@ var _ = Describe("DataStore Migration Tests", func() {
 		return path
 	}
 
+	It("When migration runs it should not create updater catalog tables", func() {
+		freshCtx := testutil.StartSpecTracerForGinkgo(suiteCtx)
+		freshLog := flightlog.InitLogs()
+		freshCfg, freshDbName, freshGormDb := createFreshDBWithOrgs(freshCtx, freshLog, []uuid.UUID{uuid.New()})
+		defer func() {
+			Expect(testdb.DeleteTestDB(freshCtx, freshLog, freshCfg, freshGormDb, freshDbName)).To(Succeed())
+		}()
+
+		Expect(migration.Run(freshCtx, freshGormDb, freshLog.WithField("pkg", "store"), false, testEnrollmentSignerName)).To(Succeed())
+
+		for _, table := range []string{
+			"updater_catalog_heads",
+			"updater_releases",
+			"updater_revocations",
+			"updater_schema_evidence",
+			"updater_catalog_refreshes",
+			"updater_policy_targets",
+		} {
+			Expect(freshGormDb.Migrator().HasTable(table)).To(BeFalse(), "table %s must not be created in 1.5", table)
+		}
+	})
+
 	Context("Initial LabelSyncMapping migration", func() {
 		It("When migration runs it should seed each existing organization after mapping schemas are ready and preserve unowned labels", func() {
 			freshCtx := testutil.StartSpecTracerForGinkgo(suiteCtx)

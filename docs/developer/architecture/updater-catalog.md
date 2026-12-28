@@ -11,7 +11,16 @@ enable updater execution or firmware target delivery. Agent support, independent
 policy receipt, access enforcement, armed-attempt handling, and platform
 qualification remain separate execution requirements.
 
+> [!NOTE]
+> Firmware updates are not exposed by the 1.5 public API, agent, or Helm chart.
+> This document describes the retained internal implementation for development
+> and future release work.
+
 ## Startup configuration
+
+The 1.5 runtimes do not load the updater catalog: `firmwareUpdaterCatalogFile` has
+no effect, and the 1.5 migration does not create the catalog tables. The rest of
+this section describes the behavior planned for a future release.
 
 The API, agent API, worker, and periodic runtimes accept this configuration field:
 
@@ -793,7 +802,7 @@ enforced between bounded operations: a single read, write, sync, directory
 read, unlink or rename that blocks in the kernel cannot be interrupted, so the
 agent claims no hard wall-clock bound.
 
-## Helm installation and recovery
+## Catalog installation and recovery
 
 Create an administrator-owned ConfigMap containing the whole catalog. This
 initial example approves no updater releases:
@@ -812,37 +821,29 @@ data:
     releases: []
 ```
 
-Select it through chart values:
+The 1.5 runtimes do not load the updater catalog: `firmwareUpdaterCatalogFile` has
+no effect, and the 1.5 migration does not create the catalog tables. The rest of
+this section describes the behavior planned for a future release.
 
-```yaml
-global:
-  firmwareUpdaterCatalog:
-    configMapName: firmware-updaters-r1
-    key: updaters.yaml
-```
-
-The chart mounts the selected key read-only as
-`/etc/flightctl/firmware/updaters.yaml` and sets `firmwareUpdaterCatalogFile` for
-the API (including agent API), worker, and periodic runtimes. It does not create
-or edit the administrator ConfigMap. Provide identical ConfigMaps in the release
-namespace and `global.internalNamespace` when those namespaces differ.
+The 1.5 Helm chart does not expose this internal runtime setting. In development
+environments that exercise the retained implementation, mount the catalog file
+read-only and set `firmwareUpdaterCatalogFile` directly in each relevant runtime.
 
 For each update, validate a complete higher-revision document, retain previous
-tombstones, create a new immutable ConfigMap name, and update the Helm value.
-The changed pod volume source rolls the runtimes. Identical activation by several
-starting replicas is safe. Changing data in a mutable ConfigMap alone does not
-activate a running process: there is no file watcher.
+tombstones, create a new immutable ConfigMap name, and update the mounted file.
+Restart the runtimes to activate the changed file. Identical activation by
+several starting replicas is safe. Changing data in a mutable ConfigMap alone
+does not activate a running process: there is no file watcher.
 
 A bad, conflicting, or stale configured document fails startup while the last
 accepted database state remains intact. Recover by supplying the accepted
-current document or a valid higher revision. Setting the ConfigMap name to empty
-removes the startup-file selection and uses accepted database state; it does not
-clear history or undo revocation. Do not restore an older database or delete an
-agent policy file to reset authorization. Back up the complete trusted catalog
-history and retain the administrator input that produced it.
+current document or a valid higher revision. Setting
+`firmwareUpdaterCatalogFile` to empty removes the startup-file selection and uses
+accepted database state; it does not clear history or undo revocation. Do not
+restore an older database or delete an agent policy file to reset authorization.
+Back up the complete trusted catalog history and retain the administrator input
+that produced it.
 
-For other deployments, mount the same administrator file read-only and set the
-startup configuration field directly in each relevant runtime. Catalog input
-contains public publisher trust and access metadata, not repository credentials.
-Installing it does not enable firmware mutation; execution and post-arm handling
+Catalog input contains public publisher trust and access metadata, not repository
+credentials. Installing it does not enable firmware mutation; execution and post-arm handling
 must still satisfy their integration and qualification gates.

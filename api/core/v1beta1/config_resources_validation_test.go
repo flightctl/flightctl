@@ -107,8 +107,8 @@ func TestValidateConfigResources(t *testing.T) {
 }
 
 func TestHTTPConfigResourceValidation(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("a", 64)
-	base := `{"name":"http:repo","type":"http","repository":"repo","url":"https://firmware.example/repo","consumer":{"type":"firmware","intentDigest":"` + digest + `","descriptorDigest":"` + digest + `"}}`
+	t.Skip("firmware updates are not supported in 1.5")
+	base := `{"name":"http:repo","type":"http","repository":"repo","url":"https://firmware.example/repo"}`
 	var valid ConfigResource
 	require.NoError(t, json.Unmarshal([]byte(base), &valid))
 	require.Empty(t, ValidateConfigResources([]ConfigResource{valid}))
@@ -119,9 +119,8 @@ func TestHTTPConfigResourceValidation(t *testing.T) {
 		{"query", `"url":"https://firmware.example/repo"`, `"url":"https://firmware.example/repo?x=1"`},
 		{"fragment", `"url":"https://firmware.example/repo"`, `"url":"https://firmware.example/repo#frag"`},
 		{"name mismatch", `"name":"http:repo"`, `"name":"http:other"`},
-		{"skip server verification", `"consumer":`, `"httpConfig":{"skipServerVerification":true},"consumer":`},
-		{"unknown consumer", `"type":"firmware"`, `"type":"unknown"`},
-		{"invalid digest", digest, "sha256:not-a-digest"},
+		{"skip server verification", `"url":"https://firmware.example/repo"`, `"url":"https://firmware.example/repo","httpConfig":{"skipServerVerification":true}`},
+		{"legacy firmware consumer", `"url":"https://firmware.example/repo"`, `"url":"https://firmware.example/repo","consumer":{"type":"firmware"}`},
 	}
 	for _, tt := range tests {
 		t.Run("When "+tt.name+" it should reject the HTTP resource", func(t *testing.T) {
@@ -137,7 +136,7 @@ func TestHTTPConfigResourceValidation(t *testing.T) {
 
 	t.Run("When a credential is present it should not appear in validation errors", func(t *testing.T) {
 		var resource ConfigResource
-		secret := strings.ReplaceAll(base, `"consumer":`, `"httpConfig":{"token":"secret-sentinel"},"consumer":`)
+		secret := strings.ReplaceAll(base, `"url":"https://firmware.example/repo"`, `"url":"https://firmware.example/repo","httpConfig":{"token":"secret-sentinel"}`)
 		secret = strings.ReplaceAll(secret, `"url":"https://firmware.example/repo"`, `"url":"http://firmware.example/repo"`)
 		require.NoError(t, json.Unmarshal([]byte(secret), &resource))
 		errs := ValidateConfigResources([]ConfigResource{resource})

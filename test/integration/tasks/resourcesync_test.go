@@ -299,6 +299,32 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			Expect(syncedCondition.Status).To(Equal(api.ConditionStatusTrue))
 		})
 
+		It("When a synced fleet contains firmware it should reject it without storing the fleet", func() {
+			createTestRepository("firmware-sync-repo", "https://github.com/test/repo")
+			rs := createTestResourceSync("firmware-sync-resourcesync", "firmware-sync-repo", "/examples")
+			fleetName := "firmware-sync-fleet"
+			fleets := []*api.Fleet{
+				{
+					Metadata: api.ObjectMeta{Name: lo.ToPtr(fleetName)},
+					Spec: api.FleetSpec{
+						Template: struct {
+							Metadata *api.ObjectMeta `json:"metadata,omitempty"`
+							Spec     api.DeviceSpec  `json:"spec"`
+						}{
+							Spec: api.DeviceSpec{Firmware: &api.FirmwareSpec{}},
+						},
+					},
+				},
+			}
+
+			err := resourceSync.SyncFleets(ctx, log, orgId, rs, fleets, "firmware-sync-resourcesync")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.firmware is not supported in v1beta1"))
+
+			_, status := fleetSvc.GetFleet(ctx, orgId, fleetName, api.GetFleetParams{})
+			Expect(status.Code).To(Equal(int32(http.StatusNotFound)))
+		})
+
 		It("should set owner on fleets created by ResourceSync", func() {
 			// Create repository and ResourceSync
 			createTestRepository("owner-test-repo", "https://github.com/test/repo")
