@@ -207,7 +207,8 @@ func useRecordedStack(ctx context.Context) bool {
 		return false
 	}
 	id, err := flightctlDatabaseID(ctx, state.Postgres)
-	if err != nil || id != state.DatabaseID || !state.Alertmanager.reachable() {
+	if err != nil || id != state.DatabaseID || !state.Alertmanager.reachable() ||
+		!redisServersUsePassword(ctx, state.Redis, RedisPassword()) {
 		setVerifiedStack(nil)
 		return false
 	}
@@ -514,14 +515,23 @@ func ensureContainersRunning(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if runningPassword == masterPW && integrationStackTCPReachable() {
-			logrus.Info("Integration stack already running; skipping container start")
-			return nil
+		tcpReachable := integrationStackTCPReachable()
+		redisPasswordOK := false
+		if runningPassword == masterPW && tcpReachable {
+			servers, ok := lookupRedisServers()
+			redisPasswordOK = ok && redisServersUsePassword(ctx, servers, RedisPassword())
+			if redisPasswordOK {
+				logrus.Info("Integration stack already running; skipping container start")
+				return nil
+			}
 		}
-		if runningPassword != masterPW {
-			logrus.Warn("Integration stack credentials differ from environment; removing containers")
-		} else {
+		switch {
+		case runningPassword != masterPW:
+			logrus.Warn("Integration stack Postgres credentials differ from environment; removing containers")
+		case !tcpReachable:
 			logrus.Warn("Integration stack containers are running but services are not reachable on published ports; removing containers")
+		default:
+			logrus.Warn("Integration stack Redis credentials differ from environment or Redis is unavailable; removing containers")
 		}
 		_ = stopLocked(ctx)
 	}

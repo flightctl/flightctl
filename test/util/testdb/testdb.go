@@ -32,11 +32,11 @@ type InitDBFunc func(cfg *config.Config, log *logrus.Logger, opts ...store.InitO
 // is not running or has no free server, it is an ephemeral container.
 // Returns connection params and a cleanup function. Call cleanup in AfterSuite.
 func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port uint, password domain.SecureString, cleanup func(), err error) {
-	password = IntegrationRedisPassword()
-	host, port, cleanup, err = integrationstack.LeaseRedis(ctx)
+	host, port, leasedPassword, cleanup, err := integrationstack.LeaseRedis(ctx)
 	if err == nil {
-		return host, port, password, cleanup, nil
+		return host, port, domain.SecureString(leasedPassword), cleanup, nil
 	}
+	password = IntegrationRedisPassword()
 	log.Warnf("Starting an ephemeral Redis container: %v", err)
 	containers.ConfigureDockerHost()
 

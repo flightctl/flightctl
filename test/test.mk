@@ -112,23 +112,22 @@ run-integration-test:
 	$(ENV_TRACE_FLAGS) $(MAKE) _integration_test
 
 BIN_PREFLIGHT := $(ROOT_DIR)/bin/preflight
-PREFLIGHT_SRC := $(wildcard $(ROOT_DIR)/test/integration/preflight/*.go $(ROOT_DIR)/test/integration/integrationstack/*.go $(ROOT_DIR)/test/harness/containers/*.go)
 
-$(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
-	@mkdir -p "$(ROOT_DIR)/bin"
-	cd "$(ROOT_DIR)" && go build -o $@ ./test/integration/preflight
-
+# Let go build decide what is stale. A hand-maintained source list cannot cover every package the
+# preflight binary imports, and a cached go build is cheap.
 .PHONY: build-integration-preflight
-build-integration-preflight: $(BIN_PREFLIGHT)
+build-integration-preflight:
+	@mkdir -p "$(ROOT_DIR)/bin"
+	cd "$(ROOT_DIR)" && go build -o "$(BIN_PREFLIGHT)" ./test/integration/preflight
 
 # Start integration testcontainers (Postgres, Alertmanager, Redis) and run migrations.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
-start-integration-services: $(BIN_PREFLIGHT)
+start-integration-services: build-integration-preflight
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" start
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" migrate
 
 # Stop integration testcontainers.
-stop-integration-services: $(BIN_PREFLIGHT)
+stop-integration-services: build-integration-preflight
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true
 
 integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass

@@ -240,6 +240,29 @@ var _ = Describe("Reused test databases", func() {
 		finish(cfg, reused, db)
 	})
 
+	It("When a later spec uses another database user it should not reuse that user's connection", func() {
+		asAdmin := func(cfg *config.Config, log *logrus.Logger, opts ...store.InitOption) (*gorm.DB, error) {
+			cfg.Database.User = testdb.IntegrationPostgresAdminUser()
+			cfg.Database.Password = testdb.IntegrationPostgresAdminPassword()
+			return store.InitDB(cfg, log, opts...)
+		}
+		cfg, name, first, err := testdb.CreateTestDB(ctx, log, "", asAdmin)
+		Expect(err).NotTo(HaveOccurred())
+		var user string
+		Expect(first.WithContext(ctx).Raw(`SELECT current_user`).Scan(&user).Error).To(Succeed())
+		Expect(user).To(Equal(testdb.IntegrationPostgresAdminUser()))
+		adminPID := backend(first)
+		finish(cfg, name, first)
+
+		cfg, reused, second := create("")
+		Expect(reused).To(Equal(name))
+		Expect(second.WithContext(ctx).Raw(`SELECT current_user`).Scan(&user).Error).To(Succeed())
+		Expect(user).To(Equal(cfg.Database.User))
+		Expect(user).NotTo(Equal(testdb.IntegrationPostgresAdminUser()))
+		Expect(backend(second)).NotTo(Equal(adminPID))
+		finish(cfg, reused, second)
+	})
+
 	It("When a spec registered a callback or kept its handle neither should affect the next spec", func() {
 		cfg, name, first := create("")
 		called := false

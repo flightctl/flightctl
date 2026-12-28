@@ -53,6 +53,36 @@ var _ = Describe("Test Redis servers", func() {
 		Expect(second.Set(ctx, "key", "value", 0).Err()).To(Succeed(), "writes should no longer be paused")
 	})
 
+	It("When a server saves a snapshot it should not appear in another server", func(ctx SpecContext) {
+		first, cleanupFirst := create(ctx)
+		DeferCleanup(cleanupFirst)
+		Expect(first.Set(ctx, "snapshot-key", "value", 0).Err()).To(Succeed())
+		Expect(first.Save(ctx).Err()).To(Succeed())
+
+		second, cleanupSecond := create(ctx)
+		DeferCleanup(cleanupSecond)
+		Expect(second.Options().Addr).NotTo(Equal(first.Options().Addr))
+		Expect(second.Exists(ctx, "snapshot-key").Val()).To(BeZero())
+	})
+
+	It("When a lease ends it should reject clients using the old credentials", func(ctx SpecContext) {
+		first, cleanup := create(ctx)
+		address := first.Options().Addr
+		oldPassword := first.Options().Password
+		Expect(oldPassword).NotTo(BeEmpty())
+		cleanup()
+
+		stale := redis.NewClient(&redis.Options{Addr: address, Password: oldPassword, MaxRetries: -1})
+		DeferCleanup(stale.Close)
+		err := stale.Ping(ctx).Err()
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("WRONGPASS"))
+
+		second, cleanupSecond := create(ctx)
+		DeferCleanup(cleanupSecond)
+		Expect(second.Options().Password).NotTo(Equal(oldPassword))
+	})
+
 	It("When two servers are in use at the same time it should keep them apart", func(ctx SpecContext) {
 		first, cleanupFirst := create(ctx)
 		DeferCleanup(cleanupFirst)
