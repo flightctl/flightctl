@@ -330,6 +330,19 @@ func TestStatusFromResultDoesNotRelayTheDeviceWordingForAnOldAgent(t *testing.T)
 	require.NotContains(status.Message, "unknown arm")
 }
 
+func TestStatusFromResultPreservesTheAgentDiagnostic(t *testing.T) {
+	require := require.New(t)
+	message := "journalctl logs: requested boot is not present in the journal: code: 1: Failed to look up boot -1"
+
+	status := statusFromResult(&logsession.Result{
+		Code:    devicelogs.ResultBootUnavailable,
+		Message: message,
+	})
+
+	require.Equal(message, status.Message,
+		"the diagnostic should not be shortened before it reaches the Logs API response")
+}
+
 func TestNewServiceHandlerRequiresItsDependencies(t *testing.T) {
 	require := require.New(t)
 
