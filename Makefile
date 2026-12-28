@@ -553,24 +553,24 @@ clean-quadlets:
 
 # Use custom golangci-lint container with libvirt support
 LINT_IMAGE := flightctl-lint:latest
+# Linting compiles every package, but only to read its type information; the
+# generated code is never run. Skipping optimizations and debug info makes that
+# compilation cheaper without changing what the linters see.
 LINT_CONTAINER := podman run --rm --security-opt label=disable \
 	-v $(GOBASE):/app \
 	-v golangci-lint-cache:/root/.cache/golangci-lint \
 	-v go-build-cache:/root/.cache/go-build \
 	-v go-mod-cache:/go/pkg/mod \
+	-e GOFLAGS='"-gcflags=all=-N -l -dwarf=false"' \
+	-e CGO_CFLAGS=-O0 \
 	-w /app --user 0 $(LINT_IMAGE)
-# lint-fix runs as the host user so that auto-fixed files are not root-owned.
-# Cache volumes are omitted because /root/.cache is inaccessible to non-root.
-LINT_FIX_CONTAINER := podman run --rm --security-opt label=disable \
-	-v $(GOBASE):/app \
-	-w /app --user $$(id -u):$$(id -g) $(LINT_IMAGE)
 
 .PHONY: tools
 tools:
 
-.output/stamps/lint-image: packaging/images/Containerfile.lint go.mod go.sum
+.output/stamps/lint-image: packaging/images/Containerfile.lint
 	@mkdir -p .output/stamps
-	podman build -f packaging/images/Containerfile.lint -t $(LINT_IMAGE) .
+	podman build -f packaging/images/Containerfile.lint -t $(LINT_IMAGE) packaging/images
 	@touch .output/stamps/lint-image
 
 .PHONY: lint
@@ -583,7 +583,7 @@ lint-comment-artifacts:
 
 .PHONY: lint-fix
 lint-fix: .output/stamps/lint-image
-	$(LINT_FIX_CONTAINER) golangci-lint run -v --fix
+	$(LINT_CONTAINER) golangci-lint run -v --fix
 
 .PHONY: rpmlint
 rpmlint: check-rpmlint
