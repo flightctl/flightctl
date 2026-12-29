@@ -786,10 +786,12 @@ func (v *VMInLibvirt) tmpfsMemoryDir() (string, bool) {
 
 // memoryImagePathLock serializes the tmpfs admission check with the snapshot
 // write. Without it, two processes can both see room for their image and then
-// overrun tmpfs when both writes land.
+// overrun tmpfs when both writes land. The lock is selected independently of
+// the target path so a process that falls back to disk cannot write to tmpfs
+// outside the namespace lock.
 func (v *VMInLibvirt) memoryImagePathLock() string {
-	if dir, ok := v.tmpfsMemoryDir(); ok {
-		return filepath.Join(dir, ".memory-image.lock")
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		return filepath.Join(os.TempDir(), "flightctl-e2e-memory-"+memoryNamespace(v.TestVM.TestDir)+".lock")
 	}
 	return filepath.Join(v.TestVM.TestDir, ".memory-image.lock")
 }

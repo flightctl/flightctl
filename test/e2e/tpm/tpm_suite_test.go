@@ -33,8 +33,15 @@ func init() {
 
 var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
+	e2e.SetupWorkerHarnessOrAbort()
 
 	hasRealTPM = e2e.HostHasTPMDevice(realTPMDevice)
+
+	// The swtpm CA files are produced by the worker's VM pool, so inject them
+	// only after that setup has completed. This runs once per shard, and
+	// Ginkgo starts the per-process setup only after it completes, so no TPM
+	// spec can run while the API is being restarted.
+	Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
 	if hasRealTPM {
 		return []byte("true")
 	}
@@ -42,12 +49,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 }, func(data []byte) {
 	hasRealTPM = string(data) == "true"
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
-	e2e.SetupWorkerHarnessOrAbort()
-	// The swtpm CA files are produced by the worker's VM pool, so inject them
-	// only after that setup has completed. Injection mutates the shared API
-	// configuration and restarts it, so it must run once per shard, not once
-	// per process.
-	if GinkgoParallelProcess() == 1 {
-		Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
+	if GinkgoParallelProcess() != 1 {
+		e2e.SetupWorkerHarnessOrAbort()
 	}
 })
