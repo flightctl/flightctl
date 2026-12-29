@@ -218,24 +218,24 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 		}
 		metaTmp := metaFile.Name()
 		if err := metaFile.Chmod(0o600); err != nil {
-			_ = metaFile.Close() // best-effort; the chmod error is the real failure
-			_ = os.Remove(metaTmp)
+			_ = metaFile.Close()   // best-effort; the chmod error is the real failure
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
 			p.sharedDiskError = fmt.Errorf("failed to set fingerprint permissions: %w", err)
 			return
 		}
 		if _, err := metaFile.WriteString(fingerprint); err != nil {
-			_ = metaFile.Close() // best-effort; the write error is the real failure
-			_ = os.Remove(metaTmp)
+			_ = metaFile.Close()   // best-effort; the write error is the real failure
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
 			p.sharedDiskError = fmt.Errorf("failed to write shared base disk fingerprint: %w", err)
 			return
 		}
 		if err := metaFile.Close(); err != nil {
-			_ = os.Remove(metaTmp)
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
 			p.sharedDiskError = fmt.Errorf("failed to close shared base disk fingerprint: %w", err)
 			return
 		}
 		if err := os.Rename(metaTmp, metaPath); err != nil {
-			_ = os.Remove(metaTmp)
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
 			p.sharedDiskError = fmt.Errorf("failed to publish shared base disk fingerprint: %w", err)
 			return
 		}

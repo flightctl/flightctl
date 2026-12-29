@@ -113,14 +113,14 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppNewRootful, flightctlUser, []string{"nginx.container"}, []string{newRootfulContent})).ToNot(HaveOccurred())
 		// Optional diagnostics for debugging the rootful→rootless transition.
 		if os.Getenv("E2E_DEBUG_ROOTLESS") == "1" {
-			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
+			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil) // debug-only; failure is non-fatal
 			GinkgoWriter.Printf("[rootful→rootless] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
 			flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
 			if err == nil {
-				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
+				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil) // debug-only; failure is non-fatal
 				GinkgoWriter.Printf("[rootful→rootless] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
 			}
-			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
+			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil) // debug-only; failure is non-fatal
 			GinkgoWriter.Printf("[rootful→rootless] podman ps -a (root):\n%s\n", podmanPsOut.String())
 		}
 		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
@@ -179,14 +179,14 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		Expect(found).To(BeTrue(), "device spec should contain quadlet app %s", rootlessAppNewRootful)
 		// Optional diagnostics for debugging the rootless→rootful transition.
 		if os.Getenv("E2E_DEBUG_ROOTLESS") == "1" {
-			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
+			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil) // debug-only; failure is non-fatal
 			GinkgoWriter.Printf("[rootless→rootful] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
 			flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
 			if err == nil {
-				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
+				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil) // debug-only; failure is non-fatal
 				GinkgoWriter.Printf("[rootless→rootful] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
 			}
-			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
+			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil) // debug-only; failure is non-fatal
 			GinkgoWriter.Printf("[rootless→rootful] podman ps -a (root):\n%s\n", podmanPsOut.String())
 		}
 		// With the two-step flow (remove container-multi-app first), the rootless→rootful transition does not hit EDM-3451 race; verify app status.
