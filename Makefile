@@ -283,6 +283,30 @@ flightctl-db-setup-container: packaging/images/$(OS)/Containerfile.db-setup depl
 		-f packaging/images/$(OS)/Containerfile.db-setup \
 		-t flightctl-db-setup-$(OS):latest -t quay.io/flightctl/flightctl-db-setup-$(OS):$(SOURCE_GIT_TAG) .
 
+# Both worker images contain the same vm-to-quadlet and helm binaries, compiled
+# from pinned commits in stages that are identical in the two Containerfiles.
+# Building these stages first lets both images take them from the layer cache.
+# Otherwise a parallel build compiles each tool twice at the same time.
+WORKER_TOOL_STAGES := vm-to-quadlet-build helm-build
+WORKER_TOOL_TARGETS := $(addprefix worker-tool-stage-,$(WORKER_TOOL_STAGES))
+.PHONY: $(WORKER_TOOL_TARGETS)
+$(WORKER_TOOL_TARGETS): worker-tool-stage-%:
+	podman build --target $* -f packaging/images/$(OS)/Containerfile.worker .
+
+flightctl-worker-container flightctl-delta-worker-container: | $(WORKER_TOOL_TARGETS)
+
+# The compile stage of the delta worker installs many packages and does not need
+# the tools. As a target of its own, it does not have to wait for them.
+.PHONY: delta-worker-build-stage
+delta-worker-build-stage:
+	podman build --target build \
+		--build-arg SOURCE_GIT_TAG=${SOURCE_GIT_TAG} \
+		--build-arg SOURCE_GIT_TREE_STATE=${SOURCE_GIT_TREE_STATE} \
+		--build-arg SOURCE_GIT_COMMIT=${SOURCE_GIT_COMMIT} \
+		-f packaging/images/$(OS)/Containerfile.delta-worker .
+
+flightctl-delta-worker-container: | delta-worker-build-stage
+
 flightctl-worker-container: packaging/images/$(OS)/Containerfile.worker go.mod go.sum $(GO_FILES)
 	podman build \
 		--build-arg SOURCE_GIT_TAG=${SOURCE_GIT_TAG} \
@@ -421,7 +445,9 @@ clean-containers:
 # "make deploy" and "make redeploy" a container build they do not use. Build
 # it with "make flightctl-catalog-collector-container" when you need it; the
 # targets that publish or push it depend on it explicitly.
-BUILD_CONTAINERS := flightctl-api-container flightctl-pam-issuer-container flightctl-db-setup-container flightctl-worker-container flightctl-delta-worker-container flightctl-periodic-container flightctl-alert-exporter-container flightctl-alertmanager-proxy-container flightctl-userinfo-proxy-container flightctl-telemetry-gateway-container flightctl-imagebuilder-api-container flightctl-imagebuilder-worker-container flightctl-remote-access-container
+#
+# A parallel make starts these in the listed order, so the slowest come first.
+BUILD_CONTAINERS := delta-worker-build-stage $(WORKER_TOOL_TARGETS) flightctl-imagebuilder-worker-container flightctl-pam-issuer-container flightctl-api-container flightctl-db-setup-container flightctl-worker-container flightctl-delta-worker-container flightctl-periodic-container flightctl-alert-exporter-container flightctl-alertmanager-proxy-container flightctl-userinfo-proxy-container flightctl-telemetry-gateway-container flightctl-imagebuilder-api-container flightctl-remote-access-container
 ifneq ($(BUILD_CLI_ARTIFACTS),false)
 BUILD_CONTAINERS += flightctl-multiarch-cli-container
 endif

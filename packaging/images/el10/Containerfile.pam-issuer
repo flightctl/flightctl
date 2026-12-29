@@ -34,7 +34,7 @@ RUN ARCH=$(uname -m) && \
 COPY go.mod go.sum ./
 
 # Download dependencies (cached layer)
-RUN --mount=type=cache,target=/go/pkg/mod \
+RUN --mount=type=cache,target=/opt/app-root/src/go/pkg/mod \
     go mod download
 
 # Copy build tools and configs
