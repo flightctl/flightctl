@@ -60,6 +60,7 @@ Requires: jq
 Requires: sudo
 Requires: podman
 Requires: skopeo
+Requires: findutils
 
 %description agent
 The flightctl-agent package provides the management agent for the Flight Control fleet management service.

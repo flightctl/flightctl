@@ -18,3 +18,7 @@ func (e *commonExecuter) execute(ctx context.Context, cmd *exec.Cmd) (stdout str
 	}
 	return e.runCmd(ctx, cmd, 0)
 }
+
+func TerminateProcessGroup(cmd *exec.Cmd) error {
+	return cmd.Process.Kill()
+}

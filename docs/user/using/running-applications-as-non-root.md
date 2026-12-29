@@ -4,6 +4,9 @@ When `runAs` is set to a non-root user, Flight Control runs the application with
 
 If `runAs` is omitted or set to `root`, the rootless prerequisites in this topic do not apply.
 
+For Quadlet packages delivered as OCI images, the agent uses the application
+user's Podman storage and namespace to extract the bundle files during prefetch.
+
 ## Configure the application user
 
 The `runAs` user must meet the following requirements:
