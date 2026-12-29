@@ -1,6 +1,11 @@
-FROM ghcr.io/schemathesis/schemathesis:4.28.0
+# Use the Debian image. The default Alpine image fails random requests with
+# "[Errno 11] Resource temporarily unavailable" when Python runs without the GIL:
+# after a garbage collection pause, musl can leave another errno behind while a
+# connect() is in progress. glibc does not, so threads can stay parallel.
+FROM ghcr.io/schemathesis/schemathesis:4.28.0-trixie
 USER root
-RUN apk add --no-cache openssl util-linux-misc && \
+# run_suite.sh and the hooks need openssl and script(1), which the image includes.
+RUN command -v openssl && command -v script && \
     pip install --no-cache-dir pyte
 # Disable env-var hook auto-loading; hooks load via TOML hooks key instead.
 ENV SCHEMATHESIS_HOOKS=""
