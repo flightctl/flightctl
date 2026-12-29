@@ -657,6 +657,11 @@ overrides:
       - "**/api/core/v1alpha1/openapi.yaml#/paths/~1vulnerabilities~1summary"
     rules:
       collection-verbs-required: off
+  # /parentconnection reads the child export state and returns 500 when that read fails.
+  - files:
+      - "**#/paths/~1parentconnection"
+    rules:
+      responses-collection-get-allowed: off
   # /vulnerabilities returns 501 when the feature is disabled.
   - files:
       - "**/api/core/v1alpha1/openapi.yaml#/paths/~1vulnerabilities"

@@ -475,7 +475,7 @@ func TestParentConnectionKind(t *testing.T) {
 
 func TestGetParentConnectionList(t *testing.T) {
 	payload := api.ParentConnection{
-		State:         api.Connected,
+		State:         api.ParentConnectionStateConnected,
 		InstanceId:    lo.ToPtr("instance-1"),
 		DisplayName:   lo.ToPtr("child"),
 		ParentUrl:     lo.ToPtr("https://parent:7445"),

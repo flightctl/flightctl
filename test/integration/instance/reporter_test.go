@@ -155,6 +155,7 @@ func TestReporterUnreachableParentRecordsErrorAndKeepsRetrying(t *testing.T) {
 	bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
 	reporterUnderTest := newIntegrationReporter(t, instanceStore, unreachableURL, server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
 	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		done <- reporterUnderTest.Run(runCtx)
@@ -241,12 +242,14 @@ func startReporter(t *testing.T, reporterUnderTest *reporter.Reporter) func() {
 		done <- reporterUnderTest.Run(ctx)
 	}()
 	var once sync.Once
-	return func() {
+	stop := func() {
 		once.Do(func() {
 			cancel()
 			require.NoError(t, <-done)
 		})
 	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func waitForIdentity(t *testing.T, ctx context.Context, instanceStore instancestore.Store) *model.InstanceIdentity {

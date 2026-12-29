@@ -72,7 +72,7 @@ func TestRepositoryTableSeedOrigin(t *testing.T) {
 func TestParentConnectionTable(t *testing.T) {
 	now := time.Now()
 	connection := api.ParentConnection{
-		State:          api.Connected,
+		State:          api.ParentConnectionStateConnected,
 		InstanceId:     lo.ToPtr("instance-1"),
 		DisplayName:    lo.ToPtr("child"),
 		ParentUrl:      lo.ToPtr("https://parent:7445"),

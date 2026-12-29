@@ -73,7 +73,7 @@ func TestParentConnectionAPIPersistenceAndFiltering(t *testing.T) {
 
 	var adminView api.ParentConnection
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&adminView))
-	require.Equal(t, api.Connected, adminView.State)
+	require.Equal(t, api.ParentConnectionStateConnected, adminView.State)
 	require.Equal(t, instanceID.String(), *adminView.InstanceId)
 	require.Equal(t, "child", *adminView.DisplayName)
 	require.Equal(t, "https://parent:7445", *adminView.ParentUrl)
@@ -115,5 +115,5 @@ func TestParentConnectionAPIPersistenceAndFiltering(t *testing.T) {
 
 	var staleView api.ParentConnection
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&staleView))
-	require.Equal(t, api.Disconnected, staleView.State)
+	require.Equal(t, api.ParentConnectionStateDisconnected, staleView.State)
 }

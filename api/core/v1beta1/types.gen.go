@@ -570,11 +570,11 @@ const (
 
 // Defines values for ParentConnectionState.
 const (
-	Connected     ParentConnectionState = "Connected"
-	Disconnected  ParentConnectionState = "Disconnected"
-	NotConfigured ParentConnectionState = "NotConfigured"
-	Pending       ParentConnectionState = "Pending"
-	Rejected      ParentConnectionState = "Rejected"
+	ParentConnectionStateConnected     ParentConnectionState = "Connected"
+	ParentConnectionStateDisconnected  ParentConnectionState = "Disconnected"
+	ParentConnectionStateNotConfigured ParentConnectionState = "NotConfigured"
+	ParentConnectionStatePending       ParentConnectionState = "Pending"
+	ParentConnectionStateRejected      ParentConnectionState = "Rejected"
 )
 
 // Defines values for PatchRequestOp.

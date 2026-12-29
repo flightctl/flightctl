@@ -41,7 +41,7 @@ func TestGetParentConnection(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	var body apiv1beta1.ParentConnection
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
-	require.Equal(t, apiv1beta1.Connected, body.State)
+	require.Equal(t, apiv1beta1.ParentConnectionStateConnected, body.State)
 	require.Equal(t, "instance-1", *body.InstanceId)
 	require.Equal(t, "child", *body.DisplayName)
 	require.Equal(t, "https://parent:7445", *body.ParentUrl)
