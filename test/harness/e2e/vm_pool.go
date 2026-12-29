@@ -147,6 +147,14 @@ func sharedBaseDiskCurrent(src, dst, metaPath string) bool {
 	return size == srcInfo.Size() && mtime == srcInfo.ModTime().UnixNano()
 }
 
+// cleanupTempFile removes a temporary file and reports a cleanup failure
+// without hiding the operation's primary error.
+func cleanupTempFile(path string, workerID int) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("⚠️ [VMPool] Worker %d: failed to remove temporary file %s: %v\n", workerID, path, err)
+	}
+}
+
 // createVMForWorker creates a new VM for the specified worker
 func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	vmName := fmt.Sprintf("flightctl-e2e-worker-%d", workerID)
@@ -192,11 +200,7 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 		}
 		// Best-effort cleanup; the file is renamed on success. Report a
 		// cleanup failure without hiding the copy error.
-		defer func() {
-			if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				fmt.Printf("⚠️ [VMPool] Worker %d: failed to remove temporary shared base disk %s: %v\n", workerID, tmpPath, err)
-			}
-		}()
+		defer cleanupTempFile(tmpPath, workerID)
 
 		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec
 		if output, err := cmd.CombinedOutput(); err != nil {
