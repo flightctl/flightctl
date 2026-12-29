@@ -80,9 +80,10 @@ request-timeout = 60.0
 # reconnection after a restore, or paused by conflicts - is reported as 503
 # with reason DeviceUnreachable. A device whose agent has not reported the
 # deviceLogsSupported capability is reported as 501 with reason
-# CapabilityUnsupported; devices created by this run report no capability, so
-# both answers are expected here. Only 501 and 503 are expected; 500, 502 and
-# 504 remain server errors for this operation.
+# CapabilityUnsupported. The report_device_before_logs hook makes devices created
+# by this run report a status without that capability, so both answers are
+# expected here. Only 501 and 503 are expected; 500, 502 and 504 remain server
+# errors for this operation.
 [[operations]]
 include-path = "/devices/{name}/logs"
 [operations.checks.not_a_server_error]
