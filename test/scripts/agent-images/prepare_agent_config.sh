@@ -19,8 +19,8 @@ ensure_organization_set
 
 ./bin/flightctl certificate request -n client-enrollment  -d bin/agent/etc/flightctl/certs/ | tee bin/agent/etc/flightctl/config.yaml
 
-status_update_interval=0m2s
-spec_fetch_interval=0m2s
+status_update_interval=500ms
+spec_fetch_interval=500ms
 # Enrollment-verify overrides are opt-in (e2e only). When unset, the agent keeps its
 # production defaults (interval 10s / cap 1m / steps 6).
 enrollment_verify_interval=
@@ -31,7 +31,7 @@ options=$(getopt -o h --long status-update-interval:,spec-fetch-interval:,enroll
 eval set -- "$options"
 while true; do
   case "$1" in
-  -h|--help) echo "Usage: $0 --status-update-interval=0m2s"; exit 1 ;;
+  -h|--help) echo "Usage: $0 --status-update-interval=500ms"; exit 1 ;;
   --status-update-interval) status_update_interval=$2; shift 2 ;;
   --spec-fetch-interval) spec_fetch_interval=$2; shift 2 ;;
   --enrollment-verify-interval) enrollment_verify_interval=$2; shift 2 ;;
@@ -50,6 +50,14 @@ done
   cat <<EOF
 spec-fetch-interval: $spec_fetch_interval
 status-update-interval: $status_update_interval
+# E2E agents should reconnect quickly after a service restart/restore instead
+# of backing off to the production 5m cap. Tests still verify the reconnect.
+spec-fetch-error-base-delay: 500ms
+spec-fetch-error-max-delay: 0m10s
+# Keep system-info collection at its historical e2e cadence; only the
+# spec/status polls need to be fast.
+system-info-periodic:
+  interval: 2s
 EOF
   if [[ -n "$enrollment_verify_interval" ]]; then
     echo "enrollment-verify-interval: $enrollment_verify_interval"

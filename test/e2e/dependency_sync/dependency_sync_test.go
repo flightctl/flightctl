@@ -37,7 +37,7 @@ const (
 	secretMountPath    = "/etc/app/secret-data"
 
 	repoNotAccessibleTimeout = 2 * time.Minute
-	repoAccessInterval       = 5 * time.Second
+	repoAccessInterval       = 1 * time.Second
 	repoAccessible           = 3 * time.Minute
 	updatedContentMarker     = "updated-content=true"
 
@@ -72,7 +72,15 @@ var _ = Describe("Dependency Sync", Label("dependency-sync"), func() {
 		testID = harness.GetTestIDFromContext()
 		Expect(harness.SetupVMFromPoolAndStartAgent(workerID)).To(Succeed())
 
-		svc := auxiliary.Get(harness.Context)
+		if auxSvcs == nil {
+			var err error
+			auxSvcs, err = auxiliary.StartServices(harness.Context, []auxiliary.Service{auxiliary.ServiceRegistry, auxiliary.ServiceGitServer})
+			Expect(err).ToNot(HaveOccurred(), "failed to start auxiliary services")
+			fileServerSvcs, err := auxiliary.StartServices(harness.Context, []auxiliary.Service{auxiliary.ServiceFileServer})
+			Expect(err).ToNot(HaveOccurred(), "failed to start file server")
+			auxSvcs.FileServer = fileServerSvcs.FileServer
+		}
+		svc := auxSvcs
 		Expect(svc).ToNot(BeNil(), "auxiliary services must be initialized")
 		fileServer = svc.FileServer
 		gitServer = e2e.GitServerConfig{Host: svc.GitServer.Host, Port: svc.GitServer.Port, User: "user"}

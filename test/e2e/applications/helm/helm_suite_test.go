@@ -2,8 +2,15 @@ package helm_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/flightctl/flightctl/internal/container"
+	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -15,12 +22,103 @@ func TestHelm(t *testing.T) {
 	RunSpecs(t, "Helm E2E Suite")
 }
 
+var auxSvcs *auxiliary.Services
+
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
-	_, _, err := e2e.SetupWorkerHarness()
-	auxFuture.Wait()
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
+	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
+	auxSvcs = auxFuture.Wait()
 	Expect(err).ToNot(HaveOccurred())
+
+	// Prepare the microshift precondition once per shard. The OS update is not
+	// what these tests assert, so doing it per test would just repeat it.
+	workerID := GinkgoParallelProcess()
+	harness := e2e.GetWorkerHarness()
+	Expect(ensureMicroshiftSnapshot(harness, workerID)).To(Succeed())
 })
+
+// microshiftSnapshot is stable for a CI run/shard (E2E_VM_MEMORY_NAMESPACE)
+// so it is created once per VM, not once per suite process. Local runs fall
+// back to a per-process name. It is always built from the current pristine
+// image and validated before use.
+var microshiftSnapshot = func() string {
+	if ns := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_NAMESPACE")); ns != "" {
+		ns = strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+				return r
+			case r == '-', r == '_', r == '.':
+				return r
+			default:
+				return '_'
+			}
+		}, ns)
+		return "microshift-" + ns
+	}
+	return fmt.Sprintf("microshift-%d", os.Getpid())
+}()
+
+// ensureMicroshiftSnapshot prepares a VM snapshot with the microshift OS image
+// already booted. The OS update is a precondition for the helm tests, not the
+// behavior under test, so it is done once per suite instead of once per test.
+func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
+	if _, err := harness.GetVMFromPool(workerID); err != nil {
+		return err
+	}
+	if ok, err := harness.VM.HasSnapshot(microshiftSnapshot); err == nil && ok {
+		return nil
+	}
+
+	GinkgoWriter.Printf("Preparing microshift snapshot for worker %d\n", workerID)
+	if err := harness.SetupVMFromPool(workerID); err != nil {
+		return err
+	}
+	image := util.NewDeviceImageReference(util.DeviceTags.V12).String()
+	if _, err := harness.VM.RunSSH([]string{"sudo", "bootc", "switch", "--transport", "registry", "--retain", image}, nil); err != nil {
+		return fmt.Errorf("bootc switch to %s: %w", image, err)
+	}
+	if err := harness.RebootVMAndWaitForSSH(15*time.Second, 5); err != nil {
+		return err
+	}
+	if err := e2e.WaitForGreenbootHealthcheck(harness.VM); err != nil {
+		return err
+	}
+	// Verify the booted image before capturing it; a failed switch must not
+	// produce a snapshot that later tests silently reuse.
+	statusOut, err := harness.VM.RunSSH([]string{"sudo", "bootc", "status", "--json"}, nil)
+	if err != nil {
+		return fmt.Errorf("read bootc status after microshift switch: %w", err)
+	}
+	var host container.BootcHost
+	if err := json.Unmarshal(statusOut.Bytes(), &host); err != nil {
+		return fmt.Errorf("parse bootc status: %w", err)
+	}
+	if booted := host.GetBootedImage(); booted != image {
+		return fmt.Errorf("microshift snapshot booted image %q, expected %q", booted, image)
+	}
+	if !Eventually(func() bool {
+		out, err := harness.VM.RunSSH([]string{"sudo", "systemctl", "is-active", "microshift"}, nil)
+		return err == nil && strings.TrimSpace(out.String()) == "active"
+	}).WithTimeout(5 * time.Minute).WithPolling(2 * time.Second).Should(BeTrue()) {
+		return fmt.Errorf("microshift did not become active after switching to %s", image)
+	}
+	// Leave the snapshot with no agent identity so each test enrolls fresh.
+	if _, err := harness.VM.RunSSH([]string{"sudo", "systemctl", "stop", "flightctl-agent"}, nil); err != nil {
+		return fmt.Errorf("stop flightctl-agent before microshift snapshot: %w", err)
+	}
+	if _, err := harness.VM.RunSSH([]string{"sudo", "rm", "-rf", "/var/lib/flightctl/*"}, nil); err != nil {
+		return err
+	}
+	if _, err := harness.VM.RunSSH([]string{"sudo", "journalctl", "--rotate"}, nil); err != nil {
+		return err
+	}
+	// Bake persistent journald into the snapshot so each spec does not pay
+	// the journald restart cost.
+	if err := configurePersistentJournaldForHelmDiagnostics(harness); err != nil {
+		return fmt.Errorf("configure persistent journald for microshift snapshot: %w", err)
+	}
+	return harness.VM.CreateSnapshot(microshiftSnapshot)
+}
 
 var _ = BeforeEach(func() {
 	// Get the harness and context directly - no package-level variables
@@ -36,11 +134,20 @@ var _ = BeforeEach(func() {
 	// Set the test context in the harness
 	harness.SetTestContext(ctx)
 
-	// Setup VM from pool, revert to pristine snapshot, and start agent
-	err := harness.SetupVMFromPoolAndStartAgent(workerID)
+	// Most helm tests use the microshift-ready snapshot. The error-handling
+	// spec starts on the base image because its first assertion verifies the
+	// missing-helm-dependency failure; it updates to microshift later itself.
+	snapshot := microshiftSnapshot
+	if CurrentSpecReport().LeafNodeText == "should validate helm application error handling across multiple failure scenarios" {
+		snapshot = "pristine"
+	}
+	err := harness.SetupVMFromSnapshotAndStartAgent(workerID, snapshot)
 	Expect(err).ToNot(HaveOccurred())
-	if err := configurePersistentJournaldForHelmDiagnostics(harness); err != nil {
-		GinkgoWriter.Printf("Warning: persistent journal setup failed; continuing without persistent Helm diagnostics: %v\n", err)
+	if snapshot == "pristine" {
+		// The microshift snapshot already has persistent journald baked in.
+		if err := configurePersistentJournaldForHelmDiagnostics(harness); err != nil {
+			GinkgoWriter.Printf("Warning: persistent journal setup failed; continuing without persistent Helm diagnostics: %v\n", err)
+		}
 	}
 
 	GinkgoWriter.Printf("✅ [BeforeEach] Worker %d: Test setup completed\n", workerID)

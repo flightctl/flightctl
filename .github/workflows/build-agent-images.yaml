@@ -39,21 +39,48 @@ jobs:
             bin/osbuild-cache
             dnf-cache
             osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-unified-${{ hashFiles('test/scripts/agent-images/containerfiles/*/Containerfile') }}
+          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}
           restore-keys: |
-            ${{ runner.os }}-bootc-cache-e2e-
-            
+            ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-
+            ${{ runner.os }}-bootc-cache-e2e-unified-
+
       - name: Download RPM artifacts
         uses: actions/download-artifact@v4
         with:
           name: rpms-${{ inputs.rpm_suffix }}
           path: bin/rpm
 
+      - name: Log in to quay.io for cache population
+        id: quay-login
+        if: github.ref == 'refs/heads/main'
+        env:
+          QUAY_USER: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${QUAY_USER}" || -z "${QUAY_PASSWORD}" ]]; then
+            echo "Quay credentials unavailable; using the cache read-only"
+            echo "cache_mode=use" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # build.sh and create_bundle run podman through sudo, so authenticate
+          # root's container store (not just the runner user's).
+          echo "${QUAY_PASSWORD}" | sudo podman login -u "${QUAY_USER}" --password-stdin quay.io
+          echo "cache_mode=populate" >> "$GITHUB_OUTPUT"
+
       - name: Build agent images for flavor
         env:
           TAG: ${{ inputs.tag }}
           AGENT_IMAGE_OUTPUT: bundle
           AGENT_OS_ID: ${{ inputs.os_id }}
+          # The cache repo is refreshed periodically, not on every build. The
+          # default 7-day TTL can reject still-valid layers simply because no
+          # one re-populated the cache that week; layer digests still decide
+          # correctness, so allow older entries.
+          CACHE_TTL: 8760h
+          # Populate the registry layer cache on main so PR builds can reuse
+          # base/variant layers. PRs (and forks without credentials) only read it.
+          CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
         run: |
           mkdir -p bin/rpm
           # Validate that both agent and selinux RPMs are present from the download step
@@ -95,12 +122,25 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Upload app images bundle (per flavor)
+        uses: actions/upload-artifact@v4
+        with:
+          # The app bundle is built by the e2e-agent-images target. Shipping it
+          # avoids rebuilding the same app images in every shard.
+          name: app-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/app-images-bundle.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload qcow2 image (per flavor)
         uses: actions/upload-artifact@v4
         with:
+          # qcow2 images contain substantial zero/free space; compressing once
+          # here saves every shard a large download.
+          compression-level: 1
           name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
           path: bin/output/qcow2/disk.qcow2
-          compression-level: 0
           if-no-files-found: error
           retention-days: 1
 
@@ -175,4 +215,6 @@ jobs:
           path: |
             bin/dnf-cache
             bin/osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-unified-${{ hashFiles('test/scripts/agent-images/containerfiles/*/Containerfile') }}
+            dnf-cache
+            osbuild-cache
+          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}

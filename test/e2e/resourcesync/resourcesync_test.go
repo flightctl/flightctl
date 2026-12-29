@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -17,7 +16,7 @@ import (
 )
 
 const (
-	PollingInterval = 5 * time.Second
+	PollingInterval = time.Second
 	// Default resource sync task runtime is 2 minutes, but is configurable
 	// via periodic tasks config.  For gh ci e2e runs the interval is set to 5s,
 	// but we set the timeout at 3 minutesto ensure this test can run w/ default config.
@@ -47,7 +46,7 @@ type testContext struct {
 }
 
 func getGitEnv(ctx context.Context) (e2e.GitServerConfig, string, int, util.SSHPrivateKeyPath, util.SSHPrivateKeyContent) {
-	svc := auxiliary.Get(ctx)
+	svc := auxSvcs
 	config := e2e.GitServerConfig{
 		Host: svc.GitServer.Host,
 		Port: svc.GitServer.Port,

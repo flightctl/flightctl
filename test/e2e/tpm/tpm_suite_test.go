@@ -19,7 +19,7 @@ func TestTPM(t *testing.T) {
 const (
 	TIMEOUT      = time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = time.Second
+	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
 )
 
@@ -32,16 +32,18 @@ func init() {
 	SetDefaultEventuallyPollingInterval(POLLING)
 }
 
-var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
-	e2e.SetupWorkerHarnessOrAbort()
-	auxFuture.Wait()
-
-	suiteCtx := e2e.GetWorkerContext()
 
 	hasRealTPM = e2e.HostHasTPMDevice(realTPMDevice)
 
-	err := InjectTPMCerts(suiteCtx, hasRealTPM)
+	err := InjectTPMCerts(context.Background(), hasRealTPM)
 	Expect(err).ToNot(HaveOccurred())
+	if hasRealTPM {
+		return []byte("true")
+	}
+	return []byte("false")
+}, func(data []byte) {
+	hasRealTPM = string(data) == "true"
+	e2e.SetupWorkerHarnessOrAbort()
 })

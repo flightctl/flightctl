@@ -24,7 +24,7 @@ func TestPackageMode(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	defer func() {
 		packageModeAuxSvcs = auxFuture.Wait()
 	}()
@@ -46,7 +46,7 @@ var _ = BeforeEach(func() {
 	harness := e2e.GetWorkerHarness()
 	suiteCtx := e2e.GetWorkerContext()
 
-	_, err := login.LoginToAPIWithToken(harness)
+	err := login.EnsureLoggedIn(harness)
 	Expect(err).ToNot(HaveOccurred())
 
 	ctx := testutil.StartSpecTracerForGinkgo(suiteCtx)

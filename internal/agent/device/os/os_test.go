@@ -917,6 +917,16 @@ func TestAfterUpdateAndReboot(t *testing.T) {
 			runReboot: true,
 		},
 		{
+			name:    "When a full image was staged by AfterUpdate Reboot should use RebootStaged",
+			desired: desired,
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().Switch(gomock.Any(), testDesiredImage).Return(nil)
+				mockClient.EXPECT().RebootStaged(gomock.Any()).Return(nil)
+			},
+			runAfter:  true,
+			runReboot: true,
+		},
+		{
 			name:        "When a delta is staged for a different image Reboot should Apply",
 			desired:     desired,
 			stagedDelta: testBootedImage,
@@ -986,6 +996,17 @@ func TestAfterUpdateAndReboot(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStartImageAttemptClearsStagedImage(t *testing.T) {
+	m := &manager{
+		stagedImage:        testDesiredImage,
+		lastAttemptedImage: testDesiredImage,
+	}
+
+	m.startImageAttempt(&v1beta1.DeviceOsSpec{Image: testBootedImage})
+
+	require.Empty(t, m.stagedImage)
 }
 
 func newTestManager(t *testing.T, bootcClient Client, mockExec *executer.MockExecuter, resolver dependency.PullConfigResolver, caps Capabilities) *manager {

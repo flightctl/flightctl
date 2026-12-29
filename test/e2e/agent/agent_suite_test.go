@@ -16,7 +16,7 @@ import (
 
 const TIMEOUT = "5m"
 const POLLING = "125ms"
-const LONGPOLLING = "500ms"
+const LONGPOLLING = "250ms"
 const TENSECPOLLING = 10 * time.Second
 const MEDIUMTIMEOUT = "5m"
 const LONGTIMEOUT = "10m"
@@ -48,7 +48,7 @@ func TestAgent(t *testing.T) {
 var auxSvcs *auxiliary.Services
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 	auxSvcs = auxFuture.Wait()
@@ -67,7 +67,7 @@ var _ = BeforeEach(func() {
 	harness := e2e.GetWorkerHarness()
 	suiteCtx := e2e.GetWorkerContext()
 
-	_, err := login.LoginToAPIWithToken(harness)
+	err := login.EnsureLoggedIn(harness)
 	Expect(err).ToNot(HaveOccurred())
 
 	GinkgoWriter.Printf("🔄 [BeforeEach] Worker %d: Setting up test with VM from pool\n", workerID)

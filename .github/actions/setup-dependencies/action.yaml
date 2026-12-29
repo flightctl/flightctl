@@ -6,6 +6,10 @@ inputs:
     description: 'Setup kvm in the VM'
     required: false
     default: ''
+  unit_tests:
+    description: 'Install dependencies required by unit tests'
+    required: false
+    default: 'false'
   skip_package_install:
     description: >-
       Skip apt installs and tool downloads already baked into the custom
@@ -33,7 +37,9 @@ runs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
-          cache-dependency-path: go.sum
+          # PRs must not write caches. Callers that need the Go cache restore
+          # the explicit main-populated Linux-go-* entries themselves.
+          cache: false
 
       - name: Prepare apt cache directory
         if: ${{ inputs.skip_package_install != 'true' }}
@@ -197,6 +203,14 @@ runs:
           sudo rm -rf /var/lib/containers/storage || true
           sudo mkdir -p /etc/containers
           echo -e "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\ngraphroot = \"/var/lib/containers/storage\"" | sudo tee /etc/containers/storage.conf
+
+      - name: Fix apt cache permissions
+        if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          # apt runs as root and leaves root-owned partial/lock files in the
+          # runner-owned cache dir; actions/cache cannot archive those.
+          sudo chown -R "$(id -u):$(id -g)" "${APT_CACHE_DIR}"
 
       - name: Save apt cache
         if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}

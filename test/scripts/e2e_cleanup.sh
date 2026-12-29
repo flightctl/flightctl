@@ -107,4 +107,13 @@ else
     echo "⚠️  [Cleanup] Failed to search for temporary directories"
 fi
 
+# Remove this run's tmpfs snapshot memory namespace. The Go harness also
+# removes memory files on ForceDelete, but e2e_cleanup.sh destroys domains
+# directly, so clean the namespace here as a backstop.
+if [[ -n "${E2E_VM_MEMORY_DIR:-}" && -n "${E2E_VM_MEMORY_NAMESPACE:-}" ]]; then
+    namespace=$(printf '%s' "${E2E_VM_MEMORY_NAMESPACE}" | sed 's/[^A-Za-z0-9_.-]/_/g')
+    echo "🔄 [Cleanup] Removing tmpfs snapshot directory ${E2E_VM_MEMORY_DIR}/${namespace}"
+    rm -rf -- "${E2E_VM_MEMORY_DIR}/${namespace}" || true
+fi
+
 echo "✅ [Cleanup] Global test cleanup completed"

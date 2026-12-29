@@ -73,8 +73,7 @@ _integration_test: $(REPORTS)
 		$(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS))
 
 _e2e_test: $(REPORTS)
-	chmod a+x test/scripts/setup_e2e_environment.sh test/scripts/e2e_cleanup.sh test/scripts/e2e_startup.sh
-	test/scripts/setup_e2e_environment.sh
+	chmod a+x test/scripts/e2e_cleanup.sh test/scripts/e2e_startup.sh
 	test/scripts/run_e2e_tests.sh "$(REPORTS)" $(GO_E2E_DIRS)
 
 _unit_test: $(REPORTS)
@@ -152,11 +151,16 @@ clean-quadlets-vm:
 	@sudo rm -f /var/lib/libvirt/images/quadlets-vm_src.qcow2 2>/dev/null || true
 	@echo "quadlets-vm cleanup completed"
 
-bin/.e2e-agent-injected: bin/output/qcow2/disk.qcow2 bin/.e2e-agent-certs
-	QCOW=bin/output/qcow2/disk.qcow2 AGENT_DIR=bin/agent/etc/flightctl IPV6_ONLY=${IPV6_ONLY} QUADLET_HOST=${E2E_SSH_HOST} test/scripts/inject_agent_files_into_qcow.sh
+bin/.e2e-agent-injected: bin/output/qcow2/disk.qcow2 bin/.e2e-agent-certs bin/e2e-certs/ca.pem
+	QCOW=bin/output/qcow2/disk.qcow2 AGENT_DIR=bin/agent/etc/flightctl E2E_CA=$${E2E_CA:-bin/e2e-certs/ca.pem} IPV6_ONLY=${IPV6_ONLY} QUADLET_HOST=${E2E_SSH_HOST} test/scripts/inject_agent_files_into_qcow.sh
 	touch bin/.e2e-agent-injected
 
 prepare-e2e-qcow-config: bin/.e2e-agent-injected
+
+# Boot worker 1's VM and create its pristine snapshot ahead of the suite so
+# the first test does not pay the cold boot on the critical path.
+prewarm-e2e-vm: prepare-e2e-qcow-config
+	go run ./test/cmd/prewarm-e2e-vm
 
 prepare-e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
 # Note: deploy-e2e-extras and push-e2e-agent-images removed
@@ -238,6 +242,9 @@ run-test: unit-test run-integration-test
 # Create E2E certificates and SSH keys
 bin/e2e-certs/ca.pem bin/.ssh/id_rsa.pub:
 	test/scripts/create_e2e_certs.sh
+	# create_e2e_certs.sh writes the CA under pki/CA; materialize the
+	# top-level path used by make dependencies so the target is not always stale.
+	cp bin/e2e-certs/pki/CA/ca.pem bin/e2e-certs/ca.pem
 
 prepare-swtpm-certs:
 	@mkdir -p $(TEMP_SWTPM_CERT_DIR)
@@ -311,7 +318,7 @@ stop-aux:
 	go run ./cmd/aux-service stop all
 
 .PHONY: start-registry stop-registry start-git-server stop-git-server start-prometheus stop-prometheus start-tracing stop-tracing start-keycloak stop-keycloak start-trustify stop-trustify start-model-registry stop-model-registry start-aux stop-aux
-.PHONY: unit-test prepare-integration-test integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
+.PHONY: unit-test prepare-integration-test integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test prewarm-e2e-vm deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
 
 # Schemathesis API testing
 SCHEMATHESIS_IMAGE ?= flightctl-schemathesis:latest

@@ -58,12 +58,43 @@ jobs:
       DOCKER_BUILDKIT: 1
       BUILDKIT_PROGRESS: plain
       FLIGHTCTL_NS: flightctl-external
+      # Per-run marker so the registry is populated once per shard instead of
+      # once per suite process. The shared aux startup writes it; suite
+      # processes see it and skip re-uploading the same bundles.
+      E2E_AUX_SEED_MARKER: /tmp/flightctl-e2e-aux-seeded-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os_id }}-${{ matrix.ginkgo_node }}
+      # Keep external snapshot memory images in tmpfs when there is room.
+      # Snapshot create/revert is memory-bandwidth bound; /tmp is disk-backed.
+      # The namespace is unique per run/OS/shard so concurrent jobs sharing a
+      # host's /dev/shm never use the same memory image.
+      E2E_VM_MEMORY_DIR: /dev/shm/flightctl-e2e
+      E2E_VM_MEMORY_NAMESPACE: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os_id }}-${{ matrix.ginkgo_node }}
     steps:
       # ========== PREPARE ENVIRONMENT ==========
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Prepare pre-baked Go caches for restore
+        # Go's module cache is read-only by design. The custom runner image
+        # pre-populates it, so make it writable for actions/cache to overlay
+        # the main-populated cache instead of failing with "File exists".
+        run: |
+          for dir in "${HOME}/go/pkg/mod" "${HOME}/.cache/go-build"; do
+            if [[ -e "${dir}" ]]; then
+              chmod -R u+rwX "${dir}"
+            fi
+          done
+
+      - name: Restore Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
 
       - name: Free disk space
         run: |
@@ -88,6 +119,107 @@ jobs:
           echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
           echo "Computed base domain: ${IP}.nip.io"
 
+      # ========== DOWNLOAD AGENT ARTIFACTS IN PARALLEL WITH DEPLOY ==========
+      # The parent workflow starts shards as soon as backend/CLI/chart artifacts
+      # are ready, which can be several minutes before the agent image build
+      # finishes. Wait for the agent artifacts and download them in a detached
+      # process while kind+Helm deploys, then join in the staging step.
+      - name: Ensure GitHub CLI
+        env:
+          GH_CLI_VERSION: 2.63.2
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then
+            gh --version
+            exit 0
+          fi
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          tmp=$(mktemp -d)
+          trap 'rm -rf "${tmp}"' EXIT
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/gh_${GH_CLI_VERSION}_linux_${arch}.tar.gz" -o "${tmp}/gh.tgz"
+          tar -xzf "${tmp}/gh.tgz" -C "${tmp}"
+          sudo install -m 0755 "${tmp}/gh_${GH_CLI_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh
+          gh --version
+
+      - name: Start agent artifact download
+        env:
+          OS_ID: ${{ inputs.os_id }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -f /tmp/agent-artifact-download.done /tmp/agent-artifact-download.failed
+          mkdir -p test-artifacts
+          cat > /tmp/agent-artifact-download.sh <<'SCRIPT'
+          set -euo pipefail
+          trap 'touch /tmp/agent-artifact-download.failed' ERR
+          echo "Waiting for agent artifacts for ${OS_ID}-${TAG}..."
+          count=0
+          for attempt in $(seq 1 90); do
+            names=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" \
+              --jq "[.artifacts[] | select(.expired == false) | select(.name | contains(\"${OS_ID}-${TAG}\")) | .name] | unique | .[]" || true)
+            count=$(printf '%s\n' "${names}" | sed '/^$/d' | wc -l)
+            if [[ "${count}" -ge 3 ]]; then
+              echo "Agent artifacts ready (attempt ${attempt})"
+              break
+            fi
+            # Fail fast when the agent build for this OS has already failed,
+            # instead of leaving every shard waiting for artifacts that will
+            # never arrive. Throttle this query to avoid API rate limits.
+            if (( attempt % 2 == 0 )); then
+              failed=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+                --jq "[.jobs[] | select(.name | contains(\"build-agent-images-unified\")) | select(.name | contains(\"${OS_ID}\")) | select(.status == \"completed\") | select(.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\" or .conclusion == \"skipped\" or .conclusion == \"action_required\")] | length" || true)
+              if [[ "${failed:-0}" =~ ^[0-9]+$ ]] && [[ "${failed}" -gt 0 ]]; then
+                echo "Agent image build for ${OS_ID} failed; aborting artifact wait"
+                exit 1
+              fi
+            fi
+            sleep 30
+          done
+          if [[ "${count}" -lt 3 ]]; then
+            echo "Timed out waiting for agent artifacts"
+            exit 1
+          fi
+          # The bundle, qcow2, and app bundle are independent artifacts; fetch
+          # them concurrently so the slowest transfer is not serialized behind
+          # the others.
+          pids=()
+          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
+            --name "agent-images-bundle-${OS_ID}-${TAG}" & pids+=("$!")
+          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
+            --name "agent-qcow2-image-${OS_ID}-${TAG}" & pids+=("$!")
+          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
+            --name "app-images-bundle-${OS_ID}-${TAG}" & pids+=("$!")
+          download_status=0
+          for pid in "${pids[@]}"; do
+            wait "${pid}" || download_status=1
+          done
+          if [[ "${download_status}" -ne 0 ]]; then
+            echo "One or more agent artifact downloads failed"
+            exit 1
+          fi
+          bundle=$(find test-artifacts -type f -name "agent-images-bundle-${OS_ID}.tar" | head -n1)
+          qcow=$(find test-artifacts -type f -name "disk.qcow2" | head -n1)
+          app_bundle=$(find test-artifacts -type f -name "app-images-bundle.tar" | head -n1)
+          test -n "${bundle}" && test -n "${qcow}" && test -n "${app_bundle}"
+          rm -rf /tmp/agent-artifacts-flat
+          mkdir -p /tmp/agent-artifacts-flat
+          mv "${bundle}" /tmp/agent-artifacts-flat/agent-images-bundle-${OS_ID}.tar
+          mv "${qcow}" /tmp/agent-artifacts-flat/disk.qcow2
+          mv "${app_bundle}" /tmp/agent-artifacts-flat/app-images-bundle.tar
+          rm -rf test-artifacts
+          mv /tmp/agent-artifacts-flat test-artifacts
+          touch /tmp/agent-artifact-download.done
+          SCRIPT
+          setsid bash /tmp/agent-artifact-download.sh >/tmp/agent-artifact-download.log 2>&1 < /dev/null &
+          echo "Started detached agent artifact download"
+
       # ========== DEPLOY BACKEND WITH HELM ==========
       - name: Deploy backend with Helm
         uses: ./.github/actions/deploy-backend-with-helm
@@ -99,27 +231,40 @@ jobs:
           kind-config: test/scripts/kind_cluster.yaml
           display-summary: ${{ matrix.ginkgo_node == 1 }}
           wait: false
+          extra_cli_tag: ${{ inputs.tag }}
 
-      # ========== DOWNLOAD E2E TEST ARTIFACTS ==========
-      - name: Download test artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: agent-*-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: test-artifacts
-          merge-multiple: true
-
+      # ========== STAGE E2E TEST ARTIFACTS ==========
       - name: Stage test artifacts
         env:
           OS_ID: ${{ inputs.os_id }}
         run: |
           set -euo pipefail
+          echo "Waiting for agent artifact download to finish..."
+          for _ in $(seq 1 1800); do
+            if [[ -f /tmp/agent-artifact-download.done ]]; then
+              break
+            fi
+            if [[ -f /tmp/agent-artifact-download.failed ]]; then
+              echo "ERROR: agent artifact download failed"
+              cat /tmp/agent-artifact-download.log || true
+              exit 1
+            fi
+            sleep 2
+          done
+          if [[ ! -f /tmp/agent-artifact-download.done ]]; then
+            echo "ERROR: timed out waiting for agent artifact download"
+            cat /tmp/agent-artifact-download.log || true
+            exit 1
+          fi
+          cat /tmp/agent-artifact-download.log || true
           echo "Downloaded test artifacts:"
-          tree test-artifacts
+          tree test-artifacts || ls -laR test-artifacts
 
           # Stage agent bundle
           mkdir -p bin/agent-artifacts
           if [ ! -f "test-artifacts/agent-images-bundle-${OS_ID}.tar" ]; then
             echo "ERROR: Agent bundle not found"
+            find test-artifacts -type f -print || true
             exit 1
           fi
           mv "test-artifacts/agent-images-bundle-${OS_ID}.tar" bin/agent-artifacts/
@@ -129,10 +274,21 @@ jobs:
           mkdir -p bin/output/qcow2
           if [ ! -f "test-artifacts/disk.qcow2" ]; then
             echo "ERROR: QCOW2 image not found"
+            find test-artifacts -type f -print || true
             exit 1
           fi
           mv "test-artifacts/disk.qcow2" bin/output/qcow2/disk.qcow2
           echo "✓ QCOW2 image: bin/output/qcow2/disk.qcow2"
+
+          # Stage app image bundle. Building it in every shard repeats the
+          # same app image build; the agent image job already produced it.
+          if [ ! -f "test-artifacts/app-images-bundle.tar" ]; then
+            echo "ERROR: app image bundle not found"
+            find test-artifacts -type f -print || true
+            exit 1
+          fi
+          mv "test-artifacts/app-images-bundle.tar" bin/app-images-bundle.tar
+          echo "App image bundle: bin/app-images-bundle.tar"
 
           # Cleanup
           rm -rf test-artifacts
@@ -147,26 +303,44 @@ jobs:
         with:
           base-domain: ${{ steps.base-domain.outputs.base_domain }}
 
+      # ========== PREWARM VM IN PARALLEL WITH PREPARE ==========
+      # The first suite would otherwise cold-boot worker 1's VM and create its
+      # pristine snapshot on the critical path. Do it now, while the remaining
+      # prepare steps (CLI, aux registry) run.
+      - name: Start VM prewarm
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          GINKGO_PROCS: "2"
+          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
+        run: |
+          set -euo pipefail
+          make prepare-e2e-qcow-config
+          rm -f /tmp/e2e-vm-prewarm.done /tmp/e2e-vm-prewarm.failed /tmp/e2e-vm-prewarm.pgid
+          setsid bash -c '
+            set -euo pipefail
+            trap "touch /tmp/e2e-vm-prewarm.failed" ERR
+            go run ./test/cmd/prewarm-e2e-vm
+            touch /tmp/e2e-vm-prewarm.done
+          ' >/tmp/e2e-vm-prewarm.log 2>&1 < /dev/null &
+          echo $! > /tmp/e2e-vm-prewarm.pgid
+          echo "Started VM prewarm"
+
       - name: Prepare E2E environment
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
         run: |
           # prepare-e2e-test: certs, agent bundle sentinel, qcow inject, CLI.
-          # Registry start + UploadImages run when the e2e process calls auxiliary.Get
-          # (same Go path as make push-e2e-agent-images).
           make prepare-e2e-test
 
-      # ========== RUN E2E TESTS ==========
-      - name: Restore Go cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
+      # Start the shared registry/git/prometheus once for this shard. Suite
+      # processes reuse them; E2E_AUX_SEED_MARKER prevents repeated uploads.
+      - name: Start shared auxiliary services
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+        run: |
+          go run ./cmd/aux-service start all
 
+      # ========== RUN E2E TESTS ==========
       - name: Compute label filter hash
         id: compute-hash
         env:
@@ -215,8 +389,33 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Catalog collector suite selected; using ${COLLECTOR_IMAGE}"
 
+      - name: Wait for VM prewarm
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 900); do
+            if [[ -f /tmp/e2e-vm-prewarm.failed ]]; then
+              echo "VM prewarm failed; the suite will cold-boot normally"
+              cat /tmp/e2e-vm-prewarm.log || true
+              exit 0
+            fi
+            if [[ -f /tmp/e2e-vm-prewarm.done ]]; then
+              echo "VM prewarm completed"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "VM prewarm timed out; failing instead of racing the suite"
+          cat /tmp/e2e-vm-prewarm.log || true
+          if [[ -f /tmp/e2e-vm-prewarm.pgid ]]; then
+            pgid=$(cat /tmp/e2e-vm-prewarm.pgid)
+            kill -TERM -- "-${pgid}" 2>/dev/null || true
+          fi
+          exit 1
+
       - name: Run E2E Test Slice
         env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          GINKGO_PROCS: "2"
           GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
           GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}
           GINKGO_NODE: ${{ matrix.ginkgo_node }}
@@ -235,6 +434,17 @@ jobs:
             echo "Debug mode disabled"
           fi
           make -e run-e2e-test
+
+      - name: Stop VM prewarm
+        if: always()
+        run: |
+          if [[ -f /tmp/e2e-vm-prewarm.done || -f /tmp/e2e-vm-prewarm.failed ]]; then
+            exit 0
+          fi
+          if [[ -f /tmp/e2e-vm-prewarm.pgid ]]; then
+            pgid=$(cat /tmp/e2e-vm-prewarm.pgid)
+            kill -TERM -- "-${pgid}" 2>/dev/null || true
+          fi
 
       - name: Check disk space after E2E tests
         if: always()

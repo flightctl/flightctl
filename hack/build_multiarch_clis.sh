@@ -4,7 +4,8 @@ set -euo pipefail
 # This script builds downloadable CLI tools for multiple OS/arch combinations, lays out
 # archives under bin/clis/, and writes gh-archives/index.json.
 #
-# Each tool is built sequentially for every platform (GOARCH, GOOS) before the next tool.
+# Tools are built in parallel; each tool's platforms (GOARCH, GOOS) are built
+# sequentially because they share the same bin/<tool> output path.
 #
 # Directory layout:
 #
@@ -158,25 +159,42 @@ build_platform_cli() {
     --arg filename "${filename}" \
     --arg sha256 "${sha256_content}" \
     --arg tool "${CLI}" \
-    '{os: $os, arch: $arch, filename: $filename, sha256: $sha256, tool: $tool}' >>"${ARTIFACTS_JSONL}"
+    '{os: $os, arch: $arch, filename: $filename, sha256: $sha256, tool: $tool}' >>"${ARTIFACTS_JSONL}.${CLI}"
 }
 
 # The artifacts JSONL file is built as a stream of JSON objects, one per archive file.
 ARTIFACTS_JSONL=$(mktemp)
-trap 'rm -f "${ARTIFACTS_JSONL}"' EXIT
+trap 'rm -f "${ARTIFACTS_JSONL}" "${ARTIFACTS_JSONL}".*' EXIT
 
 echo -e "\033[0;37m>>>> Building multi-arch CLI archives\033[0m"
 
+pids=()
 for CLI in "${CLI_TOOLS[@]}"; do
   cli_make_target=$(get_cli_make_target "${CLI}")
-  echo -e "\033[0;37m>>>> Start all platforms for CLI=${CLI} (${cli_make_target})\033[0m"
-  for GOARCH in amd64 arm64; do
-    for GOOS in linux darwin windows; do
-      echo -e "\033[0;37m>>>>   GOARCH=${GOARCH} GOOS=${GOOS}\033[0m"
-      build_platform_cli "${CLI}" "${GOARCH}" "${GOOS}" "${cli_make_target}"
+  (
+    echo -e "\033[0;37m>>>> Start all platforms for CLI=${CLI} (${cli_make_target})\033[0m"
+    for GOARCH in amd64 arm64; do
+      for GOOS in linux darwin windows; do
+        echo -e "\033[0;37m>>>>   CLI=${CLI} GOARCH=${GOARCH} GOOS=${GOOS}\033[0m"
+        build_platform_cli "${CLI}" "${GOARCH}" "${GOOS}" "${cli_make_target}"
+      done
     done
-  done
-  echo -e "\033[0;37m>>>> Finished all platforms for CLI=${CLI}\033[0m"
+    echo -e "\033[0;37m>>>> Finished all platforms for CLI=${CLI}\033[0m"
+  ) &
+  pids+=("$!")
+done
+
+status=0
+for pid in "${pids[@]}"; do
+  wait "${pid}" || status=1
+done
+if [[ "${status}" -ne 0 ]]; then
+  echo "One or more CLI builds failed" >&2
+  exit "${status}"
+fi
+
+for CLI in "${CLI_TOOLS[@]}"; do
+  cat "${ARTIFACTS_JSONL}.${CLI}" >> "${ARTIFACTS_JSONL}"
 done
 
 echo -e "\033[0;37m>>>> writing index.json\033[0m"

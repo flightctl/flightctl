@@ -610,6 +610,16 @@ system-info-periodic:
 		require.Equal(util.Duration(30*time.Second), result)
 	})
 
+	t.Run("When status updates are faster than the system-info floor it should keep system-info at the floor", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.StatusUpdateInterval = MinSyncInterval
+
+		result := cfg.SystemInfoCollectionInterval()
+		require.Equal(MinSystemInfoPeriodicInterval, result)
+	})
+
 	t.Run("When system-info-periodic interval is below the minimum it should fail validation", func(t *testing.T) {
 		require := require.New(t)
 

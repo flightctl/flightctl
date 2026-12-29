@@ -36,7 +36,7 @@ func TestBackupRestore(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	// Most specs only exercise backup/restore binaries against the cluster; VM pool is started on demand for e2e.NeedVMLabel specs.
 	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
@@ -74,7 +74,7 @@ var _ = AfterEach(func() {
 	Eventually(func() error {
 		_, err := login.LoginToAPIWithToken(harness)
 		return err
-	}, testutil.DURATION_TIMEOUT, testutil.POLLING).Should(Succeed(), "API should be responsive before cleanup")
+	}, testutil.DURATION_TIMEOUT, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "API should be responsive before cleanup")
 	err := harness.CleanUpAllTestResources()
 	Expect(err).ToNot(HaveOccurred())
 	harness.SetTestContext(suiteCtx)

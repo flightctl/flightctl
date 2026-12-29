@@ -1,7 +1,6 @@
 package configuration_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
@@ -21,11 +20,9 @@ func TestConfiguration(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	// Setup VM and harness for this worker
 	e2e.SetupWorkerHarnessOrAbort()
-	auxFuture.Wait()
 })
 
 var _ = BeforeEach(func() {

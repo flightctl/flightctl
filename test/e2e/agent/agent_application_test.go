@@ -74,7 +74,7 @@ var _ = Describe("VM Agent behaviour during the application lifecycle", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Wait for the reported application running status in the device")
-			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Check the general device application status")
@@ -121,7 +121,7 @@ var _ = Describe("VM Agent behaviour during the application lifecycle", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Wait for the application running status")
-			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Check that the new application containers are running")
@@ -189,7 +189,7 @@ var _ = Describe("VM Agent behaviour during the application lifecycle", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Wait for the application running status")
-			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Check that the new application containers are running")
@@ -222,7 +222,7 @@ var _ = Describe("VM Agent behaviour during the application lifecycle", func() {
 				device.Spec.Applications = &[]v1beta1.ApplicationProviderSpec{appSpec}
 			})
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, imageName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			err = harness.VerifyContainerCount(ExpectedNumSleepAppV2V3Containers)
@@ -272,7 +272,7 @@ var _ = Describe("VM Agent behaviour during the application lifecycle", func() {
 			Expect(stdout.String()).To(ContainSubstring(inlineAppComposeYaml))
 
 			By("Wait for the inline app to report running status")
-			err = harness.WaitForApplicationStatus(deviceId, inlineAppName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, inlineAppName, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By(fmt.Sprintf("Ensure %d/%d containers are up", containerAmount, containerAmount))

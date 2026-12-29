@@ -28,6 +28,27 @@ SOURCE_GIT_TREE_STATE="${SOURCE_GIT_TREE_STATE:-$(current_tree_state)}"
 SOURCE_GIT_COMMIT="${SOURCE_GIT_COMMIT:-$( (cd "${ROOT_DIR}" && git rev-parse "HEAD^{commit}" 2>/dev/null || echo "unknown") | cut -c1-9)}"
 TAG="${TAG:-$SOURCE_GIT_TAG}"
 
+# Buildah versions before 1.39 key RUN --mount=type=bind cache entries on the
+# instruction text only, not the mounted file contents. Hash the files the
+# Containerfile reads from the project-bin context and COPY that hash into the
+# image so the parent layer changes whenever an RPM/CA/config changes.
+build_context_hash() {
+  local rel
+  {
+    for rel in "${RPM_DIR:-rpm}" "${TRUST_CA_FROM:-}" "${AGENT_CONFIG_FROM:-}" "${AGENT_CERTS_FROM:-}"; do
+      [ -n "${rel}" ] || continue
+      case "${rel}" in
+        /*|*..*) continue ;;
+      esac
+      if [ -e "${ROOT_DIR}/bin/${rel}" ]; then
+        (cd "${ROOT_DIR}/bin" && find "${rel}" -type f -print0 | sort -z | xargs -0 -r sha256sum)
+      fi
+    done
+    printf 'copr=%s/%s\ndistro=%s\nrhem=%s\n' \
+      "${RPM_COPR_REPO:-}" "${RPM_COPR_PACKAGE:-}" "${DISTRO:-}" "${RHEM:-}"
+  } | sha256sum | awk '{print $1}'
+}
+
 PODMAN_LOG_LEVEL="${PODMAN_LOG_LEVEL:-info}"
 PODMAN_BUILD_EXTRA_FLAGS="${PODMAN_BUILD_EXTRA_FLAGS:-}"
 CACHE_MODE="${CACHE_MODE:-use}"          # use | disable | populate
@@ -91,7 +112,9 @@ case "${CACHE_MODE}" in
     CACHE_FLAGS=(--layers --cache-from "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
     ;;
   populate)
-    CACHE_FLAGS=(--layers --cache-to "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
+    # Read existing layers while refreshing them, so main warms the cache for
+    # PRs without paying a fully cold build itself.
+    CACHE_FLAGS=(--layers --cache-from "${CACHE_IMAGE_REPO}" --cache-to "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
     ;;
   disable)
     CACHE_FLAGS=()
@@ -174,6 +197,11 @@ echo "  Variants to build: ${variants_list:-none}"
 
   if [ "${BUILD_BASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building base ${base_img_canonical}\033[m"
+
+    build_context_hash > "${ROOT_DIR}/bin/.build-context.hash"
+    if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+      chown "${SUDO_UID}:${SUDO_GID}" "${ROOT_DIR}/bin/.build-context.hash" || true
+    fi
 
     podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \

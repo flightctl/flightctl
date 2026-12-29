@@ -14,8 +14,9 @@ export PYTHONWARNINGS="ignore:::urllib3"
 # Symlink config for schemathesis discovery (searches from CWD)
 ln -sf "$CONFIG" /app/schemathesis.toml
 
-# Build the schemathesis run command
-ST_CMD="schemathesis run $SPEC --mode positive --report junit --report-dir $RESULTS"
+# Build the schemathesis run command. Worker threads share the per-suite
+# rate limiter, so four workers stay within the API test server's limit.
+ST_CMD="schemathesis run $SPEC --mode positive --workers 4 --report junit --report-dir $RESULTS"
 [ -n "${CI:-}" ] && ST_CMD="$ST_CMD --output-sanitize true"
 
 # Step 1: Run schemathesis CLI tests (stateful, passive checks, coverage)

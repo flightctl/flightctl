@@ -19,7 +19,7 @@ import (
 
 const (
 	packageModeEnrollTimeout      = 5 * time.Minute
-	packageModePollInterval       = 5 * time.Second
+	packageModePollInterval       = time.Second
 	packageModeConfigPath         = "/etc/flightctl/package-mode-e2e.conf"
 	packageModeConfigContent      = "package-mode-e2e=enabled"
 	packageModeContainerAppName   = "package-mode-sleep"

@@ -19,8 +19,8 @@ const (
 	// Eventually polling timeout/interval constants
 	TIMEOUT      = 5 * time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = 2 * time.Second
-	LONG_POLLING = 5 * time.Second
+	POLLING      = 250 * time.Millisecond
+	LONG_POLLING = time.Second
 )
 
 // Initialize suite-specific settings
@@ -32,8 +32,9 @@ func init() {
 var _ = BeforeSuite(func() {
 	GinkgoWriter.Printf("🚀 Starting Redis Restart E2E Test Suite\n")
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
-	// Setup VM and harness for this worker
-	e2e.SetupWorkerHarnessOrAbort()
+	// These specs only use the API/cluster; no VM is needed.
+	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
+	Expect(err).ToNot(HaveOccurred())
 })
 
 var _ = AfterEach(func() {

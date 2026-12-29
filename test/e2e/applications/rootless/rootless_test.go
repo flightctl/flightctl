@@ -10,6 +10,7 @@ package rootless_test
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -84,7 +85,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			[]v1beta1.ApplicationPort{"8083:80"}, nil, nil, nil, flightctlUser)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{containerApp})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppContainerRootless, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppContainerRootless, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -100,8 +101,8 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		spec2, err := e2e.NewQuadletInlineSpec(rootlessAppNewRootful, "", []string{"nginx.container"}, []string{newRootfulContent})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{spec1, spec2})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppRootfulSimple, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppRootfulSimple, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		names, err = harness.RunPodmanPsContainerNamesAsUser("root", false)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(names).To(And(ContainSubstring(rootlessAppRootfulSimple), ContainSubstring(rootlessAppNewRootful)))
@@ -110,18 +111,19 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 
 		By("Transition rootful to rootless by adding runAs flightctl")
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppNewRootful, flightctlUser, []string{"nginx.container"}, []string{newRootfulContent})).ToNot(HaveOccurred())
-		// capture state before waiting so logs are available when the wait times out.
-		By("Verify on device for rootful→rootless debug (REPRO_ROOTLESS_TO_ROOTFUL.md)")
-		rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
-		GinkgoWriter.Printf("[rootful→rootless] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
-		flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
-		if err == nil {
-			userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
-			GinkgoWriter.Printf("[rootful→rootless] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
+		// Optional diagnostics for debugging the rootful→rootless transition.
+		if os.Getenv("E2E_DEBUG_ROOTLESS") == "1" {
+			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
+			GinkgoWriter.Printf("[rootful→rootless] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
+			flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
+			if err == nil {
+				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
+				GinkgoWriter.Printf("[rootful→rootless] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
+			}
+			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
+			GinkgoWriter.Printf("[rootful→rootless] podman ps -a (root):\n%s\n", podmanPsOut.String())
 		}
-		podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
-		GinkgoWriter.Printf("[rootful→rootless] podman ps -a (root):\n%s\n", podmanPsOut.String())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -140,8 +142,8 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			}
 			*d.Spec.Applications = append(*d.Spec.Applications, containerRootful)
 		})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppContainerMulti, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppContainerMulti, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -155,7 +157,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		specRootlessOnly, err := e2e.NewQuadletInlineSpec(rootlessAppNewRootful, flightctlUser, []string{"nginx.container"}, []string{newRootfulContent})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{specRootlessOnly})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		By("Transition rootless back to rootful by removing runAs")
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppNewRootful, "", []string{"nginx.container"}, []string{newRootfulContent})).ToNot(HaveOccurred())
 		By("Verify device spec has runAs removed for new-rootful-app")
@@ -175,20 +177,21 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			}
 		}
 		Expect(found).To(BeTrue(), "device spec should contain quadlet app %s", rootlessAppNewRootful)
-		// capture state before waiting so logs are available when the wait times out.
-		By("Verify on device for rootless→rootful debug (REPRO_ROOTLESS_TO_ROOTFUL.md)")
-		rootQuadletOut, _ = harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
-		GinkgoWriter.Printf("[rootless→rootful] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
-		flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
-		if err == nil {
-			userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
-			GinkgoWriter.Printf("[rootless→rootful] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
+		// Optional diagnostics for debugging the rootless→rootful transition.
+		if os.Getenv("E2E_DEBUG_ROOTLESS") == "1" {
+			rootQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", e2e.QuadletUnitPath}, nil)
+			GinkgoWriter.Printf("[rootless→rootful] root quadlet path %s:\n%s\n", e2e.QuadletUnitPath, rootQuadletOut.String())
+			flightctlQuadletPath, err = harness.QuadletPathForUserOnVM(flightctlUser)
+			if err == nil {
+				userQuadletOut, _ := harness.VM.RunSSH([]string{"sudo", "ls", "-la", flightctlQuadletPath}, nil)
+				GinkgoWriter.Printf("[rootless→rootful] user quadlet path %s:\n%s\n", flightctlQuadletPath, userQuadletOut.String())
+			}
+			podmanPsOut, _ := harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
+			GinkgoWriter.Printf("[rootless→rootful] podman ps -a (root):\n%s\n", podmanPsOut.String())
 		}
-		podmanPsOut, _ = harness.VM.RunSSH([]string{"sudo", "-u", "root", "podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}"}, nil)
-		GinkgoWriter.Printf("[rootless→rootful] podman ps -a (root):\n%s\n", podmanPsOut.String())
 		// With the two-step flow (remove container-multi-app first), the rootless→rootful transition does not hit EDM-3451 race; verify app status.
 		// Rootless→rootful can take several minutes (agent stops rootless unit, starts rootful unit, reports Running); use LONG_TIMEOUT so the test passes when it used to.
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNewRootful, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		names, err = harness.RunPodmanPsContainerNamesAsUser("root", false)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(names).To(ContainSubstring(rootlessAppNewRootful))
@@ -199,9 +202,9 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 
 		By("Rootless in-place update: deploy then update image and verify running")
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppUpdateTest, flightctlUser, []string{"app.container"}, []string{rootlessUpdateV1Content(rootlessAlpineImage)})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppUpdateTest, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppUpdateTest, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppUpdateTest, flightctlUser, []string{"app.container"}, []string{rootlessUpdateV2Content(rootlessNginxImage)})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppUpdateTest, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppUpdateTest, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -219,7 +222,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{volSpec})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppWithVol, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppWithVol, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman volume ls as runAs user)
 		// flightctlHome, err := harness.GetUserHomeOnVM(flightctlUser)
 		// Expect(err).ToNot(HaveOccurred())
@@ -229,9 +232,9 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 
 		By("Rootless after reboot: app still running")
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppReboot, flightctlUser, []string{"app.container"}, []string{rootlessAlpineContainerContent(rootlessAlpineImage)})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppReboot, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppReboot, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		Expect(harness.RebootVMAndWaitForSSH(testutil.REBOOT_WAIT_INTERVAL, testutil.REBOOT_MAX_ATTEMPTS)).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppReboot, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppReboot, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -241,7 +244,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		composeSpec, err := e2e.NewComposeInlineSpec(rootlessAppComposeRunAs, "podman-compose.yaml", rootlessComposeContent(), flightctlUser)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{composeSpec})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppComposeRunAs, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppComposeRunAs, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		names, err = harness.RunPodmanPsContainerNamesAsUser("root", false)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(names).To(ContainSubstring(rootlessAppComposeRunAs))
@@ -266,7 +269,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			_, _ = harness.VM.RunSSH([]string{"sudo", "userdel", "-r", customAppUser}, nil)
 		})
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppCustomUser, customAppUser, []string{"app.container"}, []string{rootlessAlpineContainerContent(rootlessAlpineImage)})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppCustomUser, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppCustomUser, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(customAppUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -278,7 +281,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		By("Container User=1000: process runs as non-root inside container")
 		nonrootContent := fmt.Sprintf("[Container]\nImage=%s\nExec=sleep infinity\nUser=1000\n[Install]\nWantedBy=default.target\n", rootlessAlpineImage)
 		Expect(harness.UpdateDeviceWithQuadletInlineAndRunAs(deviceID, rootlessAppNonrootInternal, flightctlUser, []string{"app.container"}, []string{nonrootContent})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNonrootInternal, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppNonrootInternal, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		// TODO(EDM-3440): uncomment when root-owned ~/.config/containers|systemd is fixed (podman ps/exec as runAs user)
 		// names, err = harness.RunPodmanPsContainerNamesAsUser(flightctlUser, false)
 		// Expect(err).ToNot(HaveOccurred())
@@ -369,7 +372,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{specPrivPort})).ToNot(HaveOccurred())
 		// Single checkpoint is enough: app status is sourced from device status, so a second manual scan of Status.Applications is redundant.
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846PrivPort, v1beta1.ApplicationStatusError, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846PrivPort, v1beta1.ApplicationStatusError, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		clearRootlessDeviceApplicationsAndWaitUpToDate(harness, deviceID)
 
 		By("Invalid username in runAs: API accepts the spec; agent fails user lookup during prefetch (OutOfDate + error detail)")
@@ -436,14 +439,14 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 			return e2e.ConditionExists(device, v1beta1.ConditionTypeDeviceUpdating, v1beta1.ConditionStatusFalse, string(v1beta1.UpdateStateError))
 		}, testutil.LONGTIMEOUT)
 		// Application may start but won't persist without linger; we accept either Error or transient Running.
-		_ = harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846PrivPort, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		_ = harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846PrivPort, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		clearRootlessDeviceApplicationsAndWaitUpToDate(harness, deviceID)
 
 		By("Verify empty runAs defaults to root behavior")
 		specEmptyRunAs, err := e2e.NewQuadletInlineSpec(rootlessAppOCP87846EmptyRunAs, "", []string{"app.container"}, []string{rootlessAlpineContainerContent(rootlessAlpineImage)})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{specEmptyRunAs})).ToNot(HaveOccurred())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846EmptyRunAs, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+		Expect(harness.WaitForApplicationStatus(deviceID, rootlessAppOCP87846EmptyRunAs, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 		harness.VerifyQuadletApplicationFolderExistsAt(rootlessAppOCP87846EmptyRunAs, e2e.QuadletUnitPath)
 		clearRootlessDeviceApplicationsAndWaitUpToDate(harness, deviceID)
 

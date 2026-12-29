@@ -134,14 +134,14 @@ sudo qemu-nbd --connect "$NBD_DEV" "$QCOW"
 # Pick a partition with a Linux fs, prefer the largest
 sudo udevadm settle || true
 PART=""
-for i in {1..6}; do
+for i in {1..60}; do
   sudo partprobe "$NBD_DEV" >/dev/null 2>&1 || true
   sudo partx -u "$NBD_DEV"   >/dev/null 2>&1 || true
-  sleep 1
   dbg "pass $i partitions:"
   lsblk -lnpo NAME,TYPE,FSTYPE,SIZE "$NBD_DEV" || true
   PART="$(lsblk -lnpo NAME,FSTYPE,SIZE "$NBD_DEV" | awk '/(ext4|xfs|btrfs)/{print $1, $3}' | sort -k2 -h | tail -1 | awk '{print $1}')"
   [[ -n "$PART" ]] && break
+  sleep 0.1
 done
 if [[ -z "$PART" ]]; then
   FS="$(sudo blkid -s TYPE -o value "$NBD_DEV" 2>/dev/null || true)"

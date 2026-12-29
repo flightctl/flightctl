@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	POLLING       = "5s"
+	POLLING       = "500ms"
 	RENDERTIMEOUT = "3m"
 	EVENTTIMEOUT  = "4m"
 
-	fastPollInterval = 30 * time.Second
+	fastPollInterval = time.Second
 
 	// periodicTemplatePath is the host path for the periodic service's config template.
 	// ExecStartPre renders this template on every service start/restart.
@@ -51,7 +51,9 @@ func TestDependencySync(t *testing.T) {
 
 var _ = SynchronizedBeforeSuite(func() []byte {
 	ctx := context.Background()
-	auxSvcs = auxiliary.Get(ctx)
+	var err error
+	auxSvcs, err = auxiliary.StartServices(ctx, []auxiliary.Service{auxiliary.ServiceRegistry, auxiliary.ServiceGitServer})
+	Expect(err).ToNot(HaveOccurred(), "failed to start auxiliary services")
 
 	fileServerSvcs, err := auxiliary.StartServices(ctx, []auxiliary.Service{auxiliary.ServiceFileServer})
 	Expect(err).ToNot(HaveOccurred(), "failed to start file server")
@@ -68,7 +70,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	}
 
 	originalConfigYAML, err = patchPollInterval(fastPollInterval)
-	Expect(err).ToNot(HaveOccurred(), "patchPollInterval must succeed; tests assume a 30s poll interval")
+	Expect(err).ToNot(HaveOccurred(), "patchPollInterval must succeed; tests assume a 1s poll interval")
 	GinkgoWriter.Printf("Lowered dependency sync poll interval to %v\n", fastPollInterval)
 	return []byte(originalConfigYAML)
 }, func(data []byte) {
