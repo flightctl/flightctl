@@ -256,7 +256,7 @@ func TestReporterOverTLSReportsHeartbeat(t *testing.T) {
 	bootstrapCert, err := tls.X509KeyPair(bootstrapCertPEM, bootstrapKeyPEM)
 	require.NoError(t, err)
 
-	store := &fakeStore{}
+	store := &fakeStore{connected: make(chan struct{}, 1)}
 	r := newTestReporter(t, store, nil, nil)
 	r.cfg.ParentURL = "https://" + server.Addr()
 	r.cfg.CABundle = server.CABundle()
@@ -287,6 +287,12 @@ func TestReporterOverTLSReportsHeartbeat(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(server.Reports()) > 0
 	}, 5*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-store.connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the reporter to mark the connection connected")
+	}
 
 	cancel()
 	require.NoError(t, <-done)

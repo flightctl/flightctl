@@ -475,23 +475,18 @@ func (r *Reporter) sendHeartbeat(ctx context.Context, streamCancel context.Cance
 }
 
 func (r *Reporter) sendChannelMessage(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, msg *instancev1.InstanceChannelMessage) error {
-	sendResult := make(chan error, 1)
-	go func() {
-		sendResult <- stream.Send(msg)
-	}()
-
-	timer := time.NewTimer(r.responseTimeout())
+	// Cancel the stream if the send exceeds its bound. Send is synchronous so
+	// message ordering and timing stay unchanged in the common case.
+	timer := time.AfterFunc(r.responseTimeout(), streamCancel)
 	defer timer.Stop()
+	stopCancel := context.AfterFunc(ctx, streamCancel)
+	defer stopCancel()
 
-	select {
-	case err := <-sendResult:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		streamCancel()
+	err := stream.Send(msg)
+	if !timer.Stop() {
 		return errSendTimeout
 	}
+	return err
 }
 
 func (r *Reporter) closeSend(stream instancev1.InstanceService_InstanceChannelClient) {

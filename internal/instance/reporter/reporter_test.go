@@ -172,6 +172,7 @@ type fakeStore struct {
 	identity    *model.InstanceIdentity
 	state       *model.InstanceExportState
 	createCalls int
+	connected   chan struct{}
 }
 
 func (f *fakeStore) InitialMigration(ctx context.Context) error { return nil }
@@ -195,6 +196,12 @@ func (f *fakeStore) GetExportState(ctx context.Context) (*model.InstanceExportSt
 func (f *fakeStore) SaveExportState(ctx context.Context, state *model.InstanceExportState) error {
 	state.ID = model.InstanceExportStateRowID
 	f.state = state
+	if state.State == domain.ParentConnectionStateConnected && f.connected != nil {
+		select {
+		case f.connected <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 
