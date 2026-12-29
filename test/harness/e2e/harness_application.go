@@ -1470,13 +1470,19 @@ func (h *Harness) RebootVMAndWaitForSSH(waitInterval time.Duration, maxAttempts 
 	}
 
 	// Slow or nested boots can take longer than the boot-ID polling budget.
-	// Wait on SSH's full timeout before declaring the reboot failed, then
-	// confirm the boot ID actually changed so a failed reboot is not masked.
-	if err := h.VM.WaitForSSHToBeReady(); err != nil {
-		return fmt.Errorf("SSH did not become ready after reboot: %w", err)
+	// Keep polling until SSH's full budget runs out, then confirm the boot ID
+	// actually changed so a failed reboot is not masked.
+	const sshRebootBudget = 180 * time.Second
+	sshDeadline := time.Now().Add(sshRebootBudget)
+	for time.Now().Before(sshDeadline) {
+		if err := h.VM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH did not become ready after reboot: %w", err)
+		}
+		newBootID := readBootID()
+		if newBootID != "" && newBootID != oldBootID {
+			return nil
+		}
+		time.Sleep(2 * time.Second)
 	}
-	if newBootID := readBootID(); newBootID == "" || newBootID == oldBootID {
-		return fmt.Errorf("VM did not reboot within %s", timeout)
-	}
-	return nil
+	return fmt.Errorf("VM did not reboot within %s", timeout+sshRebootBudget)
 }

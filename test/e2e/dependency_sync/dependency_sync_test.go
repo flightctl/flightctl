@@ -73,12 +73,15 @@ var _ = Describe("Dependency Sync", Label("dependency-sync"), func() {
 		Expect(harness.SetupVMFromPoolAndStartAgent(workerID)).To(Succeed())
 
 		if auxSvcs == nil {
-			var err error
-			auxSvcs, err = auxiliary.StartServices(harness.Context, []auxiliary.Service{auxiliary.ServiceRegistry, auxiliary.ServiceGitServer})
+			// Assign the shared services only after every part started. A failed
+			// file-server start must not leave a partial result that later specs
+			// in this process treat as complete.
+			svcs, err := auxiliary.StartServices(harness.Context, []auxiliary.Service{auxiliary.ServiceRegistry, auxiliary.ServiceGitServer})
 			Expect(err).ToNot(HaveOccurred(), "failed to start auxiliary services")
 			fileServerSvcs, err := auxiliary.StartServices(harness.Context, []auxiliary.Service{auxiliary.ServiceFileServer})
 			Expect(err).ToNot(HaveOccurred(), "failed to start file server")
-			auxSvcs.FileServer = fileServerSvcs.FileServer
+			svcs.FileServer = fileServerSvcs.FileServer
+			auxSvcs = svcs
 		}
 		svc := auxSvcs
 		Expect(svc).ToNot(BeNil(), "auxiliary services must be initialized")

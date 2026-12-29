@@ -2009,8 +2009,16 @@ func (h *Harness) setupVMFromSnapshotNoTimeout(workerID int, snapshot string) er
 	if _, err := cryptorand.Read(entropy); err != nil {
 		return fmt.Errorf("failed to generate entropy on host: %w", err)
 	}
-	if _, err := testVM.RunSSH(vmRootScriptArgs(vmSnapshotResetScript(time.Now())), bytes.NewBuffer(entropy)); err != nil {
-		logrus.Warnf("Failed to sync VM clock, reseed entropy, and clean stale CSR: %v", err)
+	var resetErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if _, resetErr = testVM.RunSSH(vmRootScriptArgs(vmSnapshotResetScript(time.Now())), bytes.NewBuffer(entropy)); resetErr == nil {
+			break
+		}
+		logrus.Warnf("Failed to reset VM state (attempt %d/3): %v", attempt, resetErr)
+		time.Sleep(time.Duration(attempt) * time.Second)
+	}
+	if resetErr != nil {
+		logrus.Warnf("Failed to sync VM clock, reseed entropy, and clean stale CSR after 3 attempts: %v", resetErr)
 	}
 
 	// Print agent files right after snapshot revert - should be empty/version 0

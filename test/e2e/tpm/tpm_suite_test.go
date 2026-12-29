@@ -1,7 +1,6 @@
 package tpm
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -36,9 +35,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 
 	hasRealTPM = e2e.HostHasTPMDevice(realTPMDevice)
-
-	err := InjectTPMCerts(context.Background(), hasRealTPM)
-	Expect(err).ToNot(HaveOccurred())
 	if hasRealTPM {
 		return []byte("true")
 	}
@@ -47,4 +43,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	hasRealTPM = string(data) == "true"
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
+	// The swtpm CA files are produced by the worker's VM pool, so inject them
+	// only after that setup has completed.
+	Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
 })
