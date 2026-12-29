@@ -44,6 +44,10 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 	// The swtpm CA files are produced by the worker's VM pool, so inject them
-	// only after that setup has completed.
-	Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
+	// only after that setup has completed. Injection mutates the shared API
+	// configuration and restarts it, so it must run once per shard, not once
+	// per process.
+	if GinkgoParallelProcess() == 1 {
+		Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
+	}
 })
