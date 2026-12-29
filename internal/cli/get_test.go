@@ -508,6 +508,17 @@ func TestGetParentConnectionList(t *testing.T) {
 	require.Contains(t, output, "Org A")
 }
 
+func TestGetParentConnectionNameOutput(t *testing.T) {
+	opts := DefaultGetOptions()
+	opts.Output = string(display.NameFormat)
+
+	err := opts.handleList(context.Background(), display.NewFormatter(display.NameFormat), ParentConnectionKind, func() (interface{}, error) {
+		t.Fatal("fetcher should not be called for unsupported name output")
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "parentconnection does not support '-o name'")
+}
+
 func TestGetOptionsValidation(t *testing.T) {
 	tests := []struct {
 		name          string

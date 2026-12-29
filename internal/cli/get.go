@@ -714,6 +714,9 @@ func (o *GetOptions) handleList(
 ) error {
 	// Singleton resources have no list metadata to drive batching.
 	if kind == ParentConnectionKind {
+		if o.Output == string(display.NameFormat) {
+			return fmt.Errorf("parentconnection does not support '-o name'; use '-o json', '-o yaml', or '-o wide'")
+		}
 		response, err := fetcher()
 		if err != nil {
 			return err
