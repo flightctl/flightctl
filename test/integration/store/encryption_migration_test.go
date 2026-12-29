@@ -190,22 +190,16 @@ var _ = Describe("Encryption migration", func() {
 
 	It("When the instance identity private key is plaintext it should migrate it to the active key", func() {
 		const privateKey = "instance-private-key"
-		identity := &model.InstanceIdentity{
-			ID:         model.InstanceIdentityRowID,
-			InstanceID: uuid.New(),
-			PrivateKey: privateKey,
-			CSR:        []byte("csr"),
-		}
-		Expect(db.WithContext(ctx).Create(identity).Error).To(Succeed())
+		Expect(db.WithContext(ctx).Exec(
+			`INSERT INTO instance_identity (id, instance_id, private_key, csr, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, NOW(), NOW())`,
+			model.InstanceIdentityRowID, uuid.New(), privateKey, []byte("csr"),
+		).Error).To(Succeed())
 		migrator := newMigrator()
 
 		work, err := migrator.IncompleteWork(ctx)
 		Expect(err).ToNot(HaveOccurred())
-		for _, item := range work {
-			if item.Kind == model.InstanceIdentityKind {
-				Expect(item.OrgID).To(Equal(uuid.Nil))
-			}
-		}
+		Expect(work).To(ContainElement(tasks.EncryptionMigrationWork{Kind: model.InstanceIdentityKind, OrgID: uuid.Nil}))
 
 		runUntilComplete(migrator, model.InstanceIdentityKind, uuid.Nil)
 
