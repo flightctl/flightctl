@@ -145,16 +145,45 @@ find_package_mode_bundle() {
     esac
 }
 
+# preload_package_mode_image_from_registry loads the package-mode image from
+# the shard's auxiliary registry. The registry is seeded with every image of
+# the agent bundle before the tests start, and its content is verified against
+# the bundle manifest at that point. Pulling one image from it avoids unpacking
+# the whole multi-GB bundle just to load a single image.
+preload_package_mode_image_from_registry() {
+    local package_ref="$1" source_package_ref="$2"
+    local registry_url="${E2E_REGISTRY_URL:-localhost:5000}"
+    local src="${registry_url}/${source_package_ref#*/}"
+    local expected_digest image_id loaded_digest
+
+    if ! expected_digest="$(skopeo inspect --tls-verify=false --format '{{.Digest}}' "docker://${src}" 2>/dev/null)"; then
+        return 1
+    fi
+    if [[ -z "${expected_digest}" ]]; then
+        return 1
+    fi
+    if ! podman --url "${DOCKER_HOST}" pull --tls-verify=false "${src}"; then
+        return 1
+    fi
+    image_id="$(podman --url "${DOCKER_HOST}" image inspect --format '{{.Id}}' "${src}")" || return 1
+    loaded_digest="$(podman --url "${DOCKER_HOST}" image inspect --format '{{.Digest}}' "${src}")" || return 1
+    if [[ "${loaded_digest}" != "${expected_digest}" ]]; then
+        echo "ERROR: registry pull changed manifest digest: registry ${expected_digest}, loaded ${loaded_digest}"
+        return 1
+    fi
+    podman --url "${DOCKER_HOST}" tag "${src}" "${package_ref}" || return 1
+    podman --url "${DOCKER_HOST}" image exists "${package_ref}" || return 1
+
+    export E2E_PACKAGE_MODE_IMAGE="${package_ref}"
+    echo "Preloaded package-mode helper image ${package_ref} from ${src} (${image_id})"
+    return 0
+}
+
 preload_package_mode_image() {
     local archive archive_digest archive_ref bundle config_digest expected_digest image_id layout loaded_digest package_ref runtime source_package_ref src
 
     if ! should_preload_package_mode_image; then
         return 0
-    fi
-
-    if ! bundle="$(find_package_mode_bundle)"; then
-        echo "ERROR: package-mode suite requires an agent image bundle under bin/agent-artifacts/"
-        return 1
     fi
 
     source_package_ref="quay.io/flightctl/flightctl-device:package"
@@ -165,6 +194,16 @@ preload_package_mode_image() {
     runtime="$(detect_testcontainers_runtime)"
     if [[ "${runtime}" != "podman" || -z "${DOCKER_HOST:-}" ]]; then
         echo "ERROR: package-mode OCI image staging requires the Podman runtime"
+        return 1
+    fi
+
+    if preload_package_mode_image_from_registry "${package_ref}" "${source_package_ref}"; then
+        return 0
+    fi
+    echo "Package-mode image is not available from the local registry; falling back to the agent bundle"
+
+    if ! bundle="$(find_package_mode_bundle)"; then
+        echo "ERROR: package-mode suite requires an agent image bundle under bin/agent-artifacts/"
         return 1
     fi
 
