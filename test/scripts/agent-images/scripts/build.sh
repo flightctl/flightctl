@@ -215,7 +215,7 @@ echo "  Variants to build: ${variants_list:-none}"
   # cache with it while they are still being built.
   if [ "${BUILD_PREBASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building the RPM-independent base layers\033[m"
-    podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
+    "${ROOT_DIR}/hack/retry_repo_metadata.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
       "${BASE_BUILD_FLAGS[@]}" \
       --target prebase \
@@ -230,7 +230,7 @@ echo "  Variants to build: ${variants_list:-none}"
       chown "${SUDO_UID}:${SUDO_GID}" "${ROOT_DIR}/bin/.build-context.hash" || true
     fi
 
-    podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
+    "${ROOT_DIR}/hack/retry_repo_metadata.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
       "${BASE_BUILD_FLAGS[@]}" \
       --label "io.flightctl.e2e.component=device" \
@@ -277,7 +277,7 @@ echo "  Variants to build: ${variants_list:-none}"
       v_img_ver="${IMAGE_REPO}:{}-'"${TAG}"'"; \
       prefix() { while IFS= read -r line; do printf "[%s]\t%s\n" "$v_img_canonical" "$line"; done; }; \
       printf "\033[32m['"${OS_ID}"'] Building variant %s\033[m\n" "$v_img_canonical" | prefix; \
-      podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' '"${CACHE_FLAGS_JOINED}"' \
+      "${ROOT_DIR}/hack/retry_repo_metadata.sh" podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' '"${CACHE_FLAGS_JOINED}"' \
         --build-context "project-root='"${ROOT_DIR}"'" \
         --build-context "variant-context='"${BASE_DIR}"'/variants/{}" \
         --build-context "common='"${BASE_DIR}"'/common" \
