@@ -33,6 +33,8 @@ jobs:
       - name: Build RPMs
         env:
           RPM_MOCK_ROOT: ${{ inputs.root }}
+          # These RPMs are only installed into test images of the same run.
+          RPM_FAST_COMPRESSION: "true"
         run: |
           make rpm
       - name: Upload RPM artifacts

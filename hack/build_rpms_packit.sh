@@ -55,6 +55,16 @@ MOCKCFG
     echo "Mock post-build cleanup disabled (set MOCK_CLEANUP=true to re-enable)"
   fi
 
+  # The distribution default compresses payloads at the slowest zstd level. The
+  # packaged files are the same either way, so throwaway test RPMs can skip it.
+  if [[ "${RPM_FAST_COMPRESSION:-false}" == "true" ]]; then
+    mkdir -p /etc/mock
+    cat >> /etc/mock/site-defaults.cfg <<'MOCKCFG'
+config_opts['macros']['%_binary_payload'] = 'w3.zstdio'
+MOCKCFG
+    echo "Using fast RPM payload compression"
+  fi
+
   echo "Starting packit build in-mock (root=$ROOT), resultdir=$PACKIT_OUTPUT_DIR"
 
   # Run packit in background so we can tail the log

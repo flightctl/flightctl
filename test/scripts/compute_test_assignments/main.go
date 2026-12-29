@@ -6,11 +6,14 @@
 // cache, then assigns each spec to the shard with the current minimum estimated
 // total so that shard durations are as even as possible.
 //
-// Per-suite BeforeSuite overhead (stored in the timings cache under the
+// Per-suite setup and teardown (stored in the timings cache under the
 // "__suite__:SuiteName" key) is added to a node's estimated total the first
 // time a spec from that suite is assigned to it.  This prevents the algorithm
 // from under-estimating nodes that are the only runner for a suite whose setup
 // (e.g. VM boot) is expensive.
+//
+// With --procs above 1, shards are compared by estimated wall time: Serial specs
+// and the specs of an Ordered container do not run in parallel.
 //
 // Specs without a historical timing entry are assigned a default weight of
 // max(60s, median_of_known_durations), preventing new potentially-slow tests
@@ -22,6 +25,7 @@
 //	    --discovery discovery.json \
 //	    --timings test/scripts/test-timings.json \
 //	    --nodes N \
+//	    --procs P \
 //	    --output assignments.json
 package main
 
@@ -73,11 +77,10 @@ func loadTimings(path string) (map[string]specTiming, error) {
 }
 
 
-func printSummary(assignments map[string][]string, specTimings map[string]specTiming, suiteTimings map[string]specTiming, defDuration float64, unknowns []string, specs []specInfo, sigma float64) {
-	// Build a lookup from spec name to suite name.
-	suiteLookup := make(map[string]string, len(specs))
+func printSummary(assignments map[string][]string, specTimings map[string]specTiming, suiteTimings map[string]specTiming, defDuration float64, unknowns []string, specs []specInfo, sigma float64, procs int) {
+	specLookup := make(map[string]specInfo, len(specs))
 	for _, s := range specs {
-		suiteLookup[s.Name] = s.Suite
+		specLookup[s.Name] = s
 	}
 
 	label := "Est. Duration"
@@ -90,25 +93,11 @@ func printSummary(assignments map[string][]string, specTimings map[string]specTi
 
 	totals := make([]float64, 0, len(assignments))
 	for nodeID := 1; nodeID <= len(assignments); nodeID++ {
-		nodeSpecs := assignments[strconv.Itoa(nodeID)]
-		var total float64
-		suitesSeen := make(map[string]struct{})
-		for _, s := range nodeSpecs {
-			suite := suiteLookup[s]
-			if suite != "" {
-				if _, seen := suitesSeen[suite]; !seen {
-					if overhead, ok := suiteTimings[suite]; ok {
-					total += e2etestutils.EffectiveWeight(overhead, sigma)
-				}
-				suitesSeen[suite] = struct{}{}
-			}
+		nodeSpecs := make([]specInfo, 0, len(assignments[strconv.Itoa(nodeID)]))
+		for _, name := range assignments[strconv.Itoa(nodeID)] {
+			nodeSpecs = append(nodeSpecs, specLookup[name])
 		}
-		if t, ok := specTimings[s]; ok {
-			total += e2etestutils.EffectiveWeight(t, sigma)
-			} else {
-				total += defDuration
-			}
-		}
+		total := e2etestutils.ShardDuration(nodeSpecs, specTimings, suiteTimings, defDuration, sigma, procs)
 		totals = append(totals, total)
 		fmt.Printf("  %-4d %15s %8d\n", nodeID, fmtDuration(total), len(nodeSpecs))
 	}
@@ -149,6 +138,7 @@ func newRootCmd() *cobra.Command {
 		discovery   string
 		timingsPath string
 		nodes       int
+		procs       int
 		output      string
 		defSecs     float64
 		sigma       float64
@@ -170,6 +160,9 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if nodes < 1 {
 				return fmt.Errorf("--nodes must be >= 1")
+			}
+			if procs < 1 {
+				return fmt.Errorf("--procs must be >= 1")
 			}
 			if sigma < 0 {
 				return fmt.Errorf("--jitter-sigma must be >= 0")
@@ -217,12 +210,12 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 				return writeJSON(output, empty)
 			}
 
-			assignments, _ := e2etestutils.LPTAssign(specs, specTimings, suiteTimings, nodes, def, sigma)
+			assignments, _ := e2etestutils.LPTAssign(specs, specTimings, suiteTimings, nodes, def, sigma, procs)
 			if err := writeJSON(output, assignments); err != nil {
 				return err
 			}
 			fmt.Printf("Assignments written to: %s\n", output)
-			printSummary(assignments, specTimings, suiteTimings, def, unknowns, specs, sigma)
+			printSummary(assignments, specTimings, suiteTimings, def, unknowns, specs, sigma, procs)
 			return nil
 		},
 	}
@@ -230,6 +223,7 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 	cmd.Flags().StringVar(&discovery, "discovery", "discovery.json", "Ginkgo dry-run JSON report")
 	cmd.Flags().StringVar(&timingsPath, "timings", "test/scripts/test-timings.json", "Timing cache path")
 	cmd.Flags().IntVar(&nodes, "nodes", 0, "Number of shards to assign to (required)")
+	cmd.Flags().IntVar(&procs, "procs", 1, "Ginkgo processes per shard")
 	cmd.Flags().StringVar(&output, "output", "assignments.json", "Output file")
 	cmd.Flags().Float64Var(&defSecs, "default-secs", -1, "Fallback duration for unknown specs in seconds (default: max(60, median))")
 	cmd.Flags().Float64Var(&sigma, "jitter-sigma", 1.0, "Std deviations added to each spec's avg when estimating weight (0 = avg only, 1 = avg+1σ pessimistic buffer)")

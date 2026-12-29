@@ -274,6 +274,23 @@ func TestParseTimingsFromFile(t *testing.T) {
 		require.Len(t, result["Suite Multi"], 2)
 	})
 
+	t.Run("When suites report setup and teardown it should add them up once per report", func(t *testing.T) {
+		path := makeJUnitReport(t, t.TempDir(), []junitTestCase{
+			{Name: "[SynchronizedBeforeSuite]", ClassName: "Sync Suite", Time: 50.0},
+			{Name: "[SynchronizedBeforeSuite]", ClassName: "Sync Suite", Time: 40.0},
+			{Name: "[SynchronizedAfterSuite]", ClassName: "Sync Suite", Time: 12.0},
+			{Name: "[BeforeSuite]", ClassName: "Plain Suite", Time: 35.0},
+			{Name: "[AfterSuite]", ClassName: "Plain Suite", Time: 10.0},
+			{Name: "[AfterSuite]", ClassName: "Teardown Only", Time: 9.0},
+		})
+		result, err := parseTimingsFromFile(path)
+		require.NoError(t, err)
+		require.Equal(t, map[string][]float64{
+			"__suite__:Sync Suite":  {62.0},
+			"__suite__:Plain Suite": {45.0},
+		}, result)
+	})
+
 	t.Run("When the file contains invalid XML it should return an error", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "bad.xml")

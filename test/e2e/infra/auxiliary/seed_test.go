@@ -1,6 +1,7 @@
 package auxiliary
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,6 +33,18 @@ func TestRegistryAlreadySeeded(t *testing.T) {
 		}
 		if _, err := os.Stat(marker); err != nil {
 			t.Fatalf("marker file was not created: %v", err)
+		}
+	})
+}
+
+func TestUploadBundles(t *testing.T) {
+	t.Run("When there are no bundles yet it should report that nothing was uploaded", func(t *testing.T) {
+		uploaded, err := (&Services{Registry: &Registry{}}).uploadBundles(context.Background(), t.TempDir())
+		if err != nil {
+			t.Fatalf("uploadBundles() error = %v", err)
+		}
+		if uploaded {
+			t.Fatal("uploadBundles() = true without any bundle")
 		}
 	})
 }

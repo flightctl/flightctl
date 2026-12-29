@@ -18,8 +18,46 @@ import (
 )
 
 // SuiteOverheadPrefix is the key prefix used in the timings cache for
-// per-suite BeforeSuite durations, e.g. "__suite__:Agent E2E Suite".
+// per-suite setup and teardown durations, e.g. "__suite__:Agent E2E Suite".
 const SuiteOverheadPrefix = "__suite__:"
+
+// SuiteOverheads collects the suite-level setup and teardown nodes of one JUnit
+// report. Every process of a parallel run reports its own node and they overlap
+// in time, so the longest one counts.
+type SuiteOverheads struct {
+	setup, teardown map[string]float64
+}
+
+// Add records a testcase and reports whether it was a suite-level setup or
+// teardown node.
+func (o *SuiteOverheads) Add(name, suite string, seconds float64) bool {
+	var durations *map[string]float64
+	switch name {
+	case "[BeforeSuite]", "[SynchronizedBeforeSuite]":
+		durations = &o.setup
+	case "[AfterSuite]", "[SynchronizedAfterSuite]":
+		durations = &o.teardown
+	default:
+		return false
+	}
+	if suite != "" && seconds > 0 {
+		if *durations == nil {
+			*durations = make(map[string]float64)
+		}
+		(*durations)[suite] = math.Max((*durations)[suite], seconds)
+	}
+	return true
+}
+
+// Totals returns setup plus teardown time per suite. Suites without a recorded
+// setup are left out: a teardown alone says nothing about the setup cost.
+func (o *SuiteOverheads) Totals() map[string]float64 {
+	totals := make(map[string]float64, len(o.setup))
+	for suite, seconds := range o.setup {
+		totals[suite] = seconds + o.teardown[suite]
+	}
+	return totals
+}
 
 // SpecTiming holds the aggregate timing data for a single spec (or suite
 // BeforeSuite overhead) across all observed CI runs.
@@ -71,7 +109,8 @@ func JUnitSpecName(name string) string {
 }
 
 // ParseTimingsFromFile reads a Ginkgo JUnit XML file and returns a map of
-// spec name (or "__suite__:ClassName" for BeforeSuite) → observed durations.
+// spec name (or "__suite__:ClassName" for suite setup and teardown) → observed
+// durations.
 // Skipped specs and entries with non-positive durations are excluded.
 //
 // This is the canonical parsing function; all tools must call this rather
@@ -87,14 +126,13 @@ func ParseTimingsFromFile(path string) (map[string][]float64, error) {
 	}
 
 	result := make(map[string][]float64)
+	var overheads SuiteOverheads
 	for i := range suites.TestSuites {
 		for _, tc := range suites.TestSuites[i].TestCases {
 			if len(tc.Skipped) > 0 || tc.Time <= 0 {
 				continue
 			}
-			if tc.Name == "[BeforeSuite]" && tc.ClassName != "" {
-				key := SuiteOverheadPrefix + tc.ClassName
-				result[key] = append(result[key], tc.Time)
+			if overheads.Add(tc.Name, tc.ClassName, tc.Time) {
 				continue
 			}
 			key := JUnitSpecName(tc.Name)
@@ -103,6 +141,10 @@ func ParseTimingsFromFile(path string) (map[string][]float64, error) {
 			}
 			result[key] = append(result[key], tc.Time)
 		}
+	}
+	for suite, seconds := range overheads.Totals() {
+		key := SuiteOverheadPrefix + suite
+		result[key] = append(result[key], seconds)
 	}
 	return result, nil
 }

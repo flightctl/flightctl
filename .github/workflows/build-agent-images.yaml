@@ -15,6 +15,11 @@ on:
         description: "Image tag"
         required: true
         type: string
+      start_before_rpms:
+        description: "The RPM job may still be running: build everything that does not need the RPMs first, then wait for them. Requires actions:read."
+        required: false
+        type: boolean
+        default: false
 jobs:
   build-agent-images:
     runs-on: ubuntu-24.04
@@ -29,6 +34,16 @@ jobs:
       # "unknown version specified" (apt ships crun 1.14.1).
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
+
+      # With redirect_dir enabled, the default of this kernel, podman cannot use
+      # the overlay upper directory as the layer diff and compares the whole
+      # multi-GB bootc root filesystem on every commit instead. This has to run
+      # before root's podman is first used, which records whether it can.
+      - name: Enable native overlay diff
+        run: |
+          echo N | sudo tee /sys/module/overlay/parameters/redirect_dir ||
+            echo "::warning::Could not disable overlay redirect_dir; image commits will be slow"
+          sudo podman info | grep -i "native overlay diff" || true
 
       - name: Restore bootc-image-builder cache
         id: cache-bootc-restore
@@ -45,6 +60,7 @@ jobs:
             ${{ runner.os }}-bootc-cache-e2e-unified-
 
       - name: Download RPM artifacts
+        if: ${{ !inputs.start_before_rpms }}
         uses: actions/download-artifact@v4
         with:
           name: rpms-${{ inputs.rpm_suffix }}
@@ -67,6 +83,21 @@ jobs:
           # root's container store (not just the runner user's).
           echo "${QUAY_PASSWORD}" | sudo podman login -u "${QUAY_USER}" --password-stdin quay.io
           echo "cache_mode=populate" >> "$GITHUB_OUTPUT"
+
+      - name: Build everything that does not need the RPMs
+        if: ${{ inputs.start_before_rpms }}
+        env:
+          TAG: ${{ inputs.tag }}
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
+        run: make e2e-agent-images-prepare
+
+      - name: Wait for RPM artifacts
+        if: ${{ inputs.start_before_rpms }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RPM_SUFFIX: ${{ inputs.rpm_suffix }}
+        run: test/scripts/fetch_run_artifact.sh "rpms-${RPM_SUFFIX}" "build-rpms (${RPM_SUFFIX})" bin/rpm
 
       - name: Build agent images for flavor
         env:
@@ -108,11 +139,37 @@ jobs:
           fi
           echo "::endgroup::"
 
+      - name: List bundled agent images
+        id: list-agent-images
+        env:
+          OS_ID: ${{ inputs.os_id }}
+        run: |
+          set -euo pipefail
+          BUNDLE_FILE="bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
+          echo "::group::Listing images in agent bundle"
+          IMAGES=$(tar --occurrence=1 -xOf "${BUNDLE_FILE}" e2e-refs.tsv | cut -f2)
+          echo "$IMAGES"
+          echo "::endgroup::"
+          
+          # Save for summary
+          {
+            echo "images<<EOF"
+            echo "$IMAGES"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # The layers in the bundle are uncompressed. zstd takes seconds here and
+      # more than halves what every shard has to download.
+      - name: Compress agent images bundle
+        env:
+          OS_ID: ${{ inputs.os_id }}
+        run: zstd -T0 -3 --rm "bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
+
       - name: Upload agent images bundle (per flavor)
         uses: actions/upload-artifact@v4
         with:
           name: agent-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: bin/agent-artifacts/agent-images-bundle-${{ inputs.os_id }}.tar
+          path: bin/agent-artifacts/agent-images-bundle-${{ inputs.os_id }}.tar.zst
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -131,32 +188,13 @@ jobs:
       - name: Upload qcow2 image (per flavor)
         uses: actions/upload-artifact@v4
         with:
-          # qcow2 images contain substantial zero/free space; compressing once
-          # here saves every shard a large download.
-          compression-level: 1
+          # The image is already compact: level 1 saved about 1% and took longer
+          # than the upload itself.
+          compression-level: 0
           name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
           path: bin/output/qcow2/disk.qcow2
           if-no-files-found: error
           retention-days: 1
-
-      - name: List bundled agent images
-        id: list-agent-images
-        env:
-          OS_ID: ${{ inputs.os_id }}
-        run: |
-          set -euo pipefail
-          BUNDLE_FILE="bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
-          echo "::group::Listing images in agent bundle"
-          IMAGES=$(tar -xOf "${BUNDLE_FILE}" e2e-refs.tsv | cut -f2)
-          echo "$IMAGES"
-          echo "::endgroup::"
-          
-          # Save for summary
-          {
-            echo "images<<EOF"
-            echo "$IMAGES"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Generate test artifacts summary
         env:
@@ -190,6 +228,7 @@ jobs:
             echo "# Download artifacts"
             echo "mkdir -p bin/agent-artifacts bin/output/qcow2"
             echo "gh run download ${RUN_ID} -n agent-images-bundle-${OS_ID}-${TAG} -D bin/agent-artifacts"
+            echo "zstd -d --rm bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar.zst"
             echo "gh run download ${RUN_ID} -n agent-qcow2-image-${OS_ID}-${TAG} -D bin/output/qcow2"
             echo ""
             echo "# Run e2e tests"

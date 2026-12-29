@@ -3,6 +3,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+BIB_IMAGE="ghcr.io/osbuild/bootc-image-builder:v93.0.0"
+
+# Only fetch the image builder, for callers that can do so ahead of the build.
+if [ "${1:-}" = "--pull" ]; then
+    sudo podman pull "${BIB_IMAGE}"
+    exit 0
+fi
+
 OS_ID="${OS_ID:?OS_ID is required}"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/bin/output/agent-qcow2-${OS_ID}}"
 
@@ -35,7 +43,7 @@ sudo podman run --rm \
                 -v "${ROOT_DIR}"/dnf-cache:/var/cache/dnf:Z \
                 -v "${ROOT_DIR}"/osbuild-cache:/var/cache/osbuild:Z \
                 -v /var/lib/containers/storage:/var/lib/containers/storage \
-                ghcr.io/osbuild/bootc-image-builder:v93.0.0 \
+                "${BIB_IMAGE}" \
                 build \
                 --type qcow2 \
                 "${BIB_EXTRA_ARGS[@]}" \
