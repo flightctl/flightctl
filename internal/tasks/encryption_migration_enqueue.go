@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
@@ -38,7 +39,7 @@ func (m *EncryptionMigrator) IncompleteWork(ctx context.Context) ([]EncryptionMi
 
 	work := make([]EncryptionMigrationWork, 0)
 	for kind := range m.resources {
-		err := m.forEachOrgID(ctx, func(orgID uuid.UUID) error {
+		checkOrg := func(orgID uuid.UUID) error {
 			checkpoint, err := m.loadCheckpoint(ctx, kind, orgID)
 			if err != nil {
 				return err
@@ -47,8 +48,17 @@ func (m *EncryptionMigrator) IncompleteWork(ctx context.Context) ([]EncryptionMi
 				work = append(work, EncryptionMigrationWork{Kind: kind, OrgID: orgID})
 			}
 			return nil
-		})
-		if err != nil {
+		}
+
+		// Instance identity is a singleton, so its migration work always uses
+		// uuid.Nil rather than one unit per organization.
+		if kind == model.InstanceIdentityKind {
+			if err := checkOrg(uuid.Nil); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := m.forEachOrgID(ctx, checkOrg); err != nil {
 			return nil, err
 		}
 	}

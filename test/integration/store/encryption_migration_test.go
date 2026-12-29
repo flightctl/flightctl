@@ -199,12 +199,24 @@ var _ = Describe("Encryption migration", func() {
 		Expect(db.WithContext(ctx).Create(identity).Error).To(Succeed())
 		migrator := newMigrator()
 
+		work, err := migrator.IncompleteWork(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		for _, item := range work {
+			if item.Kind == model.InstanceIdentityKind {
+				Expect(item.OrgID).To(Equal(uuid.Nil))
+			}
+		}
+
 		runUntilComplete(migrator, model.InstanceIdentityKind, uuid.Nil)
 
 		var stored model.InstanceIdentity
 		Expect(db.WithContext(ctx).First(&stored, model.InstanceIdentityRowID).Error).To(Succeed())
 		Expect(stored.PrivateKey).To(ContainSubstring("enc:v1:default:"))
 		Expect(decryptString(stored.PrivateKey)).To(Equal(privateKey))
+
+		work, err = migrator.IncompleteWork(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(work).ToNot(ContainElement(tasks.EncryptionMigrationWork{Kind: model.InstanceIdentityKind, OrgID: uuid.Nil}))
 	})
 
 	It("When Device rendered fields are plaintext it should migrate them to the active key", func() {
