@@ -70,6 +70,10 @@ const (
 	// Production defaults are much slower; the lower floor lets e2e agents poll quickly
 	// without changing production behavior.
 	MinSyncInterval = util.Duration(500 * time.Millisecond)
+	// MinAuxiliaryInterval is the minimum for settings that must not follow the
+	// lowered spec/status polling floor: spec-fetch error backoff and enrollment
+	// verification. Keep the historical 2s floor.
+	MinAuxiliaryInterval = util.Duration(2 * time.Second)
 	// MinSystemInfoPeriodicInterval is the minimum interval for system-info collection.
 	// Keep this at the historical 2s floor: system-info collection is heavier than a
 	// spec/status poll and has its own contract.
@@ -762,17 +766,17 @@ func (cfg *Config) validateSyncIntervals() error {
 	if cfg.StatusUpdateJitter != nil && *cfg.StatusUpdateJitter > cfg.StatusUpdateInterval {
 		return fmt.Errorf("status update jitter %s must be <= status update interval %s", *cfg.StatusUpdateJitter, cfg.StatusUpdateInterval)
 	}
-	if cfg.SpecFetchErrorBaseDelay < MinSyncInterval {
-		return fmt.Errorf("minimum spec fetch error base delay is %s have %s", MinSyncInterval, cfg.SpecFetchErrorBaseDelay)
+	if cfg.SpecFetchErrorBaseDelay < MinAuxiliaryInterval {
+		return fmt.Errorf("minimum spec fetch error base delay is %s have %s", MinAuxiliaryInterval, cfg.SpecFetchErrorBaseDelay)
 	}
 	if cfg.SpecFetchErrorMaxDelay < cfg.SpecFetchErrorBaseDelay {
 		return fmt.Errorf("spec fetch error max delay %s must be >= base delay %s", cfg.SpecFetchErrorMaxDelay, cfg.SpecFetchErrorBaseDelay)
 	}
-	if cfg.EnrollmentVerifyInterval < MinSyncInterval {
-		return fmt.Errorf("minimum enrollment verify interval is %s have %s", MinSyncInterval, cfg.EnrollmentVerifyInterval)
+	if cfg.EnrollmentVerifyInterval < MinAuxiliaryInterval {
+		return fmt.Errorf("minimum enrollment verify interval is %s have %s", MinAuxiliaryInterval, cfg.EnrollmentVerifyInterval)
 	}
-	if cfg.EnrollmentVerifyCap < MinSyncInterval {
-		return fmt.Errorf("minimum enrollment verify cap is %s have %s", MinSyncInterval, cfg.EnrollmentVerifyCap)
+	if cfg.EnrollmentVerifyCap < MinAuxiliaryInterval {
+		return fmt.Errorf("minimum enrollment verify cap is %s have %s", MinAuxiliaryInterval, cfg.EnrollmentVerifyCap)
 	}
 	if cfg.EnrollmentVerifySteps < 1 {
 		return fmt.Errorf("minimum enrollment verify steps is 1 have %d", cfg.EnrollmentVerifySteps)
