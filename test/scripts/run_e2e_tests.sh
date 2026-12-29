@@ -435,10 +435,12 @@ if [[ "${GINKGO_TOTAL_NODES}" -gt 1 ]]; then
 
     # Escape each assigned name as a regex and join into one alternation.
     # jq does the joining so embedded newlines stay inside the pattern.
+    # Ginkgo matches focus against "<suite description> <spec text>", so a
+    # leading "^" alone would never match and the shard would run zero specs.
     FOCUS_PATTERN=$(jq -r '
         def regex_escape:
             gsub("(?<ch>[\\\\^$.*+?()\\[\\]{}|])"; "\\" + .ch);
-        "^(" + ([.[] | regex_escape] | join("|")) + ")$"
+        "(^| )(" + ([.[] | regex_escape] | join("|")) + ")$"
     ' "${NODE_TESTS}")
     echo "Focus pattern for node ${GINKGO_NODE}: ${FOCUS_PATTERN}"
     GINKGO_FOCUS="${FOCUS_PATTERN}"
@@ -501,6 +503,24 @@ echo "✅ [Test Execution] Startup completed successfully"
 echo "🔄 [Test Execution] Step 2: Running tests..."
 TEST_EXIT_CODE=0
 "${CMD[@]}" || TEST_EXIT_CODE=$?
+
+# Ginkgo exits 0 when the focus matches nothing, so a broken focus pattern
+# would report a green shard that tested nothing. Compare what ran with what
+# was assigned. Specs excluded by the filter are reported as exactly "skipped";
+# specs that called Skip() carry a reason and count as executed.
+if [[ "${GINKGO_TOTAL_NODES}" -gt 1 && "${TEST_EXIT_CODE}" -eq 0 ]]; then
+    JUNIT_REPORT="${REPORTS}/junit_e2e_test.xml"
+    REPORTED_SPECS=$(grep -c '<testcase name="\[It\] ' "${JUNIT_REPORT}" || true)
+    FILTERED_SPECS=$(grep -c '<skipped message="skipped">' "${JUNIT_REPORT}" || true)
+    EXECUTED_SPECS=$(( ${REPORTED_SPECS:-0} - ${FILTERED_SPECS:-0} ))
+    echo "Node ${GINKGO_NODE} executed ${EXECUTED_SPECS} of ${NODE_TEST_COUNT} assigned specs"
+    if [[ "${EXECUTED_SPECS}" -le 0 ]]; then
+        echo "::error::Node ${GINKGO_NODE} executed none of its ${NODE_TEST_COUNT} assigned specs"
+        TEST_EXIT_CODE=1
+    elif [[ "${EXECUTED_SPECS}" -lt "${NODE_TEST_COUNT}" ]]; then
+        echo "::warning::Node ${GINKGO_NODE} executed only ${EXECUTED_SPECS} of ${NODE_TEST_COUNT} assigned specs"
+    fi
+fi
 
 # Step 3: Run cleanup (always run, even if tests failed)
 echo "🔄 [Test Execution] Step 3: Running cleanup..."

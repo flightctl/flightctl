@@ -354,6 +354,19 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	return newVM, nil
 }
 
+// parseSystemdProperties parses the "Name=value" lines of systemctl show.
+// systemctl prints properties in its own order, not the order of the -p flags,
+// so callers that need several must look them up by name instead of using --value.
+func parseSystemdProperties(output string) map[string]string {
+	properties := make(map[string]string)
+	for _, line := range strings.Split(output, "\n") {
+		if name, value, found := strings.Cut(strings.TrimSpace(line), "="); found {
+			properties[name] = value
+		}
+	}
+	return properties
+}
+
 // waitForGreenbootHealthcheck polls greenboot-healthcheck.service until it
 // reaches a terminal state. It returns nil when the service completed
 // successfully or is not installed, and an error if the service failed,
@@ -361,12 +374,12 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
 	deadline := time.Now().Add(greenbootTimeout)
 	for time.Now().Before(deadline) {
-		stdout, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "ActiveState", "-p", "Result", "--value", "greenboot-healthcheck.service"}, nil)
+		stdout, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "ActiveState", "-p", "Result", "greenboot-healthcheck.service"}, nil)
 		if err != nil {
 			return fmt.Errorf("failed to query greenboot-healthcheck state: %w", err)
 		}
-		fields := strings.Split(strings.TrimSpace(stdout.String()), "\n")
-		state := strings.TrimSpace(fields[0])
+		properties := parseSystemdProperties(stdout.String())
+		state := properties["ActiveState"]
 		if state == "activating" || state == "reloading" {
 			time.Sleep(greenbootPollInterval)
 			continue
@@ -376,10 +389,7 @@ func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
 			return fmt.Errorf("greenboot-healthcheck entered failed state")
 		}
 
-		result := ""
-		if len(fields) > 1 {
-			result = strings.TrimSpace(fields[1])
-		}
+		result := properties["Result"]
 		if result == "success" || result == "" {
 			return nil
 		}

@@ -594,6 +594,9 @@ jobs:
       os_id: ${{ matrix.os_id }}
       backend_type: ${{ matrix.backend_type }}
       ginkgo_total_nodes: ${{ matrix.ginkgo_total_nodes }}
+      # Two processes only for the plain sanity selection: suites outside it
+      # restart shared services and are not written to run side by side.
+      ginkgo_procs: ${{ needs.select-e2e.outputs.label_filter == 'sanity' && 2 || 1 }}
       ginkgo_label_filter: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
       tag: ${{ needs.compute-tag.outputs.tag }}
       # Same flag that decided whether the collector image was built: the

@@ -131,15 +131,30 @@ trap cleanup EXIT
 log "Connecting $QCOW -> $NBD_DEV"
 sudo qemu-nbd --connect "$NBD_DEV" "$QCOW"
 
+# Print the largest partition of a device that holds a Linux filesystem.
+# Filesystem types are read from the disk with blkid. lsblk reports FSTYPE from
+# the udev database, which every partition rescan clears until udev has
+# processed the new events, so polling "rescan, then lsblk" can miss it forever.
+find_linux_partition() {
+  local dev="$1" name type size fs best="" best_size=0
+  while read -r name type size; do
+    [[ "$type" == "part" ]] || continue
+    fs="$(sudo blkid -p -s TYPE -o value "$name" 2>/dev/null || true)"
+    dbg "partition $name size=$size fstype=${fs:-none}" >&2
+    [[ "$fs" =~ ^(ext4|xfs|btrfs)$ ]] || continue
+    if (( size > best_size )); then best="$name"; best_size="$size"; fi
+  done < <(lsblk -lnbpo NAME,TYPE,SIZE "$dev")
+  echo "$best"
+}
+
 # Pick a partition with a Linux fs, prefer the largest
 sudo udevadm settle || true
+sudo partprobe "$NBD_DEV" >/dev/null 2>&1 || true
+sudo partx -u "$NBD_DEV"   >/dev/null 2>&1 || true
 PART=""
 for i in {1..60}; do
-  sudo partprobe "$NBD_DEV" >/dev/null 2>&1 || true
-  sudo partx -u "$NBD_DEV"   >/dev/null 2>&1 || true
   dbg "pass $i partitions:"
-  lsblk -lnpo NAME,TYPE,FSTYPE,SIZE "$NBD_DEV" || true
-  PART="$(lsblk -lnpo NAME,FSTYPE,SIZE "$NBD_DEV" | awk '/(ext4|xfs|btrfs)/{print $1, $3}' | sort -k2 -h | tail -1 | awk '{print $1}')"
+  PART="$(find_linux_partition "$NBD_DEV")"
   [[ -n "$PART" ]] && break
   sleep 0.1
 done

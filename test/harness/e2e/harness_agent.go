@@ -50,6 +50,25 @@ func vmShellCommandArgs(command string) []string {
 	return []string{"bash -lc " + shellQuote(command)}
 }
 
+// vmRootScriptArgs returns RunSSH arguments that run a whole script as root.
+// ssh joins its arguments with spaces and the remote login shell parses the
+// result, so an unquoted script would run only its first word under sudo and
+// everything after the first ";" as the unprivileged SSH user.
+func vmRootScriptArgs(script string) []string {
+	return []string{"sudo bash -c " + shellQuote(script)}
+}
+
+// vmSnapshotResetScript refreshes the guest state that a snapshot revert rolls
+// back: the clock, the entropy pool (seeded from stdin) and any stale CSR. It
+// runs every step and fails if any of them failed.
+func vmSnapshotResetScript(hostTime time.Time) string {
+	return fmt.Sprintf("rc=0; date -u -s '%s' || rc=1; dd of=/dev/urandom bs=512 count=1 || rc=1; rm -f /var/lib/flightctl/certs/agent.csr || rc=1; exit $rc",
+		hostTime.UTC().Format("2006-01-02T15:04:05"))
+}
+
+// startAgentScript starts the agent; its exit status is that of the start.
+const startAgentScript = "systemctl daemon-reload; systemctl reset-failed flightctl-agent; systemctl start flightctl-agent"
+
 // RunScriptOnVM executes a bash script on the VM without relying on direct shell quoting
 // of the full script body.
 func (h *Harness) RunScriptOnVM(script string) (*bytes.Buffer, error) {

@@ -282,7 +282,9 @@ var nonTemplatedFullDeviceSpec = v1beta1.DeviceSpec{
 	Applications: &[]v1beta1.ApplicationProviderSpec{nonTemplatedFullContainerApp, nonTemplatedFullQuadletApp, nonTemplatedFullInlineApp},
 }
 
-var _ = Describe("Template variables in the device configuration", func() {
+// Serial: the specs create fleets with the same fixed selectors, so running two
+// at once would make each device match two fleets and leave it without an owner.
+var _ = Describe("Template variables in the device configuration", Serial, func() {
 	var (
 		harness      *e2e.Harness
 		deviceId     string
