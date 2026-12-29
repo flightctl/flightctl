@@ -1479,6 +1479,13 @@ func Load(cfgFile string) (*Config, error) {
 	return c, nil
 }
 
+// ApplyEnvVarOverrides applies environment variable overrides to a configuration
+// loaded outside the usual Config.Load path, such as the Kubernetes restore
+// deployer's ConfigMap-backed configuration.
+func ApplyEnvVarOverrides(c *Config) {
+	applyEnvVarOverrides(c)
+}
+
 func applyEnvVarOverrides(c *Config) {
 	if kvPass := os.Getenv("KV_PASSWORD"); kvPass != "" {
 		c.KV.Password = api.SecureString(kvPass)
