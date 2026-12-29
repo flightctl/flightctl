@@ -53,6 +53,9 @@ func (c *InstanceReportingConfig) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(raw.ReportInterval, &interval); err != nil {
 		c.ReportInterval = 0
 		c.reportIntervalErr = err
+		// Keep the rest of the service configuration loadable. The reporter
+		// surfaces this error through InstanceReportingConfig.Validate and
+		// disables reporting while local operation continues.
 		return nil
 	}
 	c.ReportInterval = interval

@@ -125,7 +125,10 @@ func TestInstanceReportingConfigValidate(t *testing.T) {
 func TestValidateDoesNotFailForInvalidInstanceReporting(t *testing.T) {
 	cfg := NewDefault()
 	cfg.InstanceReporting = &InstanceReportingConfig{Enabled: true}
+	// The reporter validates its own configuration and disables reporting
+	// without failing the rest of the service.
 	require.NoError(t, Validate(cfg))
+	require.Error(t, cfg.InstanceReporting.Validate())
 }
 
 func TestLoadWithMalformedInstanceReportingInterval(t *testing.T) {
@@ -136,6 +139,7 @@ func TestLoadWithMalformedInstanceReportingInterval(t *testing.T) {
 	cfg, err := Load(path)
 	require.NoError(t, err)
 	require.NotNil(t, cfg.InstanceReporting)
+	require.Error(t, cfg.InstanceReporting.reportIntervalErr)
 	require.ErrorContains(t, cfg.InstanceReporting.Validate(), "reportInterval")
 }
 
