@@ -27,7 +27,12 @@ $(shell rm -f $(QCOW2_DISK) $(E2E_AGENT_IMAGES_SENTINEL))
 endif
 endif
 
+# CI shards download the disk, and use it before the agent image bundle arrives.
+# Without this rule make neither waits for the bundle nor builds the images, and
+# a missing disk is an error.
+ifneq ($(E2E_QCOW2_PREBUILT),true)
 bin/output/qcow2/disk.qcow2: $(E2E_AGENT_IMAGES_SENTINEL)
+endif
 
 ifeq ($(AGENT_OS_ID),fedora-bootc)
 # Fedora onboarding flavor: the onboarding suite (GINKGO_LABEL_FILTER=onboarding)
