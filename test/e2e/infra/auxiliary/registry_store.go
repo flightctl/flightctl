@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/opencontainers/go-digest"
@@ -43,7 +44,11 @@ func (r *Registry) localStore(ctx context.Context) registryStore {
 		return ""
 	}
 	info, err := r.container.Inspect(ctx)
-	if err != nil || info == nil {
+	if err != nil {
+		logrus.Warnf("Could not inspect the registry container for local storage: %v", err)
+		return ""
+	}
+	if info == nil {
 		return ""
 	}
 	for _, mount := range info.Mounts {
@@ -52,9 +57,12 @@ func (r *Registry) localStore(ctx context.Context) registryStore {
 		}
 		probe, err := os.MkdirTemp(mount.Source, ".probe-")
 		if err != nil {
+			logrus.Warnf("Registry storage %s is not writable: %v", mount.Source, err)
 			return ""
 		}
-		_ = os.Remove(probe)
+		if err := os.Remove(probe); err != nil {
+			logrus.Warnf("Could not remove registry storage probe %s: %v", probe, err)
+		}
 		return registryStore(mount.Source)
 	}
 	return ""
@@ -277,11 +285,19 @@ func (s *Services) importOCIBundle(ctx context.Context, bundlePath string) bool 
 	return true
 }
 
+var ociTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+
 func splitRepositoryTag(ref string) (string, string, error) {
 	path := repositoryPath(ref)
 	i := strings.LastIndex(path, ":")
 	if i <= 0 || i == len(path)-1 || !filepath.IsLocal(path) {
 		return "", "", fmt.Errorf("invalid image reference %q", ref)
 	}
-	return path[:i], path[i+1:], nil
+	tag := path[i+1:]
+	// The tag becomes a directory name in the registry storage, so accept only
+	// the OCI tag grammar and reject path separators and traversal.
+	if !ociTagPattern.MatchString(tag) {
+		return "", "", fmt.Errorf("invalid image reference %q", ref)
+	}
+	return path[:i], tag, nil
 }

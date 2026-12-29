@@ -604,10 +604,18 @@ func (v *VMInLibvirt) removeMemoryFiles() {
 		dirs[filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))] = struct{}{}
 	}
 	for dir := range dirs {
-		_ = os.Remove(filepath.Join(dir, v.TestVM.VMName+".mem"))
-		matches, _ := filepath.Glob(filepath.Join(dir, v.TestVM.VMName+"-*.mem"))
+		if err := os.Remove(filepath.Join(dir, v.TestVM.VMName+".mem")); err != nil && !os.IsNotExist(err) {
+			logrus.Warnf("Could not remove VM memory image in %s: %v", dir, err)
+		}
+		matches, err := filepath.Glob(filepath.Join(dir, v.TestVM.VMName+"-*.mem"))
+		if err != nil {
+			// The pattern is derived from the VM name; skip malformed patterns.
+			continue
+		}
 		for _, match := range matches {
-			_ = os.Remove(match)
+			if err := os.Remove(match); err != nil && !os.IsNotExist(err) {
+				logrus.Warnf("Could not remove VM memory image %s: %v", match, err)
+			}
 		}
 	}
 }

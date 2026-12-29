@@ -265,6 +265,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		_, err = harness.VM.RunSSH([]string{"sudo", "chown", "-R", customAppUser + ":" + customAppUser, customHome + "/.config", customHome + "/.local"}, nil)
 		Expect(err).ToNot(HaveOccurred(), "chown .config/.local for %s", customAppUser)
 		DeferCleanup(func() {
+			// Best-effort cleanup; the user may already be gone.
 			_, _ = harness.VM.RunSSH([]string{"sudo", "loginctl", "disable-linger", customAppUser}, nil)
 			_, _ = harness.VM.RunSSH([]string{"sudo", "userdel", "-r", customAppUser}, nil)
 		})
@@ -345,6 +346,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		_, err = harness.VM.RunSSH([]string{"sudo", "useradd", "--no-create-home", userNoHome87846}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		DeferCleanup(func() {
+			// Best-effort cleanup; the user may already be gone.
 			_, _ = harness.VM.RunSSH([]string{"sudo", "userdel", userNoHome87846}, nil)
 		})
 		specNoHome, err := e2e.NewQuadletInlineSpec(rootlessAppOCP87846PrivPort, userNoHome87846, []string{"app.container"}, []string{rootlessAlpineContainerContent(rootlessAlpineImage)})
@@ -421,6 +423,7 @@ var _ = Describe("Rootless applications", Label("rootless"), func() {
 		_, err = harness.VM.RunSSH([]string{"sudo", "chown", "-R", userNoLinger87846 + ":" + userNoLinger87846, noLingerHome + "/.config", noLingerHome + "/.local"}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		DeferCleanup(func() {
+			// Best-effort cleanup; the user may already be gone.
 			_, _ = harness.VM.RunSSH([]string{"sudo", "userdel", "-r", userNoLinger87846}, nil)
 		})
 		specNoLinger, err := e2e.NewQuadletInlineSpec(rootlessAppOCP87846PrivPort, userNoLinger87846, []string{"app.container"}, []string{rootlessAlpineContainerContent(rootlessAlpineImage)})
