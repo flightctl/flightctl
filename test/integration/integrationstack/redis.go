@@ -239,10 +239,19 @@ func restartRedis(ctx context.Context, server endpoint, globalPassword string) (
 	defer cancel()
 	client := redisManagerClient(server, globalPassword)
 
-	previous, err := redisRunID(ctx, client)
-	if err != nil {
-		_ = client.Close()
-		return nil, err
+	var previous string
+	var err error
+	for {
+		previous, err = redisRunID(ctx, client)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			_ = client.Close()
+			return nil, errors.Join(ctx.Err(), err)
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 	// The server ends the connection instead of replying. The new run ID proves that it restarted.
 	_ = client.ShutdownNoSave(ctx).Err()

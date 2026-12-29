@@ -112,18 +112,14 @@ run-integration-test:
 	$(ENV_TRACE_FLAGS) $(MAKE) _integration_test
 
 BIN_PREFLIGHT := $(ROOT_DIR)/bin/preflight
+PREFLIGHT_SHA256 := $(ROOT_DIR)/bin/preflight.sha256
 
 # Let go build decide what is stale. A hand-maintained source list cannot cover every package the
 # preflight binary imports, and a cached go build is cheap.
 .PHONY: build-integration-preflight
 build-integration-preflight:
 	@mkdir -p "$(ROOT_DIR)/bin"
-	cd "$(ROOT_DIR)" && go build -o "$(BIN_PREFLIGHT)" ./test/integration/preflight
-
-# Teardown must not need a build: a compile error elsewhere must not leave containers running.
-$(BIN_PREFLIGHT):
-	@mkdir -p "$(ROOT_DIR)/bin"
-	cd "$(ROOT_DIR)" && go build -o "$@" ./test/integration/preflight
+	cd "$(ROOT_DIR)" && go build -o "$(BIN_PREFLIGHT)" ./test/integration/preflight && sha256sum "bin/preflight" > "$(PREFLIGHT_SHA256)"
 
 # Start integration testcontainers (Postgres, Alertmanager, Redis) and run migrations.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
@@ -131,9 +127,16 @@ start-integration-services: build-integration-preflight
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" start
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" migrate
 
-# Stop integration testcontainers.
-stop-integration-services: $(BIN_PREFLIGHT)
-	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true
+# Stop integration testcontainers. A binary left by an older revision may not support
+# FLIGHTCTL_INTEGRATION_STACK_NAME and could stop another checkout's stack. Use it only when its
+# checksum matches a build made with stack-name support; otherwise build one, and never run an
+# unverified binary if that build fails.
+stop-integration-services:
+	@if [ -f "$(PREFLIGHT_SHA256)" ] && (cd "$(ROOT_DIR)" && sha256sum -c "bin/preflight.sha256" >/dev/null 2>&1); then \
+		cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true; \
+	else \
+		$(MAKE) -C "$(ROOT_DIR)" build-integration-preflight && cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true; \
+	fi
 
 integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass
 integration-test: export FLIGHTCTL_POSTGRESQL_MASTER_PASSWORD=adminpass
