@@ -227,7 +227,9 @@ func osManagerForPull(logger *log.PrefixLogger, resolver dependency.PullConfigRe
 	case !tc.authored:
 		gomock.InOrder(
 			bootc.EXPECT().Switch(gomock.Any(), desired.Os.Image).Do(func(context.Context, string) { status.Status.Staged = staged }),
-			bootc.EXPECT().Apply(gomock.Any()),
+			// AfterUpdate records the staged full image, so Reboot boots it
+			// directly instead of applying the image again.
+			bootc.EXPECT().RebootStaged(gomock.Any()),
 		)
 	}
 	caps := osprovider.Capabilities{DeltaEligible: tc.deltaTag != "", BootcVersion: "bootc 1.15.0"}
