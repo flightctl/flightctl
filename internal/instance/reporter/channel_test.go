@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -91,6 +92,37 @@ func TestRunStopsOnUnsupportedVersion(t *testing.T) {
 	_, state := store.snapshot()
 	require.NotNil(t, state)
 	require.Equal(t, domain.ParentConnectionStateDisconnected, state.State)
+	require.Equal(t, "UnsupportedVersion", state.LastErrorReason)
+	require.Contains(t, state.LastErrorMessage, "v2")
+}
+
+func TestRunStopsWhenHelloSendReturnsUnsupportedVersion(t *testing.T) {
+	unsupported := &instancev1.UnsupportedVersion{
+		RequestedVersion:  "v1",
+		SupportedVersions: []string{"v2"},
+	}
+	st := status.New(codes.Unimplemented, "unsupported instance API version")
+	withDetails, err := st.WithDetails(protoadapt.MessageV1Of(unsupported))
+	require.NoError(t, err)
+
+	identity, _ := newIdentityWithCertificate(t)
+	store := &channelStore{identity: identity}
+	stream := newFakeChannelStream()
+	stream.sendErr = io.EOF
+	stream.recvErr = withDetails.Err()
+	client := &channelClient{
+		openChannel: func(ctx context.Context) (instancev1.InstanceService_InstanceChannelClient, error) {
+			stream.ctx = ctx
+			return stream, nil
+		},
+	}
+	r := newChannelReporter(t, store, client, clocktesting.NewFakeClock(time.Now()))
+
+	err = r.Run(context.Background())
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrUnsupportedVersion))
+	_, state := store.snapshot()
+	require.NotNil(t, state)
 	require.Equal(t, "UnsupportedVersion", state.LastErrorReason)
 	require.Contains(t, state.LastErrorMessage, "v2")
 }
@@ -700,6 +732,8 @@ type fakeChannelStream struct {
 	skipWelcome  bool
 	skipAck      bool
 	blockSend    bool
+	sendErr      error
+	recvErr      error
 	sendReturned chan struct{}
 	onSend       func(msg *instancev1.InstanceChannelMessage)
 }
@@ -713,6 +747,9 @@ func newFakeChannelStream() *fakeChannelStream {
 }
 
 func (f *fakeChannelStream) Send(msg *instancev1.InstanceChannelMessage) error {
+	if f.sendErr != nil {
+		return f.sendErr
+	}
 	if f.blockSend {
 		<-f.ctx.Done()
 		if f.sendReturned != nil {
@@ -745,6 +782,9 @@ func (f *fakeChannelStream) Send(msg *instancev1.InstanceChannelMessage) error {
 }
 
 func (f *fakeChannelStream) Recv() (*instancev1.InstanceChannelMessage, error) {
+	if f.recvErr != nil {
+		return nil, f.recvErr
+	}
 	select {
 	case msg := <-f.recv:
 		return msg, nil

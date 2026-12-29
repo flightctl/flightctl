@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
@@ -286,6 +287,14 @@ func (r *Reporter) openChannel(ctx, streamCtx context.Context, streamCancel cont
 	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: hello},
 	}); err != nil {
+		// When the parent rejects the stream before reading Hello, Send can
+		// return io.EOF. Recv then returns the actual RPC status, which is
+		// needed to distinguish terminal rejections from retryable failures.
+		if errors.Is(err, io.EOF) {
+			if _, recvErr := stream.Recv(); recvErr != nil {
+				err = recvErr
+			}
+		}
 		r.closeClient(client)
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
