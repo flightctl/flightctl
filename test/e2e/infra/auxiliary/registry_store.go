@@ -83,8 +83,11 @@ func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) (
 	if err != nil {
 		return nil, err
 	}
-	// The bundle is read-only; a close error does not affect the import.
-	defer func() { _ = bundle.Close() }()
+	defer func() {
+		if err := bundle.Close(); err != nil {
+			logrus.Warnf("Failed to close bundle %s: %v", bundlePath, err)
+		}
+	}()
 
 	blobs := map[digest.Digest]*io.SectionReader{}
 	var refsFile, indexFile []byte
