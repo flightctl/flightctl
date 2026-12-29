@@ -19,7 +19,10 @@ kubectl patch configmap coredns -n kube-system --type=merge \
 
 # 2. Restart in-cluster CoreDNS so it loads the new config
 kubectl rollout restart deploy/coredns -n kube-system
-kubectl rollout status deploy/coredns -n kube-system --timeout=60s
+# A loaded runner can take well over a minute to roll the two CoreDNS pods.
+# The rollout returns as soon as it is ready, so a generous timeout only
+# affects the failure case.
+kubectl rollout status deploy/coredns -n kube-system --timeout=180s
 
 # 3. Download the standalone CoreDNS binary for the host
 COREDNS_VERSION="1.14.7"
@@ -54,20 +57,24 @@ nip.io:53 {
 }
 COREFILE_EOF
 
-# 5. Start host CoreDNS in background
+# 5. Start host CoreDNS in background. It must not inherit the output of this
+#    script: a CI step only ends when everything that holds its output is gone,
+#    or after a grace period of 5 seconds.
 cd "${COREDNS_DIR}"
-sudo ./coredns -conf Corefile &
+sudo ./coredns -conf Corefile > coredns.log 2>&1 &
 COREDNS_PID=$!
 echo "Host CoreDNS started (PID ${COREDNS_PID})"
 sleep 2
 if ! sudo kill -0 "${COREDNS_PID}" 2>/dev/null; then
     echo "ERROR: Host CoreDNS exited unexpectedly" >&2
+    cat coredns.log >&2
     exit 1
 fi
 
 # 6. Point /etc/resolv.conf at the host CoreDNS (127.0.0.1)
-sudo rm -f /etc/resolv.conf
-echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+#    in one step, because other setup may be downloading at the same time.
+echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf.new
+sudo mv -f /etc/resolv.conf.new /etc/resolv.conf
 
 # 7. Spot-check: verify nip.io resolves via the host CoreDNS
 getent hosts "api.${IP}.nip.io" || { echo "ERROR: api.${IP}.nip.io did not resolve" >&2; exit 1; }

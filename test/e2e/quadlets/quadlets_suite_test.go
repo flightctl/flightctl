@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/login"
@@ -29,7 +30,7 @@ func TestQuadlets(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 	auxFuture.Wait()
@@ -40,7 +41,7 @@ var _ = BeforeEach(func() {
 	harness := e2e.GetWorkerHarness()
 	suiteCtx := e2e.GetWorkerContext()
 
-	_, err := login.LoginToAPIWithToken(harness)
+	err := login.EnsureLoggedIn(harness)
 	Expect(err).ToNot(HaveOccurred())
 
 	GinkgoWriter.Printf("🔄 [BeforeEach] Worker %d: Setting up quadlet test with VM from pool\n", workerID)

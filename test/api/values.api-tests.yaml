@@ -1,7 +1,10 @@
+cliArtifacts:
+  enabled: false
+
 api:
   rateLimit:
     requests: 10000
     window: "1m"
     authRequests: 10000
     authWindow: "1m"
-  renderedSpecPollTimeout: "30s"
+  renderedSpecPollTimeout: "5s"

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -1417,17 +1418,73 @@ func (h *Harness) RunUDPProbeOnDeviceLocalPort(port int) (string, error) {
 	return reply, nil
 }
 
-// RebootVMAndWaitForSSH triggers a reboot on the VM and waits for SSH to become ready again.
+// RebootVMAndWaitForSSH triggers a reboot on the VM and waits for SSH to become
+// ready again. It watches the guest boot ID instead of sleeping for a fixed
+// interval: a blind sleep either wastes time or, worse, can accept SSH from the
+// pre-reboot boot. waitInterval and maxAttempts bound the total wait.
 func (h *Harness) RebootVMAndWaitForSSH(waitInterval time.Duration, maxAttempts int) error {
-	_, _ = h.VM.RunSSH([]string{"sudo", "reboot"}, nil)
-	var sshErr error
-	for attempt := range maxAttempts {
-		_ = attempt
+	const bootIDProbeTimeout = 10 * time.Second
+	readBootID := func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), bootIDProbeTimeout)
+		defer cancel()
+		out, err := h.VM.RunSSHContext(ctx, []string{"cat", "/proc/sys/kernel/random/boot_id"}, nil)
+		if err != nil {
+			logrus.Debugf("Failed to read boot ID: %v", err)
+			return ""
+		}
+		return strings.TrimSpace(out.String())
+	}
+	reboot := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), bootIDProbeTimeout)
+		defer cancel()
+		// The reboot drops the SSH connection, so the command error is expected.
+		_, _ = h.VM.RunSSHContext(ctx, []string{"sudo", "reboot"}, nil)
+	}
+
+	oldBootID := readBootID()
+	reboot()
+
+	timeout := waitInterval * time.Duration(maxAttempts)
+	if timeout <= 0 {
+		timeout = 75 * time.Second
+	}
+	// If the pre-reboot boot ID could not be read, fall back to the historical
+	// fixed-wait behavior rather than treating the first readable boot ID as
+	// proof that a reboot happened.
+	if oldBootID == "" {
 		time.Sleep(waitInterval)
-		sshErr = h.VM.WaitForSSHToBeReady()
-		if sshErr == nil {
+		if err := h.VM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH did not become ready after reboot: %w", err)
+		}
+		return nil
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		newBootID := readBootID()
+		if newBootID == "" || newBootID == oldBootID {
+			continue
+		}
+		if err := h.VM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH did not become ready after reboot: %w", err)
+		}
+		return nil
+	}
+
+	// Slow or nested boots can take longer than the boot-ID polling budget.
+	// Keep polling until SSH's full budget runs out, then confirm the boot ID
+	// actually changed so a failed reboot is not masked.
+	const sshRebootBudget = 180 * time.Second
+	sshDeadline := time.Now().Add(sshRebootBudget)
+	for time.Now().Before(sshDeadline) {
+		if err := h.VM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH did not become ready after reboot: %w", err)
+		}
+		newBootID := readBootID()
+		if newBootID != "" && newBootID != oldBootID {
 			return nil
 		}
+		time.Sleep(2 * time.Second)
 	}
-	return fmt.Errorf("SSH did not become ready after reboot within %d attempts: %w", maxAttempts, sshErr)
+	return fmt.Errorf("VM did not reboot within %s", timeout+sshRebootBudget)
 }

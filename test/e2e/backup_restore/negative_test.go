@@ -118,13 +118,13 @@ var _ = Describe("External database backup and restore", Label("backup-restore")
 		By("Verifying all services were restarted after restore")
 		Eventually(func() error {
 			return br.VerifyAllServicesRunning()
-		}, testutil.TIMEOUT_5M, testutil.POLLING).Should(Succeed(), "all services must be running after restore")
+		}, testutil.TIMEOUT_5M, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "all services must be running after restore")
 
 		By("Verifying API is responsive after restore")
 		Eventually(func() error {
 			_, loginErr := login.LoginToAPIWithToken(harness)
 			return loginErr
-		}, testutil.DURATION_TIMEOUT, testutil.POLLING).Should(Succeed(), "API should be responsive after restore")
+		}, testutil.DURATION_TIMEOUT, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "API should be responsive after restore")
 	})
 })
 

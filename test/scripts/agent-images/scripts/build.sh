@@ -28,6 +28,27 @@ SOURCE_GIT_TREE_STATE="${SOURCE_GIT_TREE_STATE:-$(current_tree_state)}"
 SOURCE_GIT_COMMIT="${SOURCE_GIT_COMMIT:-$( (cd "${ROOT_DIR}" && git rev-parse "HEAD^{commit}" 2>/dev/null || echo "unknown") | cut -c1-9)}"
 TAG="${TAG:-$SOURCE_GIT_TAG}"
 
+# Buildah versions before 1.39 key RUN --mount=type=bind cache entries on the
+# instruction text only, not the mounted file contents. Hash the files the
+# Containerfile reads from the project-bin context and COPY that hash into the
+# image so the parent layer changes whenever an RPM/CA/config changes.
+build_context_hash() {
+  local rel
+  {
+    for rel in "${RPM_DIR:-rpm}" "${TRUST_CA_FROM:-}" "${AGENT_CONFIG_FROM:-}" "${AGENT_CERTS_FROM:-}"; do
+      [ -n "${rel}" ] || continue
+      case "${rel}" in
+        /*|*..*) continue ;;
+      esac
+      if [ -e "${ROOT_DIR}/bin/${rel}" ]; then
+        (cd "${ROOT_DIR}/bin" && find "${rel}" -type f -print0 | sort -z | xargs -0 -r sha256sum)
+      fi
+    done
+    printf 'copr=%s/%s\ndistro=%s\nrhem=%s\n' \
+      "${RPM_COPR_REPO:-}" "${RPM_COPR_PACKAGE:-}" "${DISTRO:-}" "${RHEM:-}"
+  } | sha256sum | awk '{print $1}'
+}
+
 PODMAN_LOG_LEVEL="${PODMAN_LOG_LEVEL:-info}"
 PODMAN_BUILD_EXTRA_FLAGS="${PODMAN_BUILD_EXTRA_FLAGS:-}"
 CACHE_MODE="${CACHE_MODE:-use}"          # use | disable | populate
@@ -36,6 +57,7 @@ CACHE_TTL="${CACHE_TTL:-168h}"           # 7 days
 JOBS="${JOBS:-$(command -v nproc >/dev/null && nproc || echo 1)}"
 
 # CLI args
+BUILD_PREBASE=false
 BUILD_BASE=false
 BUILD_VARIANTS=false
 BUILD_APPS=false
@@ -47,6 +69,10 @@ fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --prebase)
+      BUILD_PREBASE=true
+      shift
+      ;;
     --base)
       BUILD_BASE=true
       shift
@@ -76,7 +102,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--base] [--variants] [--apps] [--jobs N] [--cache use|disable|populate]" >&2
+      echo "Usage: $0 [--prebase] [--base] [--variants] [--apps] [--jobs N] [--cache use|disable|populate]" >&2
       exit 1
       ;;
   esac
@@ -91,7 +117,9 @@ case "${CACHE_MODE}" in
     CACHE_FLAGS=(--layers --cache-from "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
     ;;
   populate)
-    CACHE_FLAGS=(--layers --cache-to "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
+    # Read existing layers while refreshing them, so main warms the cache for
+    # PRs without paying a fully cold build itself.
+    CACHE_FLAGS=(--layers --cache-from "${CACHE_IMAGE_REPO}" --cache-to "${CACHE_IMAGE_REPO}" --cache-ttl "${CACHE_TTL}")
     ;;
   disable)
     CACHE_FLAGS=()
@@ -99,6 +127,7 @@ case "${CACHE_MODE}" in
 esac
 
 echo "Build configuration:"
+echo "  BUILD_PREBASE: ${BUILD_PREBASE}"
 echo "  BUILD_BASE: ${BUILD_BASE}"
 echo "  BUILD_VARIANTS: ${BUILD_VARIANTS}"
 echo "  BUILD_APPS: ${BUILD_APPS}"
@@ -172,19 +201,40 @@ if [ -n "${EXCLUDE_VARIANTS:-}" ]; then
 fi
 echo "  Variants to build: ${variants_list:-none}"
 
+  # Flags that decide whether a later --base build reuses the --prebase layers.
+  BASE_BUILD_FLAGS=(
+    --build-context "project-bin=${ROOT_DIR}/bin"
+    --build-context "variant-context=${BASE_DIR}/base"
+    --build-arg SOURCE_GIT_TAG="${SOURCE_GIT_TAG}"
+    --build-arg SOURCE_GIT_TREE_STATE="${SOURCE_GIT_TREE_STATE}"
+    --build-arg SOURCE_GIT_COMMIT="${SOURCE_GIT_COMMIT}"
+    -f "${CONTAINERFILE_DIR}/Containerfile"
+  )
+
+  # The prebase stage does not use the flightctl RPMs, so CI can fill the layer
+  # cache with it while they are still being built.
+  if [ "${BUILD_PREBASE}" = "true" ]; then
+    echo -e "\033[32m[${OS_ID}] Building the RPM-independent base layers\033[m"
+    "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
+      "${CACHE_FLAGS[@]}" \
+      "${BASE_BUILD_FLAGS[@]}" \
+      --target prebase \
+      "${BASE_DIR}"
+  fi
+
   if [ "${BUILD_BASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building base ${base_img_canonical}\033[m"
 
-    podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
+    build_context_hash > "${ROOT_DIR}/bin/.build-context.hash"
+    if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+      # Best-effort ownership fix for rootless builds.
+      chown "${SUDO_UID}:${SUDO_GID}" "${ROOT_DIR}/bin/.build-context.hash" || true
+    fi
+
+    "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
-      --log-level "${PODMAN_LOG_LEVEL}" \
-      --build-context "project-bin=${ROOT_DIR}/bin" \
-      --build-context "variant-context=${BASE_DIR}/base"\
-      --build-arg SOURCE_GIT_TAG="${SOURCE_GIT_TAG}" \
-      --build-arg SOURCE_GIT_TREE_STATE="${SOURCE_GIT_TREE_STATE}" \
-      --build-arg SOURCE_GIT_COMMIT="${SOURCE_GIT_COMMIT}" \
+      "${BASE_BUILD_FLAGS[@]}" \
       --label "io.flightctl.e2e.component=device" \
-      -f "${CONTAINERFILE_DIR}/Containerfile" \
       -t "${base_img_canonical}" \
       -t "${base_img_plain}" \
       -t "${base_img_os}" \
@@ -228,7 +278,7 @@ echo "  Variants to build: ${variants_list:-none}"
       v_img_ver="${IMAGE_REPO}:{}-'"${TAG}"'"; \
       prefix() { while IFS= read -r line; do printf "[%s]\t%s\n" "$v_img_canonical" "$line"; done; }; \
       printf "\033[32m['"${OS_ID}"'] Building variant %s\033[m\n" "$v_img_canonical" | prefix; \
-      podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' '"${CACHE_FLAGS_JOINED}"' \
+      "${ROOT_DIR}/hack/retry_transient_build.sh" podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' '"${CACHE_FLAGS_JOINED}"' \
         --build-context "project-root='"${ROOT_DIR}"'" \
         --build-context "variant-context='"${BASE_DIR}"'/variants/{}" \
         --build-context "common='"${BASE_DIR}"'/common" \

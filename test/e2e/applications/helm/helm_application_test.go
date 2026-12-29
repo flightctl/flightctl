@@ -28,7 +28,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 
 	BeforeEach(func() {
 		harness = e2e.GetWorkerHarness()
-		services = auxiliary.Get(harness.GetTestContext())
+		services = auxSvcs
 		deviceId, _ = harness.EnrollAndWaitForOnlineStatus()
 
 		registryEndpoint := fmt.Sprintf("%s:%s", services.Registry.Host, services.Registry.Port)
@@ -62,9 +62,9 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify application reaches Running status")
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Update to different helm chart version")
@@ -75,7 +75,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 			GinkgoWriter.Printf("Application %s updated to version %s\n", helmAppName, testAppChartV2)
 
@@ -91,7 +91,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 			harness.WaitForNoApplications(deviceId)
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusNoApplications)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusNoApplications)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify no pods are running in the namespace")
@@ -135,13 +135,13 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify all applications reach Running status")
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 			Expect(err).ToNot(HaveOccurred())
 
 			response, err := harness.GetDeviceWithStatusSystem(deviceId)
@@ -160,7 +160,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			err = harness.WaitForDeviceNewRenderedVersion(deviceId, nextRenderedVersion)
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 			response, err = harness.GetDeviceWithStatusSystem(deviceId)
 			Expect(err).ToNot(HaveOccurred())
@@ -179,7 +179,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			harness.WaitForNoApplications(deviceId)
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusNoApplications)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusNoApplications)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Update fleet with container application with runAs=flightctl (rootless)")
@@ -197,7 +197,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify rootless container application reaches Running status")
-			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			response, err = harness.GetDeviceWithStatusSystem(deviceId)
@@ -218,7 +218,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			harness.WaitForNoApplications(deviceId)
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusNoApplications)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusNoApplications)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify no resources are left")
@@ -232,7 +232,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 					return false
 				}
 				return !strings.Contains(names, quadletAppName) && !strings.Contains(names, containerAppName)
-			}, util.TIMEOUT, util.POLLING).Should(BeTrue(), "quadlet and container apps should be removed")
+			}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(BeTrue(), "quadlet and container apps should be removed")
 		})
 
 		It("should report degraded application status when pods are unavailable", Label("87531", "sanity", "agent", "slow"), func() {
@@ -303,7 +303,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Verify application reaches error status after pods crash")
-			err = harness.WaitForApplicationSummary(deviceId, util.DURATION_TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusError)
+			err = harness.WaitForApplicationSummary(deviceId, util.DURATION_TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusError)
 			Expect(err).ToNot(HaveOccurred())
 			GinkgoWriter.Printf("Application %s is in Error state due to all pods failing\n", helmAppName)
 
@@ -313,7 +313,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 			harness.WaitForNoApplications(deviceId)
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusNoApplications)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusNoApplications)
 			Expect(err).ToNot(HaveOccurred())
 		})
 
@@ -415,11 +415,11 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			// UpdateDeviceAndWaitForVersion only waits for the rendered version, so establish the
 			// Running baseline explicitly; otherwise the checks below cannot prove the apps survived
 			// the outage rather than simply having never started.
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Disable connectivity to the registry and verify running applications keep using prefetched images")
@@ -440,11 +440,11 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 
 			// Already-running workloads must stay healthy while the registry is unreachable: they
 			// run from images the agent prefetched, so a registry outage alone must not degrade them.
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			// Restore connectivity before recreating the quadlet in rootless mode. Recreating a quadlet
@@ -463,13 +463,13 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Ensure all applications are running")
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
-			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 			Expect(err).ToNot(HaveOccurred())
 		})
 		It("runAs flightctl application with auth can be deployed to a device", Label("88004", "sanity", "agent", "slow"), func() {
@@ -487,7 +487,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Deploy a rootful quadlet app")
@@ -502,7 +502,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Deploy a rootless quadlet app")
@@ -516,7 +516,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, quadletAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 		})
 		It("Helm application images can be pruned", Label("88005", "agent", "slow"), func() {
@@ -545,7 +545,7 @@ image-pruning:
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)
+			err = harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Remove the helm app")
@@ -564,7 +564,7 @@ image-pruning:
 					return fmt.Errorf("helm charts directory not empty: %s", chartsOut.String())
 				}
 				return nil
-			}, util.TIMEOUT, util.POLLING).Should(Succeed())
+			}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 
 			By("Verify no pods are running in the namespace")
 			err = harness.WaitForNoPodsInNamespace(helmAppNamespace, util.TIMEOUT)

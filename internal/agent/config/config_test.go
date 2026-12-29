@@ -610,6 +610,16 @@ system-info-periodic:
 		require.Equal(util.Duration(30*time.Second), result)
 	})
 
+	t.Run("When status updates are faster than the system-info floor it should keep system-info at the floor", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.StatusUpdateInterval = MinSyncInterval
+
+		result := cfg.SystemInfoCollectionInterval()
+		require.Equal(MinSystemInfoPeriodicInterval, result)
+	})
+
 	t.Run("When system-info-periodic interval is below the minimum it should fail validation", func(t *testing.T) {
 		require := require.New(t)
 
@@ -626,6 +636,43 @@ system-info-periodic:
 		cfg.SystemInfoPeriodic.Interval = util.Duration(-time.Minute)
 		err := cfg.validateSyncIntervals()
 		require.ErrorContains(err, "minimum system info periodic interval is 2s have -1m0s")
+	})
+
+	t.Run("When spec fetch error backoff is below the auxiliary floor it should fail validation", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.SpecFetchErrorBaseDelay = MinSyncInterval
+		err := cfg.validateSyncIntervals()
+		require.ErrorContains(err, "minimum spec fetch error base delay is 2s have 500ms")
+	})
+
+	t.Run("When enrollment verify interval is below the auxiliary floor it should fail validation", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.EnrollmentVerifyInterval = MinSyncInterval
+		err := cfg.validateSyncIntervals()
+		require.ErrorContains(err, "minimum enrollment verify interval is 2s have 500ms")
+	})
+
+	t.Run("When enrollment verify cap is below the auxiliary floor it should fail validation", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.EnrollmentVerifyCap = MinSyncInterval
+		err := cfg.validateSyncIntervals()
+		require.ErrorContains(err, "minimum enrollment verify cap is 2s have 500ms")
+	})
+
+	t.Run("When auxiliary intervals are at their floor they should pass validation", func(t *testing.T) {
+		require := require.New(t)
+
+		cfg := NewDefault()
+		cfg.SpecFetchErrorBaseDelay = MinAuxiliaryInterval
+		cfg.EnrollmentVerifyInterval = MinAuxiliaryInterval
+		cfg.EnrollmentVerifyCap = MinAuxiliaryInterval
+		require.NoError(cfg.validateSyncIntervals())
 	})
 
 	t.Run("When system-info-periodic interval is zero no validation should occur", func(t *testing.T) {

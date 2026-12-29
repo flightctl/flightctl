@@ -23,24 +23,28 @@ func TestParametrisableTemplates(t *testing.T) {
 	RunSpecs(t, "ParametrisableTemplates E2E Suite")
 }
 
-var _ = BeforeSuite(func() {
+var _ = SynchronizedBeforeSuite(func() []byte {
 	ctx := context.Background()
-	auxFuture := e2e.StartAuxServicesAsync(ctx)
+	_, err := auxiliary.StartServices(ctx, []auxiliary.Service{auxiliary.ServiceFileServer})
+	Expect(err).ToNot(HaveOccurred(), "failed to start file server")
+	return nil
+}, func(_ []byte) {
+	ctx := context.Background()
+	auxFuture := e2e.StartAuxServicesAsyncWith(ctx, auxiliary.ServiceRegistry, auxiliary.ServiceGitServer, auxiliary.ServiceFileServer)
 
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 
 	auxSvcs = auxFuture.Wait()
-	fileServerSvcs, err := auxiliary.StartServices(ctx, []auxiliary.Service{auxiliary.ServiceFileServer})
-	Expect(err).ToNot(HaveOccurred(), "failed to start file server")
-	auxSvcs.FileServer = fileServerSvcs.FileServer
 })
 
-var _ = AfterSuite(func() {
-	_ = auxiliary.StopServices([]auxiliary.Service{auxiliary.ServiceFileServer})
-
+var _ = SynchronizedAfterSuite(func() {
 	if auxSvcs != nil {
 		auxSvcs.Cleanup(context.Background())
+	}
+}, func() {
+	if err := auxiliary.StopServices([]auxiliary.Service{auxiliary.ServiceFileServer}); err != nil {
+		GinkgoWriter.Printf("Failed to stop auxiliary services: %v\n", err)
 	}
 })
 

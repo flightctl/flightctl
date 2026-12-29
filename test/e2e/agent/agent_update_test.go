@@ -274,7 +274,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			}, LONGTIMEOUT)
 
 			By("Verifying agent logs show rollback attempt")
-			Eventually(readAgentLogsForRollbackAssertion, TIMEOUT, TENSECTIMEOUT).
+			Eventually(readAgentLogsForRollbackAssertion, TIMEOUT, LONGPOLLING).
 				WithArguments(harness).
 				WithContext(harness.GetTestContext()).
 				Should(ContainSubstring(fmt.Sprintf("Attempting to rollback to previous renderedVersion: %d", expectedVersion)))
@@ -1678,7 +1678,7 @@ sudo sed -i \
 cat <<'EOF' | sudo tee -a /etc/greenboot/greenboot.conf >/dev/null
 FLIGHTCTL_HEALTH_CHECK_TIMEOUT=90
 FLIGHTCTL_HEALTH_STABILITY_WINDOW=10
-FLIGHTCTL_HEALTH_POLL_INTERVAL=2
+FLIGHTCTL_HEALTH_POLL_INTERVAL=0.1
 MICROSHIFT_WAIT_TIMEOUT_SEC=60
 EOF
 `
@@ -1686,7 +1686,7 @@ EOF
 func setFastGreenbootHealthTimeouts(harness *e2e.Harness) {
 	_, err := harness.VM.RunSSH([]string{"bash", "-lc", fastGreenbootOverrideScript}, nil)
 	Expect(err).NotTo(HaveOccurred())
-	GinkgoWriter.Println("[setFastGreenbootHealthTimeouts] set greenboot.conf override: flightctl timeout=90s stability-window=10s poll-interval=2s microshift-wait=60s")
+	GinkgoWriter.Println("[setFastGreenbootHealthTimeouts] set greenboot.conf override: flightctl timeout=90s stability-window=10s poll-interval=0.1s microshift-wait=60s")
 }
 
 // waitForGreenbootOSRollbackFromV11BrokenAgent updates the device to the v11 image (broken flightctl-agent),

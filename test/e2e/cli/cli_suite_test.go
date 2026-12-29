@@ -29,7 +29,7 @@ const (
 	// Eventually polling timeout/interval constants
 	TIMEOUT      = time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = time.Second
+	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
 
 	// An idle device reports activity only when it starts a rendered spec
@@ -61,7 +61,7 @@ var (
 )
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred())

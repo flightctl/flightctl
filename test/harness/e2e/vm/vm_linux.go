@@ -5,12 +5,14 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"text/template"
 	"time"
 
@@ -21,6 +23,95 @@ import (
 
 // Default disk size in GB for VM instances
 const DefaultDiskSizeGB = 10
+
+// memoryNamespace returns a per-run directory name for tmpfs snapshot memory.
+// CI sets E2E_VM_MEMORY_NAMESPACE so shards sharing a host never touch the same
+// memory image. Local runs derive a stable namespace from the worker
+// directory so prewarm and suite processes agree.
+func memoryNamespace(testDir string) string {
+	if ns := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_NAMESPACE")); ns != "" {
+		return strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+				return r
+			case r == '-', r == '_', r == '.':
+				return r
+			default:
+				return '_'
+			}
+		}, ns)
+	}
+	h := fnv.New32a()
+	// hash.Hash.Write never returns an error.
+	_, _ = h.Write([]byte(testDir))
+	return fmt.Sprintf("uid-%d-%08x", os.Getuid(), h.Sum32())
+}
+
+// memoryMiBOrDefault returns the guest memory size, defaulting to 2 GiB.
+func memoryMiBOrDefault(memoryMiB int) int {
+	if memoryMiB <= 0 {
+		return 2048
+	}
+	return memoryMiB
+}
+
+// hasMemoryFileRoom reports whether dir can hold one guest memory image plus
+// 1 GiB of headroom. Snapshots are checked individually so a VM that creates
+// several named snapshots falls back to disk instead of filling tmpfs. On
+// tmpfs the image also occupies RAM, so the host needs that much available
+// memory too; otherwise the image would push the runner towards an OOM kill.
+func hasMemoryFileRoom(dir string, memoryMiB int) bool {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return false
+	}
+	free := stat.Bavail * uint64(stat.Bsize)
+	needed := uint64(memoryMiBOrDefault(memoryMiB)+1024) << 20
+	if free <= needed {
+		return false
+	}
+	if stat.Type != tmpfsMagic {
+		return true
+	}
+	meminfo, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return false
+	}
+	available, ok := memAvailableBytes(string(meminfo))
+	return ok && available > needed
+}
+
+// tmpfsMagic is the statfs type of tmpfs (TMPFS_MAGIC in linux/magic.h).
+const tmpfsMagic = 0x01021994
+
+// memAvailableBytes returns the MemAvailable value from /proc/meminfo content.
+func memAvailableBytes(meminfo string) (uint64, bool) {
+	for _, line := range strings.Split(meminfo, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "MemAvailable:" {
+			kib, err := strconv.ParseUint(fields[1], 10, 64)
+			return kib << 10, err == nil
+		}
+	}
+	return 0, false
+}
+
+// defaultMemoryFilePath returns where the external snapshot memory image
+// should live. CI can point E2E_VM_MEMORY_DIR at tmpfs (e.g. /dev/shm) to make
+// snapshot create/revert memory-bandwidth bound instead of disk bound. If the
+// directory is unavailable or low on space, fall back to the VM's test dir.
+func defaultMemoryFilePath(testDir, vmName string, memoryMiB int) string {
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		dir = filepath.Join(dir, memoryNamespace(testDir))
+		if hasMemoryFileRoom(dir, memoryMiB) {
+			return filepath.Join(dir, vmName+".mem")
+		}
+	}
+	return filepath.Join(testDir, vmName+".mem")
+}
 
 //go:embed domain-template.xml
 var domainTemplate string
@@ -33,6 +124,11 @@ type VMInLibvirt struct {
 	consoleMutex        sync.Mutex
 	consoleStream       *libvirt.Stream
 	consoleOutputString string
+	// revertVerified is true after the first successful revert verification in
+	// this process. Verifying every spec costs several SSH round-trips; one
+	// verification per VM per suite process is enough to catch a broken
+	// snapshot while keeping the per-spec path cheap.
+	revertVerified bool
 	TestVM
 }
 
@@ -48,7 +144,7 @@ func NewVM(params TestVM) (vm *VMInLibvirt, err error) {
 
 	// Set default memory file path if not provided
 	if params.MemoryFilePath == "" {
-		params.MemoryFilePath = filepath.Join(params.TestDir, params.VMName+".mem")
+		params.MemoryFilePath = defaultMemoryFilePath(params.TestDir, params.VMName, params.MemoryMiB)
 	}
 
 	vm = &VMInLibvirt{
@@ -87,13 +183,42 @@ func (v *VMInLibvirt) CreateDomain() error {
 
 	logrus.Debugf("domainXML:\n%s\n\n", domainXML)
 
-	v.domain, err = conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
-	if err != nil {
-		return fmt.Errorf("unable to define virtual machine domain: %w", err)
+	if err := v.defineDomain(conn, domainXML); err != nil {
+		return err
 	}
 
 	logrus.Infof("Created VM domain %s", v.TestVM.VMName)
 	return nil
+}
+
+// withDomainLock serializes domain definitions and starts across goroutines
+// and suite processes. The libvirt session daemon does not tolerate concurrent
+// ones: validated definitions fail with "Unable to parse RelaxNG schema", and
+// first starts fail with "File exists" on the shared swtpm directory.
+func withDomainLock(operation func() error) error {
+	lockPath := filepath.Join(os.TempDir(), fmt.Sprintf("flightctl-e2e-domain-%d.lock", os.Getuid()))
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open domain lock: %w", err)
+	}
+	// Closing the file releases the lock.
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("acquire domain lock: %w", err)
+	}
+	return operation()
+}
+
+// defineDomain defines the VM from its schema-validated XML.
+func (v *VMInLibvirt) defineDomain(conn *libvirt.Connect, domainXML string) error {
+	return withDomainLock(func() error {
+		domain, err := conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
+		if err != nil {
+			return fmt.Errorf("unable to define virtual machine domain: %w", err)
+		}
+		v.domain = domain
+		return nil
+	})
 }
 
 func (v *VMInLibvirt) Run() error {
@@ -126,9 +251,8 @@ func (v *VMInLibvirt) Run() error {
 
 			logrus.Debugf("domainXML:\n%s\n\n", domainXML)
 
-			v.domain, err = conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
-			if err != nil {
-				return fmt.Errorf("unable to define virtual machine domain: %w", err)
+			if err := v.defineDomain(conn, domainXML); err != nil {
+				return err
 			}
 		} else {
 			logrus.Infof("Reusing existing domain %s", v.TestVM.VMName)
@@ -142,7 +266,7 @@ func (v *VMInLibvirt) Run() error {
 	}
 
 	if state != libvirt.DOMAIN_RUNNING {
-		err = v.domain.Create()
+		err = withDomainLock(v.domain.Create)
 		if err != nil {
 			return fmt.Errorf("unable to start virtual machine domain: %w", err)
 		}
@@ -462,6 +586,41 @@ func (v *VMInLibvirt) Shutdown() (err error) {
 	return
 }
 
+// removeMemoryFiles deletes external snapshot memory images, including the
+// per-snapshot files created for named snapshots. It is safe to call when no
+// files exist.
+func (v *VMInLibvirt) removeMemoryFiles() {
+	if v.TestVM.MemoryFilePath == "" {
+		return
+	}
+	// Named snapshots may have fallen back to the test directory when tmpfs
+	// ran low, so clean both locations.
+	dirs := map[string]struct{}{filepath.Dir(v.TestVM.MemoryFilePath): {}}
+	if v.TestVM.TestDir != "" {
+		dirs[v.TestVM.TestDir] = struct{}{}
+	}
+	// Named snapshots may have been placed in the per-run tmpfs namespace
+	// even when the base image fell back to the test directory.
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		dirs[filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))] = struct{}{}
+	}
+	for dir := range dirs {
+		if err := os.Remove(filepath.Join(dir, v.TestVM.VMName+".mem")); err != nil && !os.IsNotExist(err) {
+			logrus.Warnf("Could not remove VM memory image in %s: %v", dir, err)
+		}
+		matches, err := filepath.Glob(filepath.Join(dir, v.TestVM.VMName+"-*.mem"))
+		if err != nil {
+			// The pattern is derived from the VM name; skip malformed patterns.
+			continue
+		}
+		for _, match := range matches {
+			if err := os.Remove(match); err != nil && !os.IsNotExist(err) {
+				logrus.Warnf("Could not remove VM memory image %s: %v", match, err)
+			}
+		}
+	}
+}
+
 // ForceDelete stops and removes the VM
 func (v *VMInLibvirt) ForceDelete() (err error) {
 	if v.domain == nil {
@@ -473,7 +632,9 @@ func (v *VMInLibvirt) ForceDelete() (err error) {
 		defer conn.Close()
 		domain, err := conn.LookupDomainByName(v.TestVM.VMName)
 		if err != nil {
-			// If not found, nothing to delete
+			// The domain is already gone, but its tmpfs memory images may
+			// remain. Remove them so repeated runs do not pin RAM.
+			v.removeMemoryFiles()
 			return nil
 		}
 		v.domain = domain
@@ -488,6 +649,9 @@ func (v *VMInLibvirt) ForceDelete() (err error) {
 	if err != nil {
 		return fmt.Errorf("unable to remove VM: %w", err)
 	}
+	// External snapshot memory files live outside the worker directory when
+	// E2E_VM_MEMORY_DIR is used; remove them with the VM.
+	v.removeMemoryFiles()
 
 	// Clean up the connection
 	if v.libvirtConn != nil {
@@ -572,28 +736,130 @@ func (v *VMInLibvirt) RunAndWaitForSSH() error {
 	return nil
 }
 
+// snapshotMemoryPath returns the memory image path for a named snapshot.
+// The pristine snapshot keeps the historical path so existing callers and
+// tests are unaffected; additional named snapshots get their own file so
+// creating one does not overwrite another's memory image.
+func (v *VMInLibvirt) snapshotMemoryPath(name string) string {
+	if name == "pristine" || v.TestVM.MemoryFilePath == "" {
+		return v.TestVM.MemoryFilePath
+	}
+	ext := filepath.Ext(v.TestVM.MemoryFilePath)
+	filename := fmt.Sprintf("%s-%s%s", v.TestVM.VMName, name, ext)
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		dir = filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+		if hasMemoryFileRoom(dir, v.TestVM.MemoryMiB) {
+			return filepath.Join(dir, filename)
+		}
+		// The base image is on tmpfs but there is not enough room for another
+		// named snapshot; keep this one on disk.
+		return filepath.Join(v.TestVM.TestDir, filename)
+	}
+	return filepath.Join(filepath.Dir(v.TestVM.MemoryFilePath), filename)
+}
+
+// tmpfsMemoryDir returns the per-run tmpfs directory when it has room for
+// another memory image and is writable, or false to use the disk path.
+func (v *VMInLibvirt) tmpfsMemoryDir() (string, bool) {
+	dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR"))
+	if dir == "" {
+		return "", false
+	}
+	dir = filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+	if !hasMemoryFileRoom(dir, v.TestVM.MemoryMiB) {
+		return "", false
+	}
+	probe, err := os.CreateTemp(dir, ".write-probe-")
+	if err != nil {
+		logrus.Warnf("Tmpfs memory directory %s is not writable, using disk: %v", dir, err)
+		return "", false
+	}
+	name := probe.Name()
+	if err := probe.Close(); err != nil {
+		_ = os.Remove(name) // best-effort; the probe already failed
+		return "", false
+	}
+	if err := os.Remove(name); err != nil {
+		return "", false
+	}
+	return dir, true
+}
+
+// memoryImagePathLock serializes the tmpfs admission check with the snapshot
+// write. Without it, two processes can both see room for their image and then
+// overrun tmpfs when both writes land. The lock is selected independently of
+// the target path so a process that falls back to disk cannot write to tmpfs
+// outside the namespace lock.
+func (v *VMInLibvirt) memoryImagePathLock() string {
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		return filepath.Join(os.TempDir(), "flightctl-e2e-memory-"+memoryNamespace(v.TestVM.TestDir)+".lock")
+	}
+	return filepath.Join(v.TestVM.TestDir, ".memory-image.lock")
+}
+
+func withMemoryImageLock(path string, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create memory image lock directory: %w", err)
+	}
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open memory image lock: %w", err)
+	}
+	// Closing the descriptor releases the lock.
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock memory image path: %w", err)
+	}
+	// Best-effort unlock; closing the descriptor also releases the flock.
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+// snapshotMemoryPathAtWrite re-checks tmpfs room and writability while the
+// caller holds the memory image lock. The path chosen at VM creation may no
+// longer fit after another process wrote its image.
+func (v *VMInLibvirt) snapshotMemoryPathAtWrite(name string) string {
+	path := v.snapshotMemoryPath(name)
+	nominalTmpfs := ""
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		nominalTmpfs = filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+	}
+	if dir, ok := v.tmpfsMemoryDir(); ok {
+		if nominalTmpfs != "" && filepath.Dir(path) == nominalTmpfs {
+			return filepath.Join(dir, filepath.Base(path))
+		}
+		return path
+	}
+	if nominalTmpfs != "" && filepath.Dir(path) == nominalTmpfs {
+		return filepath.Join(v.TestVM.TestDir, filepath.Base(path))
+	}
+	return path
+}
+
 // CreateSnapshot creates an external snapshot of the VM with memory state
 func (v *VMInLibvirt) CreateSnapshot(name string) error {
 	if v.domain == nil {
 		return fmt.Errorf("VM domain is not initialized")
 	}
 
-	// Create external snapshot XML with memory state
-	snapshotXML := fmt.Sprintf(`
+	return withMemoryImageLock(v.memoryImagePathLock(), func() error {
+		memoryPath := v.snapshotMemoryPathAtWrite(name)
+		// Create external snapshot XML with memory state
+		snapshotXML := fmt.Sprintf(`
 		<domainsnapshot>
 			<name>%s</name>
 			<description>Test snapshot for %s</description>
 			<memory file="%s" snapshot="external"/>
 		</domainsnapshot>
-	`, name, v.TestVM.VMName, v.TestVM.MemoryFilePath)
+	`, name, v.TestVM.VMName, memoryPath)
 
-	_, err := v.domain.CreateSnapshotXML(snapshotXML, 0)
-	if err != nil {
-		return fmt.Errorf("failed to create external snapshot %s: %w", name, err)
-	}
+		if _, err := v.domain.CreateSnapshotXML(snapshotXML, 0); err != nil {
+			return fmt.Errorf("failed to create external snapshot %s: %w", name, err)
+		}
 
-	logrus.Infof("Created external snapshot %s for VM %s with memory file %s", name, v.TestVM.VMName, v.TestVM.MemoryFilePath)
-	return nil
+		logrus.Infof("Created external snapshot %s for VM %s with memory file %s", name, v.TestVM.VMName, memoryPath)
+		return nil
+	})
 }
 
 // RevertToSnapshot reverts the VM to a specific snapshot with retry logic
@@ -602,22 +868,15 @@ func (v *VMInLibvirt) RevertToSnapshot(name string) error {
 		return fmt.Errorf("VM domain is not initialized")
 	}
 
-	// Check if VM exists before trying to pause it
-	vmExists, err := v.Exists()
-	if err != nil {
-		return fmt.Errorf("failed to check if VM exists: %w", err)
-	}
-
-	if !vmExists {
-		return fmt.Errorf("VM %s does not exist, cannot revert to snapshot", v.TestVM.VMName)
-	}
-
-	// Retry the entire revert operation up to 5 times
+	// Retry the entire revert operation up to 5 times. The domain/snapshot
+	// lookups in performRevertCore provide the same error signal as the old
+	// Exists() pre-check without opening and leaking a second libvirt
+	// connection on every spec.
 	var lastErr error
 	for attempt := 1; attempt <= 5; attempt++ {
 		logrus.Infof("Revert attempt %d/5 for VM %s to snapshot %s", attempt, v.TestVM.VMName, name)
 
-		err = v.performRevertOperation(name)
+		err := v.performRevertOperation(name)
 		if err == nil {
 			logrus.Infof("Successfully reverted VM %s to snapshot %s on attempt %d", v.TestVM.VMName, name, attempt)
 			return nil
@@ -655,29 +914,34 @@ func (v *VMInLibvirt) performRevertCore(name string) error {
 		return fmt.Errorf("failed to revert to snapshot %s: %w", name, err)
 	}
 
-	time.Sleep(2 * time.Second)
 	return nil
 }
 
-// performRevertOperation performs a single revert operation attempt
+// performRevertOperation performs a single revert operation attempt.
+//
+// The first successful revert in a process also verifies that the snapshot
+// really discarded guest state. Subsequent reverts skip the verification
+// writes/reads: they cost several SSH round-trips per spec and the snapshot
+// does not change during a suite.
 func (v *VMInLibvirt) performRevertOperation(name string) error {
-	// Wait for SSH to be ready before attempting verification data creation.
-	// Uses a shorter timeout than the full WaitForSSHToBeReady since this runs
-	// inside a retry loop with exponential backoff.
-	origTimeout := v.TestVM.SSHWaitTimeout
-	v.TestVM.SSHWaitTimeout = 30 * time.Second
-	defer func() { v.TestVM.SSHWaitTimeout = origTimeout }()
-	if err := v.TestVM.WaitForSSHToBeReady(); err != nil {
-		return fmt.Errorf("SSH not ready before revert verification: %w", err)
+	verify := !v.revertVerified
+	if verify {
+		// Wait for SSH to be ready before attempting verification data creation.
+		// Uses a shorter timeout than the full WaitForSSHToBeReady since this runs
+		// inside a retry loop with exponential backoff.
+		origTimeout := v.TestVM.SSHWaitTimeout
+		v.TestVM.SSHWaitTimeout = 30 * time.Second
+		defer func() { v.TestVM.SSHWaitTimeout = origTimeout }()
+		if err := v.TestVM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH not ready before revert verification: %w", err)
+		}
+
+		if err := v.createRevertVerificationData(); err != nil {
+			return fmt.Errorf("failed to create revert verification data: %w", err)
+		}
 	}
 
-	err := v.createRevertVerificationData()
-	if err != nil {
-		return fmt.Errorf("failed to create revert verification data: %w", err)
-	}
-
-	err = v.performRevertCore(name)
-	if err != nil {
+	if err := v.performRevertCore(name); err != nil {
 		return err
 	}
 
@@ -687,9 +951,16 @@ func (v *VMInLibvirt) performRevertOperation(name string) error {
 		// Don't fail the revert operation, just log the warning
 	}
 
-	err = v.verifyRevert()
-	if err != nil {
-		return fmt.Errorf("failed to verify revert: %w", err)
+	if verify {
+		// The revert resumes the guest from its snapshot memory image; sshd
+		// may need a moment before verification commands can run.
+		if err := v.TestVM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("SSH not ready after revert verification: %w", err)
+		}
+		if err := v.verifyRevert(); err != nil {
+			return fmt.Errorf("failed to verify revert: %w", err)
+		}
+		v.revertVerified = true
 	}
 
 	return nil
@@ -699,17 +970,23 @@ func (v *VMInLibvirt) performRevertOperation(name string) error {
 // domain (e.g. new e2e process / next suite) without SSH-based verification. The normal
 // RevertToSnapshot path requires SSH first; pool BeforeSuite must reset guest state before
 // WaitForSSH when a prior suite left a different bootc deployment or an unhealthy guest.
-func (v *VMInLibvirt) RevertPristineForPoolBootstrap() error {
+// RevertPristineForPoolBootstrap reverts to the pristine snapshot when reusing an existing
+// domain (e.g. new e2e process / next suite) without SSH-based verification. It reports
+// whether the guest was actually restored to pristine; callers must not mark a
+// VM pristine when this returns false (for example when the domain is shut off
+// and booting it would expose dirty state).
+func (v *VMInLibvirt) RevertPristineForPoolBootstrap() (bool, error) {
 	conn, err := libvirt.NewConnect(v.libvirtUri)
 	if err != nil {
-		return fmt.Errorf("libvirt connect: %w", err)
+		return false, fmt.Errorf("libvirt connect: %w", err)
 	}
 
 	domain, err := conn.LookupDomainByName(v.TestVM.VMName)
 	if err != nil {
+		// Best-effort close; the domain lookup already failed.
 		_, _ = conn.Close()
 		logrus.Infof("[VMPool-bootstrap] vm=%s: no existing libvirt domain, skipping pristine revert before SSH", v.TestVM.VMName)
-		return nil
+		return false, nil
 	}
 
 	v.libvirtConn = conn
@@ -717,21 +994,21 @@ func (v *VMInLibvirt) RevertPristineForPoolBootstrap() error {
 
 	state, _, err := v.domain.GetState()
 	if err != nil {
-		return fmt.Errorf("get domain state: %w", err)
+		return false, fmt.Errorf("get domain state: %w", err)
 	}
 
 	if state != libvirt.DOMAIN_RUNNING && state != libvirt.DOMAIN_PAUSED {
 		logrus.Infof("[VMPool-bootstrap] vm=%s: domain state=%d (not running/paused), skipping pristine revert before SSH", v.TestVM.VMName, state)
-		return nil
+		return false, nil
 	}
 
 	has, err := v.HasSnapshot("pristine")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !has {
 		logrus.Infof("[VMPool-bootstrap] vm=%s: no pristine snapshot yet, skipping revert before SSH", v.TestVM.VMName)
-		return nil
+		return false, nil
 	}
 
 	logrus.Infof("[VMPool-bootstrap] vm=%s: reverting to pristine snapshot before SSH (reused domain / between-suite reset)", v.TestVM.VMName)
@@ -741,7 +1018,7 @@ func (v *VMInLibvirt) RevertPristineForPoolBootstrap() error {
 		err = v.performRevertCore("pristine")
 		if err == nil {
 			logrus.Infof("[VMPool-bootstrap] vm=%s: pristine revert succeeded (attempt %d/5)", v.TestVM.VMName, attempt)
-			return nil
+			return true, nil
 		}
 		lastErr = err
 		logrus.Warnf("[VMPool-bootstrap] vm=%s: pristine revert attempt %d/5 failed: %v", v.TestVM.VMName, attempt, err)
@@ -753,43 +1030,22 @@ func (v *VMInLibvirt) RevertPristineForPoolBootstrap() error {
 	}
 
 	logrus.Errorf("[VMPool-bootstrap] vm=%s: pristine revert failed after 5 attempts: %v", v.TestVM.VMName, lastErr)
-	return fmt.Errorf("pool bootstrap revert to pristine: %w", lastErr)
+	return false, fmt.Errorf("pool bootstrap revert to pristine: %w", lastErr)
 }
 
 func (v *VMInLibvirt) verifyRevert() error {
-	_, err := v.RunSSH([]string{"sudo", "ls", "/etc/i-should-be-deleted"}, nil)
-	if err == nil {
-		return fmt.Errorf("revert verification failed: file still exists")
-	}
-
-	stdout, _ := v.RunSSH([]string{"sudo", "journalctl", "-b", "|", "grep", "\"This test message should disappear\""}, nil)
-	if stdout != nil && strings.Contains(stdout.String(), "This test message should disappear") {
-		return fmt.Errorf("revert verification failed: log still exists")
+	// A marker in guest tmpfs is part of the memory image, so it proves the
+	// snapshot restored memory state. One SSH call replaces the old file and
+	// journal checks.
+	if _, err := v.RunSSH([]string{"sudo", "test", "! -e /dev/shm/e2e-revert-marker"}, nil); err != nil {
+		return fmt.Errorf("revert verification failed: memory marker still exists")
 	}
 	return nil
 }
 
 func (v *VMInLibvirt) createRevertVerificationData() error {
-	_, err := v.RunSSH([]string{"sudo", "touch", "/etc/i-should-be-deleted"}, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create revert verification file: %w", err)
-	}
-	_, err = v.RunSSH([]string{"sudo", "logger", "\"This test message should disappear after revert\""}, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create revert verification log message: %w", err)
-	}
-
-	_, err = v.RunSSH([]string{"sudo", "ls", "/etc/i-should-be-deleted"}, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create revert verification file: %w", err)
-	}
-
-	stdout, err := v.RunSSH([]string{"sudo", "journalctl", "-b", "|", "grep", "\"This test message should disappear\""}, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create revert verification log message: %w", err)
-	}
-	if stdout == nil || !strings.Contains(stdout.String(), "This test message should disappear") {
-		return fmt.Errorf("failed to create revert verification log message: journalctl did not return test message")
+	if _, err := v.RunSSH([]string{"sudo", "touch", "/dev/shm/e2e-revert-marker"}, nil); err != nil {
+		return fmt.Errorf("failed to create revert verification marker: %w", err)
 	}
 	return nil
 }

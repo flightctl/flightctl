@@ -8,6 +8,16 @@ on:
         required: false
         default: 'sanity'
         type: string
+      ginkgo_procs_override:
+        description: 'Override Ginkgo processes per shard (empty = sanity ? 2 : 1)'
+        required: false
+        default: ''
+        type: string
+      flake_attempts_override:
+        description: 'Override Ginkgo flake attempts (empty = 2; use 0 to fail on the first flake)'
+        required: false
+        default: ''
+        type: string
   push:
     branches:
       - main
@@ -19,6 +29,9 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # Needed by the e2e shards to wait for/download agent artifacts while the
+  # agent image build is still running.
+  actions: read
 
 concurrency:
   # labeled events get their own group so adding the run-e2e label never
@@ -74,6 +87,7 @@ jobs:
       label_filter: ${{ steps.selection.outputs.label_filter }}
       cs10_label_filter: ${{ steps.selection.outputs.cs10_label_filter }}
       collector_selected: ${{ steps.selection.outputs.collector_selected }}
+      ginkgo_procs: ${{ steps.procs.outputs.value }}
     steps:
       - name: Resolve E2E labels
         id: selection
@@ -179,6 +193,21 @@ jobs:
             echo "cs10_label_filter=${cs10_label_filter}"
             echo "collector_selected=${collector_selected}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve Ginkgo process count
+        id: procs
+        env:
+          OVERRIDE: ${{ inputs.ginkgo_procs_override }}
+          LABEL_FILTER: ${{ steps.selection.outputs.label_filter }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${OVERRIDE}" ]]; then
+            echo "value=${OVERRIDE}" >> "$GITHUB_OUTPUT"
+          elif [[ "${LABEL_FILTER}" == "sanity" ]]; then
+            echo "value=2" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=1" >> "$GITHUB_OUTPUT"
+          fi
 
   reuse-e2e:
     runs-on: ubuntu-24.04
@@ -324,18 +353,102 @@ jobs:
       # The collector image is not in the default backend build; build it
       # only for the runs whose label filter can select the collector suite.
       build_catalog_collector: ${{ needs.select-e2e.outputs.collector_selected == 'true' }}
+      # E2E does not consume the multi-arch CLI artifacts server; skipping it
+      # removes the longest backend image build from the shard critical path.
+      build_cli_artifacts: false
+      # FIPS validation runs as its own job below so it does not hold up the
+      # E2E shards. It is still required by the aggregate e2e check.
+      validate_fips: false
+
+  validate-fips:
+    needs: [compute-tag, reuse-e2e, select-e2e, build-images-and-charts]
+    if: |
+      !cancelled() &&
+      needs.compute-tag.result == 'success' &&
+      needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
+      needs.select-e2e.outputs.enabled == 'true' &&
+      needs.build-images-and-charts.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download backend images bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: flightctl-images-bundle-${{ needs.compute-tag.outputs.tag }}
+          path: artifacts
+
+      - name: Load images into podman
+        run: |
+          set -euo pipefail
+          podman load -i artifacts/flightctl-images-bundle.tar
+
+      - name: Install fips-validator
+        run: |
+          set -euo pipefail
+          go install github.com/flightctl/fips-validator@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Validate FIPS compliance
+        run: make fips-validate FIPS_IMAGE_PATTERN='quay\.io/flightctl/flightctl-.*-el9'
 
   build-flightctl-cli:
-    needs: [build-images-and-charts, compute-tag, select-e2e]
+    # Backup/migrate are compiled from source and need no image artifacts, so
+    # build them in parallel with the backend images rather than after them.
+    needs: [compute-tag, reuse-e2e, select-e2e]
     if: |
       needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ needs.compute-tag.outputs.tag }}
     steps:
-      - name: CLI built with backend job
-        run: echo "CLI artifact produced by build-images-and-charts"
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Restore Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-dependencies
+
+      - name: Build backup and migrate binaries
+        run: |
+          set -euo pipefail
+          make build-backup build-migrate
+          cp bin/flightctl-backup flightctl-backup-linux-amd64
+          cp bin/flightctl-migrate flightctl-migrate-linux-amd64
+
+      - name: Upload backup binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: flightctl-backup-linux-amd64-${{ needs.compute-tag.outputs.tag }}
+          path: flightctl-backup-linux-amd64
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload migrate binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: flightctl-migrate-linux-amd64-${{ needs.compute-tag.outputs.tag }}
+          path: flightctl-migrate-linux-amd64
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   build-rpms:
     needs: [compute-tag, reuse-e2e, select-e2e]
@@ -354,12 +467,18 @@ jobs:
     with:
       root: ${{ matrix.root }}
 
+  # Intentionally does NOT need build-rpms: most of the base image does not
+  # contain the RPMs. The job builds that part first and then waits for them.
   build-agent-images-unified:
-    needs: [compute-tag, build-rpms, select-e2e]
+    needs: [compute-tag, reuse-e2e, select-e2e]
     if: |
+      !cancelled() &&
+      needs.compute-tag.result == 'success' &&
       needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os_id: cs9-bootc
@@ -371,6 +490,8 @@ jobs:
       rpm_suffix: ${{ matrix.rpm_suffix }}
       os_id: ${{ matrix.os_id }}
       tag: ${{ needs.compute-tag.outputs.tag }}
+      start_before_rpms: true
+    secrets: inherit
 
   discover-e2e-tests:
     needs: [compute-tag, reuse-e2e, select-e2e]
@@ -393,6 +514,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      # The shared Go cache above only has the objects of the CLI build. Compiling
+      # the dependencies of the e2e suites takes most of this job, and those only
+      # change with go.sum or the Go version.
+      - name: Restore e2e Go build cache
+        id: e2e-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gobuild-e2e-${{ hashFiles('**/go.sum', '.github/actions/setup-dependencies/action.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-e2e-
+
+      # Go deletes objects that were not used for five days, at most once a day.
+      # The first go command would empty an older copy, so mark it as trimmed.
+      - name: Keep the restored build cache
+        run: |
+          mkdir -p ~/.cache/go-build
+          date +%s > ~/.cache/go-build/trim.txt
+
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
 
@@ -411,6 +561,7 @@ jobs:
           GINKGO_LABEL_FILTER: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
           DISCOVERY_ONLY: "true"
           DISCOVERY_PATH: discovery.json
+          DISCOVERY_KEEP_BINARIES: "true"
         run: |
           mkdir -p reports
           test/scripts/run_e2e_tests.sh reports ./test/e2e/...
@@ -445,12 +596,36 @@ jobs:
 
       - name: Compute test assignments
         working-directory: test/scripts
+        env:
+          GINKGO_PROCS: ${{ needs.select-e2e.outputs.ginkgo_procs }}
         run: |
           go run ./compute_test_assignments \
             --discovery ../../discovery.json \
             --timings test-timings.json \
             --nodes ${{ matrix.ginkgo_total_nodes }} \
+            --procs "${GINKGO_PROCS}" \
             --output ../../assignments.json
+
+      # The shards run these binaries instead of compiling the suites again.
+      - name: Pack test binaries
+        run: test/scripts/e2e_binaries.sh pack discovery.json assignments.json e2e-binaries
+
+      - name: Upload test binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-binaries-${{ steps.compute-hash.outputs.hash }}-${{ needs.compute-tag.outputs.tag }}
+          path: e2e-binaries
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      # Main only, like every other CI cache: PRs just restore this copy.
+      - name: Save e2e Go build cache
+        if: github.ref == 'refs/heads/main' && steps.e2e-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.e2e-build-cache.outputs.cache-primary-key }}
 
       - name: Upload discovery artifact
         uses: actions/upload-artifact@v4
@@ -461,13 +636,16 @@ jobs:
             assignments.json
           retention-days: 1
 
+  # Intentionally does NOT need build-agent-images-unified: kind+Helm only need
+  # backend/CLI/chart, so shard jobs start in parallel with the RPM and agent
+  # image builds. Each shard waits for and downloads its agent artifacts while
+  # the backend deploys (see run-e2e-tests.yaml).
   e2e-tests:
     needs:
       - compute-tag
       - select-e2e
       - build-images-and-charts
       - build-flightctl-cli
-      - build-agent-images-unified
       - discover-e2e-tests
     if: |
       needs.compute-tag.outputs.any_changed == 'true' &&
@@ -493,6 +671,10 @@ jobs:
       os_id: ${{ matrix.os_id }}
       backend_type: ${{ matrix.backend_type }}
       ginkgo_total_nodes: ${{ matrix.ginkgo_total_nodes }}
+      # Two processes only for the plain sanity selection: suites outside it
+      # restart shared services and are not written to run side by side.
+      ginkgo_procs: ${{ needs.select-e2e.outputs.ginkgo_procs }}
+      ginkgo_flake_attempts: ${{ fromJSON(inputs.flake_attempts_override != '' && inputs.flake_attempts_override || '2') }}
       ginkgo_label_filter: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
       tag: ${{ needs.compute-tag.outputs.tag }}
       # Same flag that decided whether the collector image was built: the
@@ -513,7 +695,7 @@ jobs:
 
   e2e:
     runs-on: ubuntu-24.04
-    needs: [ compute-tag, select-e2e, reuse-e2e, e2e-tests, api-tests ]
+    needs: [ compute-tag, select-e2e, reuse-e2e, e2e-tests, api-tests, validate-fips ]
     if: always()
     steps:
       - name: Check E2E Test Results
@@ -521,6 +703,7 @@ jobs:
           E2E_SELECTION_RESULT: ${{ needs.select-e2e.result }}
           RUN_E2E: ${{ needs.select-e2e.outputs.enabled }}
           E2E_INCLUDES_SANITY: ${{ needs.select-e2e.outputs.includes_sanity }}
+          FIPS_RESULT: ${{ needs.validate-fips.result }}
         run: |
           if [[ "${{ needs.compute-tag.outputs.any_changed }}" != "true" ]]; then
             echo "E2E tests were skipped (docs-only or ignored paths)"
@@ -549,14 +732,15 @@ jobs:
           # "skipped" here means an upstream dependency (e.g. image build) failed and caused
           # e2e-tests to be skipped by GitHub Actions — that must be treated as a failure.
           if [[ "$E2E_RESULT" == "success" ]] && \
-             [[ "$API_RESULT" == "success" || "$API_RESULT" == "skipped" ]]; then
-            echo "All tests passed (e2e: $E2E_RESULT, api: $API_RESULT)"
+             [[ "$API_RESULT" == "success" || "$API_RESULT" == "skipped" ]] && \
+             [[ "$FIPS_RESULT" == "success" ]]; then
+            echo "All tests passed (e2e: $E2E_RESULT, api: $API_RESULT, fips: $FIPS_RESULT)"
             if [[ "${E2E_INCLUDES_SANITY}" != "true" && "${{ github.event_name }}" == "pull_request" ]]; then
               echo "This run did not include sanity, so it is not eligible for merge-queue E2E result reuse." >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 0
           else
-            echo "Tests failed, were cancelled, or were skipped due to a dependency failure (e2e: $E2E_RESULT, api: $API_RESULT)"
+            echo "Tests failed, were cancelled, or were skipped due to a dependency failure (e2e: $E2E_RESULT, api: $API_RESULT, fips: $FIPS_RESULT)"
             exit 1
           fi
 

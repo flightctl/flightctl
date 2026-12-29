@@ -55,10 +55,25 @@ MOCKCFG
     echo "Mock post-build cleanup disabled (set MOCK_CLEANUP=true to re-enable)"
   fi
 
+  # The distribution default compresses payloads at the slowest zstd level. The
+  # packaged files are the same either way, so throwaway test RPMs can skip it.
+  if [[ "${RPM_FAST_COMPRESSION:-false}" == "true" ]]; then
+    mkdir -p /etc/mock
+    cat >> /etc/mock/site-defaults.cfg <<'MOCKCFG'
+config_opts['macros']['%_binary_payload'] = 'w3.zstdio'
+MOCKCFG
+    echo "Using fast RPM payload compression"
+  fi
+
   echo "Starting packit build in-mock (root=$ROOT), resultdir=$PACKIT_OUTPUT_DIR"
 
   # Run packit in background so we can tail the log
-  packit -d build in-mock --root "$ROOT" --resultdir "$PACKIT_OUTPUT_DIR" &
+  # packit edits the spec, so every attempt starts from the original one.
+  # shellcheck disable=SC2016
+  ./hack/retry_transient_build.sh bash -c '
+    cp /tmp/flightctl.spec packaging/rpm/flightctl.spec
+    exec packit -d build in-mock --root "$1" --resultdir "$2"
+  ' packit-build "$ROOT" "$PACKIT_OUTPUT_DIR" &
   local packit_pid=$!
 
   echo "Tailing $PACKIT_OUTPUT_DIR/build.log (mock build log)..."

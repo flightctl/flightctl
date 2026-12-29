@@ -38,15 +38,40 @@ func TestEncryption(t *testing.T) {
 	RunSpecs(t, "Encryption at Rest E2E Suite")
 }
 
-var _ = BeforeSuite(func() {
+var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 
 	ctx := context.Background()
 
-	// Start all needed auxiliary services:
-	// - Keycloak for OIDC AuthProvider creation (clientSecret encryption tests)
-	// - Git server for SSH Repository credential tests
-	// - Prometheus for metrics validation
+	// Start shared services once for the shard; other procs reuse them.
+	svcs, err := auxiliary.StartServices(ctx, []auxiliary.Service{
+		auxiliary.ServiceKeycloak,
+		auxiliary.ServiceGitServer,
+		auxiliary.ServicePrometheus,
+	})
+	Expect(err).ToNot(HaveOccurred(), "failed to start auxiliary services")
+	Expect(svcs.Keycloak.URL).ToNot(BeEmpty(), "Keycloak URL must not be empty")
+
+	_, _, err = e2e.SetupWorkerHarnessWithoutVM()
+	Expect(err).ToNot(HaveOccurred(), "failed to setup worker harness")
+
+	originalServiceConfig = captureOriginalServiceConfig()
+
+	harness := e2e.GetWorkerHarness()
+	if _, loginErr := login.LoginToAPIWithTokenWithRetry(harness, loginRetryTimeout); loginErr != nil {
+		GinkgoWriter.Printf("BeforeSuite: initial login failed (%v); attempting recovery by restoring original service config\n", loginErr)
+		Expect(recoverServicesToOriginalConfig()).To(Succeed(), "recovery: restore original service config")
+		Expect(restartServicesAndWait()).To(Succeed(), "recovery: restart services after config restore")
+		_, err = login.LoginToAPIWithTokenWithRetry(harness, loginRetryTimeout)
+		Expect(err).ToNot(HaveOccurred(), "bootstrap admin login failed after recovery")
+	}
+	cleanUpStableEncryptionResources(harness)
+	return []byte(originalServiceConfig)
+}, func(data []byte) {
+	originalServiceConfig = string(data)
+	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
+
+	ctx := context.Background()
 	var err error
 	auxSvcs, err = auxiliary.StartServices(ctx, []auxiliary.Service{
 		auxiliary.ServiceKeycloak,
@@ -54,31 +79,9 @@ var _ = BeforeSuite(func() {
 		auxiliary.ServicePrometheus,
 	})
 	Expect(err).ToNot(HaveOccurred(), "failed to start auxiliary services")
-	Expect(auxSvcs.Keycloak.URL).ToNot(BeEmpty(), "Keycloak URL must not be empty")
 
 	_, _, err = e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred(), "failed to setup worker harness")
-
-	// Capture the original API config before any test mutations so the recovery path
-	// can restore it exactly — not synthesize an encryption block that may point to
-	// key files that don't exist on this deployment.
-	originalServiceConfig = captureOriginalServiceConfig()
-
-	harness := e2e.GetWorkerHarness()
-	if _, loginErr := login.LoginToAPIWithTokenWithRetry(harness, loginRetryTimeout); loginErr != nil {
-		// The API may be in a crash-loop from a previous test run that left services with a
-		// rotated encryption key config that prevents startup. Restore the original config
-		// (captured above) and restart so the suite can proceed.
-		GinkgoWriter.Printf("BeforeSuite: initial login failed (%v); attempting recovery by restoring original service config\n", loginErr)
-		Expect(recoverServicesToOriginalConfig()).To(Succeed(), "recovery: restore original service config")
-		Expect(restartServicesAndWait()).To(Succeed(), "recovery: restart services after config restore")
-		_, err = login.LoginToAPIWithTokenWithRetry(harness, loginRetryTimeout)
-		Expect(err).ToNot(HaveOccurred(), "bootstrap admin login failed after recovery")
-	}
-	// Best-effort cleanup of stable resources that may have been left by a previous crashed run.
-	// enc-rot-ap-stable uses the same issuer+clientId as other test specs; if it persists from a
-	// prior crash, subsequent tests fail with 409 "issuer and clientId already exists".
-	cleanUpStableEncryptionResources(harness)
 })
 
 var _ = BeforeEach(func() {

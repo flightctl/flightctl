@@ -1,12 +1,10 @@
 package parametrisabletemplates
 
 import (
-	"context"
 	"fmt"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -284,7 +282,9 @@ var nonTemplatedFullDeviceSpec = v1beta1.DeviceSpec{
 	Applications: &[]v1beta1.ApplicationProviderSpec{nonTemplatedFullContainerApp, nonTemplatedFullQuadletApp, nonTemplatedFullInlineApp},
 }
 
-var _ = Describe("Template variables in the device configuration", func() {
+// Serial: the specs create fleets with the same fixed selectors, so running two
+// at once would make each device match two fleets and leave it without an owner.
+var _ = Describe("Template variables in the device configuration", Serial, func() {
 	var (
 		harness      *e2e.Harness
 		deviceId     string
@@ -432,7 +432,7 @@ var _ = Describe("Template variables in the device configuration", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				By("Create a git repository on the local e2e git server")
-				gitConfig, gitInternalHost, gitInternalPort, sshKeyPath, sshKeyContent, gitErr := getGitEnv(harness.Context)
+				gitConfig, gitInternalHost, gitInternalPort, sshKeyPath, sshKeyContent, gitErr := getGitEnv()
 				Expect(gitErr).ToNot(HaveOccurred())
 				repoTestName := fmt.Sprintf("git-repo-%s", testID)
 				err = harness.CreateGitRepositoryOnServer(gitConfig, sshKeyPath, repoTestName)
@@ -464,7 +464,7 @@ var _ = Describe("Template variables in the device configuration", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				By("Push config content to the HTTP file server at the templated path")
-				fileServer := auxiliary.Get(harness.Context).FileServer
+				fileServer := auxSvcs.FileServer
 				Expect(fileServer).ToNot(BeNil(), "file server auxiliary service must be started")
 				httpConfigContent := "# HTTP Config Content\nhttp_key: http_value\n"
 				err = fileServer.PushFile(
@@ -649,7 +649,7 @@ var _ = Describe("Template variables in the device configuration", func() {
 
 		It(`Verifies that changing a device label updates git config file content on the device`,
 			Label("88262", "sanity"), func() {
-				gitConfig, gitInternalHost, gitInternalPort, sshKeyPath, sshKeyContent, gitErr := getGitEnv(harness.Context)
+				gitConfig, gitInternalHost, gitInternalPort, sshKeyPath, sshKeyContent, gitErr := getGitEnv()
 				Expect(gitErr).ToNot(HaveOccurred())
 
 				repoName := fmt.Sprintf("git-label-repo-%s", testID)
@@ -727,7 +727,7 @@ var _ = Describe("Template variables in the device configuration", func() {
 						return ""
 					}
 					return content
-				}, testutil.TIMEOUT, testutil.LONG_POLLING).Should(ContainSubstring(smallContent))
+				}, testutil.TIMEOUT, testutil.POLLING).Should(ContainSubstring(smallContent))
 
 				By("Change device label to size=big")
 				nextRenderedVersion, err = harness.PrepareNextDeviceVersion(deviceId)
@@ -756,7 +756,7 @@ var _ = Describe("Template variables in the device configuration", func() {
 						return ""
 					}
 					return content
-				}, testutil.TIMEOUT, testutil.LONG_POLLING).Should(ContainSubstring(bigContent))
+				}, testutil.TIMEOUT, testutil.POLLING).Should(ContainSubstring(bigContent))
 			})
 
 		It(`Verifies that we can add parametrizable templates variables in the fleets device's application configuration`,
@@ -928,8 +928,8 @@ func isDeviceUpdatedStatusOutOfDate(device *v1beta1.Device) bool {
 }
 
 // getGitEnv retrieves git server configuration and SSH credentials from the auxiliary services.
-func getGitEnv(ctx context.Context) (e2e.GitServerConfig, string, int, testutil.SSHPrivateKeyPath, testutil.SSHPrivateKeyContent, error) {
-	svc := auxiliary.Get(ctx)
+func getGitEnv() (e2e.GitServerConfig, string, int, testutil.SSHPrivateKeyPath, testutil.SSHPrivateKeyContent, error) {
+	svc := auxSvcs
 	if svc == nil {
 		return e2e.GitServerConfig{}, "", 0, "", "", fmt.Errorf("auxiliary services not initialized")
 	}

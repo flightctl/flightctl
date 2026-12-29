@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Restore lychee cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .lycheecache
           key: cache-lychee-${{ github.sha }}
@@ -48,6 +48,13 @@ jobs:
           output: ./lychee/out.md
           # Use GitHub token for API calls (avoids rate limiting)
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Save lychee cache
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .lycheecache
+          key: cache-lychee-${{ github.sha }}
 
       - name: Comment on PR
         if: |

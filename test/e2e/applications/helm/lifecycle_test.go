@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -45,7 +44,7 @@ var _ = Describe("Application lifecycle stop start restart", Label("microshift")
 	BeforeEach(func() {
 		harness = e2e.GetWorkerHarness()
 		deviceID, _ = harness.EnrollAndWaitForOnlineStatus()
-		services := auxiliary.Get(harness.GetTestContext())
+		services := auxSvcs
 		helmChartRef = fmt.Sprintf("%s:%s/flightctl/%s", services.Registry.Host, services.Registry.Port, helmChartV1)
 	})
 
@@ -118,7 +117,7 @@ var _ = Describe("Application lifecycle stop start restart", Label("microshift")
 		for _, app := range apps {
 			waitForAppStatus(harness, deviceID, app.name, v1beta1.ApplicationStatusRunning)
 		}
-		err = harness.WaitForApplicationSummary(deviceID, util.LONG_TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceID, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Sanity-checking every application type while all are running")
@@ -259,7 +258,7 @@ func expectUnchangedWorkloadIdentity(h *e2e.Harness, deviceID string, target lif
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(identity).NotTo(BeEmpty(), "workload identity for %s should be present after start", target.name)
 		g.Expect(identity).To(Equal(before), "workload identity for %s should remain unchanged after start", target.name)
-	}, lifecycleNoopWindow, util.POLLING).Should(Succeed())
+	}, lifecycleNoopWindow, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // waitForNewWorkloadIdentity waits until target.identity differs from before, so a no-op restart cannot pass.
@@ -270,7 +269,7 @@ func waitForNewWorkloadIdentity(target lifecycleApp, before string) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(got).NotTo(BeEmpty(), "workload identity for %s should be present after restart", target.name)
 		g.Expect(got).NotTo(Equal(before), "workload identity for %s should change after restart", target.name)
-	}, util.LONG_TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // podmanWorkloadIdentity returns sorted "id startedAt" lines for running containers whose names contain nameSubstring.
@@ -458,7 +457,7 @@ func waitForStop(h *e2e.Harness, deviceID, appName string) {
 // waitForAppStatus waits until the named application reports status.
 func waitForAppStatus(h *e2e.Harness, deviceID, appName string, status v1beta1.ApplicationStatusType) {
 	GinkgoHelper()
-	err := h.WaitForApplicationStatus(deviceID, appName, status, util.LONG_TIMEOUT, util.POLLING)
+	err := h.WaitForApplicationStatus(deviceID, appName, status, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -477,7 +476,7 @@ func expectAppStatusConsistently(h *e2e.Harness, deviceID, appName string, statu
 		got, err := currentAppStatus(h, deviceID, appName)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(got).To(Equal(status), "application %s should remain %s", appName, status)
-	}, lifecycleNoopWindow, util.POLLING).Should(Succeed())
+	}, lifecycleNoopWindow, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // currentAppStatus returns the application's status from the device.
@@ -505,7 +504,7 @@ func expectHTTP(h *e2e.Harness, url string, reachable bool) {
 	if reachable {
 		Eventually(func() error {
 			return h.CurlOnDevice(url, lifecycleCurlConnectTimeout, lifecycleCurlMaxTime)
-		}, util.TIMEOUT, util.POLLING).Should(Succeed(), "GET %s should succeed", url)
+		}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed(), "GET %s should succeed", url)
 		return
 	}
 
@@ -514,14 +513,14 @@ func expectHTTP(h *e2e.Harness, url string, reachable bool) {
 		g.Expect(err).To(HaveOccurred(), "GET %s should be unreachable", url)
 		g.Expect(isHTTPConnectionFailure(err)).To(BeTrue(),
 			"GET %s failed with %v, want a curl error from the device, not an SSH transport failure", url, err)
-	}, util.TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 
 	Consistently(func(g Gomega) {
 		err := h.CurlOnDevice(url, lifecycleCurlConnectTimeout, lifecycleCurlMaxTime)
 		g.Expect(err).To(HaveOccurred(), "GET %s should remain unreachable", url)
 		g.Expect(isHTTPConnectionFailure(err)).To(BeTrue(),
 			"GET %s failed with %v, want a curl error from the device, not an SSH transport failure", url, err)
-	}, lifecycleNoopWindow, util.POLLING).Should(Succeed())
+	}, lifecycleNoopWindow, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // isHTTPConnectionFailure reports whether err is from curl running on the device.
@@ -537,7 +536,7 @@ func expectComposeWorkloadUp(h *e2e.Harness) {
 		names, err := h.RunPodmanPsContainerNames(false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(names).To(ContainSubstring(lifecycleComposeApp), "compose workload should be running")
-	}, util.TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // expectComposeWorkloadDown polls until the compose app container is gone from podman ps.
@@ -547,7 +546,7 @@ func expectComposeWorkloadDown(h *e2e.Harness) {
 		names, err := h.RunPodmanPsContainerNames(false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(names).NotTo(ContainSubstring(lifecycleComposeApp), "compose workload should not be running")
-	}, util.TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // expectHelmPodsPresent polls until at least one pod exists in namespace.
@@ -557,7 +556,7 @@ func expectHelmPodsPresent(h *e2e.Harness, namespace string) {
 		pods, err := h.GetPodsInNamespace(namespace)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(pods).NotTo(BeEmpty(), "expected pods in namespace %s", namespace)
-	}, util.TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // expectHelmPodsReady waits until pods exist in namespace and are Ready.
@@ -589,7 +588,7 @@ func expectVMSSHUp(h *e2e.Harness) {
 		out, err := h.RunSSHOnDeviceLocalPort(lifecycleVMSSHPort, lifecycleVMUser, lifecycleVMPassword, "/usr/bin/whoami")
 		g.Expect(err).NotTo(HaveOccurred(), "password SSH to %s on published port %d failed", lifecycleVMApp, lifecycleVMSSHPort)
 		g.Expect(strings.TrimSpace(out)).To(Equal(lifecycleVMUser))
-	}, util.LONG_TIMEOUT, util.POLLING).Should(Succeed())
+	}, util.LONG_TIMEOUT, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }
 
 // expectVirtLauncher polls podman ps for the virt-launcher container of appName, checking for running or not.
@@ -608,5 +607,5 @@ func expectVirtLauncher(h *e2e.Harness, appName string, running bool) {
 		names, err := h.RunPodmanPsContainerNames(false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(names).To(matcher, msg, appName)
-	}, timeout, util.POLLING).Should(Succeed())
+	}, timeout, util.EVENTUALLY_POLLING_250).Should(Succeed())
 }

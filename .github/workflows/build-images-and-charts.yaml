@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_cli_artifacts:
+        description: "Build the multi-arch CLI artifacts image. E2E does not use it; publish/smoke callers keep the default true."
+        required: false
+        type: boolean
+        default: true
     outputs:
       git_tag:
         description: "Computed git tag for artifacts"
@@ -65,6 +70,22 @@ jobs:
       - name: Set buildah cache path
         run: echo "BUILDAH_CACHE_PATH=${TMPDIR:-/var/tmp}/buildah-cache-$(id -u)" >> "$GITHUB_ENV"
 
+      # Restoring the cache takes over a minute. Fetch the base images that
+      # several Containerfiles share during that time, so that the first builds
+      # neither wait for them nor each pull their own copy.
+      - name: Start pulling base images
+        env:
+          OS: el9
+        run: |
+          set -euo pipefail
+          mapfile -t base_images < <(
+            sed -nE 's/^FROM[[:space:]]+([^[:space:]]+\/[^[:space:]]+).*/\1/p' packaging/images/"${OS}"/Containerfile.* |
+              sort | uniq -d
+          )
+          printf 'Pulling %s\n' "${base_images[@]}"
+          nohup podman pull "${base_images[@]}" > "${RUNNER_TEMP}/base-images.log" 2>&1 < /dev/null &
+          echo "BASE_IMAGES_PID=$!" >> "$GITHUB_ENV"
+
       - name: Restore buildah cache
         uses: actions/cache/restore@v4
         with:
@@ -82,8 +103,13 @@ jobs:
           REGISTRY_OWNER: flightctl
           OS: el9
           BUILD_CATALOG_COLLECTOR: ${{ inputs.build_catalog_collector }}
+          BUILD_CLI_ARTIFACTS: ${{ inputs.build_cli_artifacts }}
         run: |
           set -euo pipefail
+
+          # Best effort: podman build pulls whatever is still missing.
+          timeout 120 tail --pid="${BASE_IMAGES_PID}" -f /dev/null || true
+          cat "${RUNNER_TEMP}/base-images.log" || true
 
           echo "::group::Building backend containers"
           make -j4 build-containers

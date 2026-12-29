@@ -1,4 +1,7 @@
 /bin/
+/dnf-cache/
+/osbuild-cache/
+/.lycheecache
 /rpmbuild/
 /reports/
 deploy/helm/charttmpl

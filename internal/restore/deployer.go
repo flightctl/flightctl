@@ -24,6 +24,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1308,6 +1309,9 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 		names[i] = d.Name
 	}
 	k.log.Infof("Scaling down FlightCtl deployments: %v", names)
+	// Issue every scale-down first, then wait for all of them concurrently.
+	// The deployments are independent, so serializing the 3s-poll waits only
+	// adds latency to restore.
 	for _, dep := range defaultDeploymentRegistry {
 		ns := k.namespaceFor(dep)
 		previous, err := scaleDeployment(ctx, clientset, ns, dep.Name, 0)
@@ -1317,29 +1321,45 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to scale down deployment %q in namespace %q: %w", dep.Name, ns, err)
 		}
-
-		k.log.Infof("Waiting for deployment %q to reach zero replicas", dep.Name)
-		deadline := time.Now().Add(stopWaitTimeout)
-		for {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("context cancelled waiting for deployment %q to scale down: %w", dep.Name, err)
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("timed out after %s waiting for deployment %q to reach zero replicas", stopWaitTimeout, dep.Name)
-			}
-			current, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to poll deployment %q status: %w", dep.Name, err)
-			}
-			if current.Status.Replicas == 0 {
-				break
-			}
-			k.log.Debugf("Deployment %q still has %d replica(s), waiting...", dep.Name, current.Status.Replicas)
-			time.Sleep(stopWaitInterval)
-		}
-		k.log.Infof("Deployment %q scaled to zero", dep.Name)
 	}
-	return nil
+
+	g, gctx := errgroup.WithContext(ctx)
+	for _, dep := range defaultDeploymentRegistry {
+		g.Go(func() (retErr error) {
+			defer func() {
+				if retErr != nil {
+					k.log.Errorf("Failed to scale down deployment %q: %v", dep.Name, retErr)
+				}
+			}()
+			ns := k.namespaceFor(dep)
+			k.log.Infof("Waiting for deployment %q to reach zero replicas", dep.Name)
+			deadline := time.Now().Add(stopWaitTimeout)
+			for {
+				if err := gctx.Err(); err != nil {
+					return fmt.Errorf("context cancelled waiting for deployment %q to scale down: %w", dep.Name, err)
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("timed out after %s waiting for deployment %q to reach zero replicas", stopWaitTimeout, dep.Name)
+				}
+				current, err := clientset.AppsV1().Deployments(ns).Get(gctx, dep.Name, metav1.GetOptions{})
+				if err != nil {
+					return fmt.Errorf("failed to poll deployment %q status: %w", dep.Name, err)
+				}
+				if current.Status.Replicas == 0 {
+					break
+				}
+				k.log.Debugf("Deployment %q still has %d replica(s), waiting...", dep.Name, current.Status.Replicas)
+				select {
+				case <-time.After(stopWaitInterval):
+				case <-gctx.Done():
+					return fmt.Errorf("context cancelled waiting for deployment %q to scale down: %w", dep.Name, gctx.Err())
+				}
+			}
+			k.log.Infof("Deployment %q scaled to zero", dep.Name)
+			return nil
+		})
+	}
+	return g.Wait()
 }
 
 // StartServices scales FlightCtl deployments back to the replica counts recorded by StopServices.
@@ -1353,21 +1373,22 @@ func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 		names[i] = d.Name
 	}
 	k.log.Infof("Scaling FlightCtl deployments back up: %v", names)
-	var firstErr error
+	g := &errgroup.Group{}
 	for _, dep := range defaultDeploymentRegistry {
-		ns := k.namespaceFor(dep)
-		replicas, ok := k.originalReplicas[dep.Name]
-		if !ok {
-			continue
-		}
-		if _, err := scaleDeployment(ctx, clientset, ns, dep.Name, replicas); err != nil {
-			k.log.Warnf("Failed to scale deployment %q back to %d replicas (manual restart required): %v", dep.Name, replicas, err)
-			if firstErr == nil {
-				firstErr = err
+		g.Go(func() error {
+			ns := k.namespaceFor(dep)
+			replicas, ok := k.originalReplicas[dep.Name]
+			if !ok {
+				return nil
 			}
-		}
+			if _, err := scaleDeployment(ctx, clientset, ns, dep.Name, replicas); err != nil {
+				k.log.Warnf("Failed to scale deployment %q back to %d replicas (manual restart required): %v", dep.Name, replicas, err)
+				return err
+			}
+			return nil
+		})
 	}
-	return firstErr
+	return g.Wait()
 }
 
 // RestoreDatabase imports db/dump.sql from extractDir into the Kubernetes DB pod

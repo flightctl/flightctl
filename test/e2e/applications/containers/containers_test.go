@@ -100,7 +100,7 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying the container application is running with port mapped")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 		containerPorts, err := harness.GetContainerPorts()
 		Expect(err).ToNot(HaveOccurred())
@@ -129,9 +129,9 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying the application recovers to Running status")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
-		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).ToNot(HaveOccurred())
 	})
 
@@ -143,7 +143,7 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying first application is running with port mapped")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 		containerPorts, err := harness.GetContainerPorts()
 		Expect(err).ToNot(HaveOccurred())
@@ -157,7 +157,7 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("host port %s/tcp is already used", hostPort))))
 
 		By("Verifying first application remains Running")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 	})
 
@@ -171,9 +171,9 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 
 		By("Verifying the container is running and the application is deployed as expected")
 		harness.VerifyContainerRunning("nginx")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
-		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).ToNot(HaveOccurred())
 		harness.VerifyQuadletApplicationFolderExists(containerAppName)
 
@@ -193,7 +193,7 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying application status becomes Error due to low memory limit")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusError, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusError, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Restoring normal memory limit")
@@ -204,9 +204,9 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying application recovers to Running status with Healthy summary")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
-		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Adding a second container application alongside the first")
@@ -272,9 +272,9 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying the fleet application is running and healthy")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
-		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Removing the label that selects the device into the fleet")
@@ -282,10 +282,10 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying the online detached device keeps a healthy application summary")
-		Eventually(deviceDetachedWithHealthyApplications, testutil.TIMEOUT, testutil.POLLING).WithArguments(harness, deviceId).Should(Succeed())
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+		Eventually(deviceDetachedWithHealthyApplications, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250).WithArguments(harness, deviceId).Should(Succeed())
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
-		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)
+		err = harness.WaitForApplicationSummary(deviceId, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 		Expect(err).ToNot(HaveOccurred())
 	})
 })

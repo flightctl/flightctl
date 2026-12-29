@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/util"
 	ginkgo "github.com/onsi/ginkgo/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -55,16 +56,20 @@ func (br *BackupRestore) VerifyAllServicesRunning() error {
 		infra.ServiceAlertExporter,
 		infra.ServiceAlertmanagerProxy,
 	}
+	g := new(errgroup.Group)
 	for _, svc := range services {
-		running, err := br.providers.Lifecycle.IsRunning(svc)
-		if err != nil {
-			return fmt.Errorf("failed to check if %s is running: %w", svc, err)
-		}
-		if !running {
-			return fmt.Errorf("service %s is not running", svc)
-		}
+		g.Go(func() error {
+			running, err := br.providers.Lifecycle.IsRunning(svc)
+			if err != nil {
+				return fmt.Errorf("failed to check if %s is running: %w", svc, err)
+			}
+			if !running {
+				return fmt.Errorf("service %s is not running", svc)
+			}
+			return nil
+		})
 	}
-	return nil
+	return g.Wait()
 }
 
 // ScaleUpFlightCtlServices scales API, worker, periodic, alert-exporter, and alertmanager-proxy
