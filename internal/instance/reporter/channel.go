@@ -44,12 +44,14 @@ func (r *Reporter) run(ctx context.Context) error {
 			return r.writeNotConfigured(ctx)
 		})
 		if ctx.Err() != nil {
+			// The operation error is the expected context error during shutdown.
 			return nil
 		}
 		return err
 	}
 	if err := r.ensureLoadableConfig(ctx); err != nil {
 		if ctx.Err() != nil {
+			// The operation error is the expected context error during shutdown.
 			return nil
 		}
 		return err
@@ -58,6 +60,7 @@ func (r *Reporter) run(ctx context.Context) error {
 	identity, err := r.ensureIdentityWithRetry(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
+			// The operation error is the expected context error during shutdown.
 			return nil
 		}
 		return err
@@ -94,6 +97,7 @@ func (r *Reporter) run(ctx context.Context) error {
 
 	if err := r.ensureConfiguredStateWithRetry(ctx, identity); err != nil {
 		if ctx.Err() != nil {
+			// The operation error is the expected context error during shutdown.
 			return nil
 		}
 		return err
@@ -178,6 +182,7 @@ func (r *Reporter) runChannelWithReconnect(ctx context.Context, identity *model.
 			return nil
 		}
 		if ctx.Err() != nil {
+			// The channel error is the expected context error during shutdown.
 			return nil
 		}
 		var terminal *terminalChannelError
@@ -194,6 +199,7 @@ func (r *Reporter) runChannelWithReconnect(ctx context.Context, identity *model.
 		delay := r.reportDelay(attempt)
 		attempt++
 		if waitErr := r.wait(ctx, delay); waitErr != nil {
+			// wait only returns the context error, which is a clean shutdown.
 			return nil
 		}
 		latest, loadErr := r.deps.Store.GetIdentity(ctx)
@@ -355,6 +361,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 	reportID, err := r.sendHeartbeat(ctx, streamCancel, stream, organizations, false)
 	if err != nil {
 		if ctx.Err() != nil {
+			// The send error is the expected context error during shutdown.
 			return stable, nil
 		}
 		r.markDisconnected(ctx)
@@ -379,6 +386,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 			return stable, nil
 		case err := <-errCh:
 			if ctx.Err() != nil {
+				// The receive error is the expected context error during shutdown.
 				return stable, nil
 			}
 			r.markDisconnected(ctx)
@@ -426,6 +434,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 				id, err := r.sendHeartbeat(ctx, streamCancel, stream, currentOrganizations, includeOrganizations)
 				if err != nil {
 					if ctx.Err() != nil {
+						// The send error is the expected context error during shutdown.
 						return stable, nil
 					}
 					r.markDisconnected(ctx)
@@ -448,6 +457,7 @@ func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceSe
 		msg, err := stream.Recv()
 		if err != nil {
 			if ctx.Err() != nil {
+				// Recv returns the expected context error during shutdown.
 				return
 			}
 			select {
