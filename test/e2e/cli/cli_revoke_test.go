@@ -240,7 +240,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 				return fmt.Errorf("unexpected device condition reason %q", condition.Reason)
 			}
 			return nil
-		}, LONG_TIMEOUT, LONG_POLLING).Should(Succeed())
+		}, LONG_TIMEOUT, POLLING).Should(Succeed())
 
 		By("recording completion of consequence processing on the CSR")
 		var recordedRevocation *v1beta1.EnrollmentCertificateRevocation
@@ -258,7 +258,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 			}
 			recordedRevocation = revocation
 			return nil
-		}, LONG_TIMEOUT, LONG_POLLING).Should(Succeed())
+		}, LONG_TIMEOUT, POLLING).Should(Succeed())
 		Expect(recordedRevocation.FlaggingCompletedAt.Sub(recordedRevocation.RevokedAt)).To(BeNumerically("<=", 5*time.Minute),
 			"flagging should complete within five minutes of revocation")
 
@@ -317,7 +317,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 				return false, fmt.Errorf("unexpected lastSeen status %d", lastSeenResp.StatusCode())
 			}
 			return summary == v1beta1.DeviceSummaryStatusOnline && lastSeenResp.JSON200.LastSeen.After(firstOverride.OverriddenAt), nil
-		}, TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
+		}, DEVICE_ACTIVITY_TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
 
 		By("keeping the original CSR revocation and rejecting new enrollment")
 		csrResp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, csrName)
