@@ -16,6 +16,8 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent"
 	agent_config "github.com/flightctl/flightctl/internal/agent/config"
+	"github.com/flightctl/flightctl/internal/agent/device/policy"
+	"github.com/flightctl/flightctl/internal/agent/device/spec"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
 	apiserver "github.com/flightctl/flightctl/internal/api_server"
 	"github.com/flightctl/flightctl/internal/auth/common"
@@ -46,12 +48,25 @@ import (
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/flightctl/flightctl/pkg/log"
-	"github.com/flightctl/flightctl/test/integration/integrationstack"
+	"github.com/flightctl/flightctl/pkg/poll"
 	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	"go.uber.org/mock/gomock"
+)
+
+// Agent timing used by the harness. Production uses much longer intervals; a harness
+// serves a single agent, so there is no load to pace.
+const (
+	statusUpdateInterval     = 500 * time.Millisecond // production default 60s
+	minPollDelay             = 250 * time.Millisecond // production default 5s
+	enrollmentVerifyInterval = 250 * time.Millisecond // production default 10s
+	// enrollmentVerifySteps keeps the agent waiting for approval for over a minute.
+	enrollmentVerifySteps = 14
+	// specQueue delays pace retries of a queued spec, e.g. while an update window is closed.
+	specQueueBaseDelay = 250 * time.Millisecond // production default 30s
+	specQueueMaxDelay  = time.Second            // production default 5m
 )
 
 type TestHarness struct {
@@ -60,6 +75,8 @@ type TestHarness struct {
 	agentFinished  chan struct{}
 	agentConfig    *agent_config.Config
 	skipAutoStart  bool
+	// policyClockOffset shifts the clock the agent evaluates update schedules with.
+	policyClockOffset atomic.Int64
 	// agentExited records that the running agent tried to terminate the process,
 	// and agentRebooted that it asked to reboot the device.
 	agentExited   atomic.Bool
@@ -68,6 +85,7 @@ type TestHarness struct {
 	// internals for server
 	serverListener  net.Listener
 	serversFinished chan struct{}
+	dropDB          func() error
 
 	// error handler for go routines
 	goRoutineErrorHandler func(error)
@@ -202,6 +220,7 @@ func WithRedis(host string, port uint, password domain.SecureString) TestHarness
 // It provides the necessary elements to perform tests against the agent and server.
 // IMPORTANT: For parallel test execution, you MUST pass WithRedis() with connection params
 // from testdb.CreateTestRedis() called in your suite's BeforeSuite.
+// The suite must also call integrationstack.EnsureRunning() before creating a harness.
 func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandler func(error), opts ...TestHarnessOption) (*TestHarness, error) {
 	err := makeTestDirs(testDirPath, []string{"/etc/flightctl/certs", "/etc/issue.d/", "/var/lib/flightctl/", "/proc/net"})
 	if err != nil {
@@ -209,10 +228,6 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	}
 	if err = addRouteTable(testDirPath); err != nil {
 		return nil, fmt.Errorf("NewTestHarness failed adding mock route table: %w", err)
-	}
-
-	if err := integrationstack.EnsureRunning(ctx); err != nil {
-		return nil, fmt.Errorf("NewTestHarness: %w", err)
 	}
 
 	// Create a temporary harness to collect options (we need Redis params before creating KV store)
@@ -237,10 +252,19 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	serverLog.SetOutput(os.Stdout)
 
 	// create store using template cloning (faster than running migrations)
-	_, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDB)
+	dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDB)
 	if err != nil {
 		return nil, fmt.Errorf("NewTestHarness: CreateTestDB: %w", err)
 	}
+	// Any constructor error below must return the clone to the pool instead of leaking it.
+	keepDB := false
+	defer func() {
+		if !keepDB {
+			if err := testdb.DeleteTestDB(context.WithoutCancel(ctx), serverLog, dbCfg, db, dbName); err != nil {
+				fmt.Fprintf(os.Stderr, "WARNING: failed to drop test database after harness setup failed: %v\n", err)
+			}
+		}
+	}()
 	deviceStore := devicestore.NewDeviceStore(db, serverLog.WithField("pkg", "device-store"))
 	fleetStore := fleetstore.NewFleetStore(db, serverLog.WithField("pkg", "fleet-store"))
 	enrollmentRequestStore := enrollmentrequeststore.NewEnrollmentRequestStore(db, serverLog.WithField("pkg", "enrollmentrequest-store"))
@@ -286,8 +310,8 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	}
 	// Use a short rendered wait timeout so the ConflictPaused test is stable: when the agent is
 	// already in GetRenderedDevice (blocked in WaitForNewVersion) as the test sets the KV key,
-	// that request returns after this timeout; the agent's next poll (minPollDelay 5s later) then
-	// sees the key and gets 200+ConflictPaused. With 2s we get 2+5+2 ≤ 10s within the test timeout.
+	// that request returns after this timeout; the agent's next poll (minPollDelay later) then
+	// sees the key and gets 200+ConflictPaused.
 	if err := rendered.Bus.Initialize(ctx, kvStore, provider, 2*time.Second, serverLog); err != nil {
 		kvStore.Close()
 		cancel()
@@ -341,9 +365,6 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		close(serversFinished)
 	}()
 
-	fetchSpecInterval := util.Duration(2 * time.Second)
-	statusUpdateInterval := util.Duration(2 * time.Second)
-
 	os.Setenv(agent_config.TestRootDirEnvKey, testDirPath)
 	cfg := agent_config.NewDefault()
 	cfg.EnrollmentService = config.EnrollmentService{
@@ -358,8 +379,6 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		ClientCertificate: "/etc/flightctl/certs/client-enrollment.crt",
 		ClientKey:         "/etc/flightctl/certs/client-enrollment.key",
 	}
-	cfg.SpecFetchInterval = fetchSpecInterval
-	cfg.StatusUpdateInterval = statusUpdateInterval
 	// Disable startup status jitter so integration tests that wait on first status
 	// are not delayed by up to StatusUpdateInterval.
 	zeroJitter := util.Duration(0)
@@ -373,6 +392,11 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		return nil, fmt.Errorf("NewTestHarness: %w", err)
 	}
 
+	// Set after Validate, which rejects intervals this short.
+	cfg.StatusUpdateInterval = util.Duration(statusUpdateInterval)
+	cfg.EnrollmentVerifyInterval = util.Duration(enrollmentVerifyInterval)
+	cfg.EnrollmentVerifySteps = enrollmentVerifySteps
+
 	// create client to talk to the server
 	client, err := testutil.NewClient("https://"+listener.Addr().String(), ca.GetCABundleX509())
 	if err != nil {
@@ -381,9 +405,13 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	}
 
 	testHarness := &TestHarness{
-		agentConfig:           cfg,
-		serverListener:        listener,
-		serversFinished:       serversFinished,
+		agentConfig:     cfg,
+		serverListener:  listener,
+		serversFinished: serversFinished,
+		dropDB: func() error {
+			// ctx is cancelled by the time the harness is cleaned up.
+			return testdb.DeleteTestDB(context.WithoutCancel(ctx), serverLog, dbCfg, db, dbName)
+		},
 		goRoutineErrorHandler: goRoutineErrorHandler,
 		Context:               ctx,
 		cancelCtx:             cancel,
@@ -438,6 +466,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		testHarness.StartAgent()
 	}
 
+	keepDB = true
 	return testHarness, nil
 }
 
@@ -453,6 +482,9 @@ func (h *TestHarness) Cleanup() {
 		case <-time.After(30 * time.Second):
 			fmt.Fprintf(os.Stderr, "WARNING: test harness servers did not shut down within 30s, proceeding with cleanup\n")
 		}
+	}
+	if err := h.dropDB(); err != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: failed to drop test database: %v\n", err)
 	}
 	// unset env var for the test dir path
 	os.Unsetenv(agent_config.TestRootDirEnvKey)
@@ -509,7 +541,19 @@ func (h *TestHarness) StartAgent() {
 		h.agentRebooted.Store(true)
 		cancel()
 	}))
-	agentInstance := agent.New(agentLog, h.agentConfig, "", agent.WithExecuter(safeExec))
+	agentInstance := agent.New(agentLog, h.agentConfig, "",
+		agent.WithExecuter(safeExec),
+		agent.WithPolicyManagerOptions(policy.WithClock(h.policyNow)),
+		agent.WithSpecManagerOptions(
+			spec.WithMinPollDelay(minPollDelay),
+			spec.WithQueuePollConfig(poll.Config{
+				BaseDelay:    specQueueBaseDelay,
+				MaxDelay:     specQueueMaxDelay,
+				Factor:       1.5,
+				JitterFactor: 0.1,
+			}),
+		),
+	)
 
 	// The agent shares this process with the specs, so a fatal log must stop only
 	// the agent. Otherwise it kills the whole parallel Ginkgo process.
@@ -532,6 +576,16 @@ func (h *TestHarness) StartAgent() {
 	}()
 
 	h.cancelAgentCtx = cancel
+}
+
+func (h *TestHarness) policyNow() time.Time {
+	return time.Now().Add(time.Duration(h.policyClockOffset.Load()))
+}
+
+// SetPolicyTime moves the clock the agent evaluates update schedules with to the given
+// time, from which it keeps running. It also applies to agents started later.
+func (h *TestHarness) SetPolicyTime(t time.Time) {
+	h.policyClockOffset.Store(int64(time.Until(t)))
 }
 
 func (h *TestHarness) GetMockK8sClient() *k8sclient.MockK8SClient {

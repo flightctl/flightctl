@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -24,12 +25,48 @@ import (
 	"gorm.io/plugin/prometheus"
 )
 
-func InitDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password)
+// InitDB opens the configured database as the application user.
+func InitDB(cfg *config.Config, log *logrus.Logger, opts ...InitOption) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, opts)
 }
 
-func InitMigrationDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword)
+// InitMigrationDB opens the configured database as the migration user.
+func InitMigrationDB(cfg *config.Config, log *logrus.Logger, opts ...InitOption) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, opts)
+}
+
+// InitOption changes how InitDB and InitMigrationDB open a database. The services use none.
+type InitOption func(*initOptions)
+
+type initOptions struct {
+	withoutMetricsServer bool
+	connect              func(dsn string) (*sql.DB, error)
+	gormConfig           gorm.Config
+}
+
+// WithoutMetricsServer does not export connection metrics. The metrics server listens on a fixed
+// port and is never stopped, so it suits only a process that opens one database.
+func WithoutMetricsServer() InitOption {
+	return func(o *initOptions) { o.withoutMetricsServer = true }
+}
+
+// WithConnect uses the connections that connect returns for the connection string of the
+// configured database, instead of opening new ones.
+func WithConnect(connect func(dsn string) (*sql.DB, error)) InitOption {
+	return func(o *initOptions) { o.connect = connect }
+}
+
+// WithSchemasOf shares the model schemas that db has parsed, or parses later. Nothing else of db
+// is shared.
+func WithSchemasOf(db *gorm.DB) InitOption {
+	// Copying the whole Config is the only way to share the schema cache, which is unexported.
+	// gorm.Open always creates new callbacks.
+	shared := *db.Config
+	shared.ClauseBuilders = nil
+	shared.ConnPool = nil
+	shared.Dialector = nil
+	shared.Plugins = nil
+	return func(o *initOptions) { o.gormConfig = shared }
 }
 
 // CheckHealth verifies database connectivity and basic read capability. It depends only on
@@ -63,7 +100,11 @@ func (h *DBHealthChecker) CheckHealth(ctx context.Context) error {
 	return CheckHealth(ctx, h.DB)
 }
 
-func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString) (*gorm.DB, error) {
+func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString, options []InitOption) (*gorm.DB, error) {
+	var opts initOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	var dia gorm.Dialector
 
 	if cfg.Database.Type != "pgsql" {
@@ -73,6 +114,13 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 	}
 	dsn := createDSN(cfg, user, password)
 	baseDia := postgres.Open(dsn)
+	if opts.connect != nil {
+		conn, err := opts.connect(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect database: %w", err)
+		}
+		baseDia = postgres.New(postgres.Config{Conn: conn})
+	}
 
 	// Wrap the dialector to intercept error translation
 	// postgres.Open returns *postgres.Dialector (pointer type)
@@ -97,10 +145,10 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 	)
 
 	// TranslateError: true will use our wrapped dialector's Translate method
-	newDB, err := gorm.Open(dia, &gorm.Config{
-		Logger:         newLogger,
-		TranslateError: true,
-	})
+	gormConfig := opts.gormConfig
+	gormConfig.Logger = newLogger
+	gormConfig.TranslateError = true
+	newDB, err := gorm.Open(dia, &gormConfig)
 	if err != nil {
 		log.Errorf("failed to connect database: %v", err)
 		return nil, fmt.Errorf("failed to connect database: %w", err)
@@ -113,18 +161,20 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	// TODO: Make exposing DB metrics optional
-	err = newDB.Use(prometheus.New(prometheus.Config{
-		DBName:          cfg.Database.Name,
-		RefreshInterval: 5,
-		StartServer:     true,
-		HTTPServerPort:  15691,
-	}))
+	if !opts.withoutMetricsServer {
+		// TODO: Make exposing DB metrics optional
+		err = newDB.Use(prometheus.New(prometheus.Config{
+			DBName:          cfg.Database.Name,
+			RefreshInterval: 5,
+			StartServer:     true,
+			HTTPServerPort:  15691,
+		}))
 
-	if err != nil {
-		sqlDB.Close()
-		log.Errorf("Failed to register prometheus exporter: %v", err)
-		return nil, fmt.Errorf("failed to register prometheus exporter: %w", err)
+		if err != nil {
+			sqlDB.Close()
+			log.Errorf("Failed to register prometheus exporter: %v", err)
+			return nil, fmt.Errorf("failed to register prometheus exporter: %w", err)
+		}
 	}
 
 	sqlDB.SetMaxIdleConns(10)

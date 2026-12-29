@@ -37,6 +37,7 @@ func TestImageBuilderStore(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutilpkg.InitSuiteTracerForGinkgo("ImageBuilder Store Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.ReuseDatabases())
 })
 
 func newTestImageBuild(name string) *api.ImageBuild {

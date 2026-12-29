@@ -183,19 +183,22 @@ state = "/run/flightctl-fixture"
 			hc.Binds = []string{f.rw.PathFor("/etc/containerd") + ":/etc/containerd:ro,z", socketDir + ":/run/fixture:rw,z"}
 		},
 		// The private socket directory limits access even when rootful runtimes map the daemon to a different UID.
-		WaitingFor: wait.ForExec([]string{"/bin/sh", "-ec", "/usr/local/bin/crictl --runtime-endpoint unix:///run/fixture/containerd.sock info && chmod 0666 /run/fixture/containerd.sock"}).WithStartupTimeout(40 * time.Second),
+		WaitingFor: wait.ForExec([]string{"/bin/sh", "-ec", "/usr/local/bin/crictl --runtime-endpoint unix:///run/fixture/containerd.sock info && chmod 0666 /run/fixture/containerd.sock"}).WithPollInterval(containerPollInterval).WithStartupTimeout(40 * time.Second),
 	}, false)
 	if d != nil {
-		DeferCleanup(d.Terminate)
+		// The image's stop signal targets systemd, so containerd ignores it and
+		// would hold every teardown for the whole stop timeout. Kill it instead.
+		DeferCleanup(func(ctx SpecContext) error { return d.Terminate(ctx, testcontainers.StopTimeout(0)) })
 	}
 	Expect(err).NotTo(HaveOccurred())
-	binary, err := d.CopyFileFromContainer(ctx, "/usr/local/bin/crictl")
+	// Copy through the bind mount: streaming this large binary through the
+	// container API and the race detector takes much longer.
+	code, output, err := d.Exec(ctx, []string{"cp", "/usr/local/bin/crictl", "/run/fixture/crictl"})
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(binary.Close)
-	buf, err := io.ReadAll(binary)
+	message, err := io.ReadAll(output)
 	Expect(err).NotTo(HaveOccurred())
-	crictl := filepath.Join(f.work, "crictl")
-	Expect(os.WriteFile(crictl, buf, 0o700)).To(Succeed()) //nolint:gosec // crictl executes from the private fixture directory.
+	Expect(code).To(BeZero(), "copy crictl: %s", message)
+	crictl := filepath.Join(socketDir, "crictl")
 	f.cri = client.NewCRI(f.logger, &fixtureCRIExecuter{Executer: executer.NewCommonExecuter(), binary: crictl, rw: f.rw}, fixtureCRIReadWriter{ReadWriter: f.rw, root: root}, containerdBackoff)
 	f.restartAgentSide()
 	return f

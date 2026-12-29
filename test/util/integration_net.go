@@ -6,9 +6,8 @@ import (
 )
 
 // IntegrationRedisPassword returns the Redis password for integration tests.
-// Note: IntegrationRedisHost/Port/Addr functions have been removed because there is no longer
-// a shared Redis container. Each test suite should create its own ephemeral Redis using
-// testdb.CreateTestRedis() and use the returned host/port directly.
+// There is no shared Redis server: each test suite gets its own from testdb.CreateTestRedis() and
+// uses the returned host and port.
 func IntegrationRedisPassword() domain.SecureString {
 	return testdb.IntegrationRedisPassword()
 }

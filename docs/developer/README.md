@@ -77,6 +77,7 @@ Key options for integration tests:
 - `INTEGRATION_PROCS=N` - Number of parallel processes (default: 4)
 - `TEST_DIR=./test/integration/store` - Run specific test suite
 - `INTEGRATION_GINKGO_FOCUS="pattern"` - Run tests matching pattern
+- `RACE=0` - Run without the race detector (less CPU and memory; CI keeps it on)
 
 Example: `make integration-test TEST_DIR=./test/integration/agent INTEGRATION_PROCS=1`
 

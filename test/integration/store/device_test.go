@@ -84,6 +84,7 @@ func TestStore(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Store Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.ReuseDatabases())
 })
 
 func seedStatusVersion(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name string, version int64, appName string) {
@@ -2927,7 +2928,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 
 			// Wait a bit to ensure timestamp difference
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 
 			// Execute: Run healthcheck on devices 1 and 2 only
 			deviceNames := []string{device1Name, device2Name}
@@ -2994,7 +2995,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(initialLastSeen).ToNot(BeNil())
 
 			// Wait a bit to ensure timestamp difference
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 
 			// Execute: Run healthcheck
 			err = devStore.Healthcheck(ctx, orgId, []string{deviceName})
@@ -3032,9 +3033,6 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(created).To(BeTrue())
 			initialLastSeen := time.Now().Add(-1 * time.Hour)
 			setLastSeen(db, orgId, deviceName, initialLastSeen)
-
-			// Wait a bit to ensure timestamp difference
-			time.Sleep(100 * time.Millisecond)
 
 			// Execute: Run healthcheck on mix of existing and non-existent devices
 			deviceNames := []string{deviceName, "non-existent-device-1", "non-existent-device-2"}

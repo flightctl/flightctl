@@ -39,9 +39,26 @@ jobs:
             examples/**
             packaging/rpm/**
 
+      # Saved by this job on main. Restored before anything is installed:
+      # unpacking over existing read-only module files would fail.
+      - name: Restore Go cache
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-integration-go-
+
       - name: Setup all dependencies
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         uses: ./.github/actions/setup-dependencies
+        with:
+          go_cache: 'false'
+          minimal: 'true'
 
       - name: Running integration tests
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
@@ -58,3 +75,11 @@ jobs:
           path: reports/junit_integration_test.xml
           if-no-files-found: ignore
 
+      - name: Save Go cache
+        if: always() && steps.changed-files.outputs.any_changed == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}

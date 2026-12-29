@@ -58,6 +58,10 @@ var (
 	redisPassword domain.SecureString
 )
 
+// renderedWaitTimeout is how long a GetRenderedDevice long-poll waits before it returns 204. The
+// rendered bus is initialized once per process, so this applies to every spec.
+const renderedWaitTimeout = time.Second
+
 func TestServiceSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Service Integration Suite")
@@ -66,6 +70,7 @@ func TestServiceSuite(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Service Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	var redisCleanup func()
@@ -86,7 +91,7 @@ var _ = BeforeSuite(func() {
 		renderedProvider.Stop()
 		renderedProvider.Wait()
 	})
-	Expect(rendered.Bus.Initialize(suiteCtx, renderedKVStore, renderedProvider, 10*time.Second, log)).To(Succeed())
+	Expect(rendered.Bus.Initialize(suiteCtx, renderedKVStore, renderedProvider, renderedWaitTimeout, log)).To(Succeed())
 })
 
 // ServiceTestSuite provides common setup and teardown for service integration tests
@@ -172,28 +177,27 @@ func (s *ServiceTestSuite) Setup() {
 
 	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, redisHost, redisPort, redisPassword)
 	Expect(err).ToNot(HaveOccurred())
+	DeferCleanup(kvStore.Close)
 	// Every spec in this process shares one Redis. Start from an empty one so that
 	// task messages left by an earlier spec cannot reach this spec's consumers.
 	Expect(kvStore.DeleteAllKeys(s.Ctx)).To(Succeed())
 	s.kvStore = kvStore
 
-	// Setup CA for CSR tests
-	testDirPath := GinkgoT().TempDir()
-	caCfg := ca.NewDefault(testDirPath)
-	s.caClient, _, err = icrypto.EnsureCA(caCfg)
-	Expect(err).ToNot(HaveOccurred())
+	// A CA is private to the spec: specs may replace its files or issue from it.
+	s.caClient, _, err = icrypto.EnsureCA(ca.NewDefault(GinkgoT().TempDir()))
+	Expect(err).NotTo(HaveOccurred())
 
 	eventsSvc := events.NewServiceHandler(s.EventStore, s.workerClient, s.Log)
 	s.AuthProvider = authproviderservice.NewServiceHandler(s.AuthProviderStore, eventsSvc, s.Log)
 	s.Catalog = catalogservice.NewServiceHandler(catalogStore, s.DeviceStore, fleetStore, eventsSvc, s.Log)
-	s.Device = deviceservice.NewDeviceServiceHandler(s.DeviceStore, catalogStore, fleetStore, eventsSvc, kvStore, "", s.Log)
+	s.Device = deviceservice.NewDeviceServiceHandler(s.DeviceStore, catalogStore, fleetStore, eventsSvc, s.kvStore, "", s.Log)
 	s.EnrollmentHookPolicy = enrollmenthookpolicyservice.NewServiceHandler(enrollmentHookPolicyStore, eventsSvc, s.Log)
 	notifySecretsStore := enrollmenthooknotifysecretsstore.NewStore(s.DB, s.Log.WithField("pkg", "enrollmenthooknotifysecrets-store"))
 	s.NotifySecretsStore = notifySecretsStore
 
 	var tpmVerifier tpmcsr.Verifier
 	s.CertificateSigningRequest = certificatesigningrequestservice.NewServiceHandler(csrStore, &tpmVerifier, s.caClient, eventsSvc, s.Log, "", "")
-	s.EnrollmentRequest, err = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, s.DeviceStore, s.CertificateSigningRequest, s.caClient, kvStore, eventsSvc, s.Log, []string{}, "", "", s.EnrollmentHookPolicy, notifySecretsStore)
+	s.EnrollmentRequest, err = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, s.DeviceStore, s.CertificateSigningRequest, s.caClient, s.kvStore, eventsSvc, s.Log, []string{}, "", "", s.EnrollmentHookPolicy, notifySecretsStore)
 	Expect(err).NotTo(HaveOccurred())
 	tpmVerifier = *tpmcsr.NewVerifier(s.EnrollmentRequest)
 	s.Fleet = fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.Log)

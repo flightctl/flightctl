@@ -76,10 +76,10 @@ func (m *mockPeriodicTaskExecutor) GetOrgIDs() []uuid.UUID {
 // Test periodic task metadata for publisher
 var testPeriodicTasks = map[periodic.PeriodicTaskType]periodic.PeriodicTaskMetadata{
 	periodic.PeriodicTaskTypeRepositoryTester: {
-		Interval: 5 * time.Second,
+		Interval: 1 * time.Second,
 	},
 	periodic.PeriodicTaskTypeResourceSync: {
-		Interval: 1 * time.Second,
+		Interval: 200 * time.Millisecond,
 	},
 }
 
@@ -91,6 +91,7 @@ func TestStore(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Periodic Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
@@ -292,8 +293,8 @@ var _ = Describe("Periodic", func() {
 				return nil
 			})
 
-			// Repository tester should be called once for each org since it has a minute interval
-			// Resource sync should be called numerous times for each org as it is re-enqueued with a 1 second interval
+			// Repository tester should be called once for each org since it has the longer interval
+			// Resource sync should be called numerous times for each org as it is re-enqueued with a 200ms interval
 			Eventually(func() bool {
 				repoTesterOrgIds := repositoryTesterExecutor.GetOrgIDs()
 				resourceSyncOrgIds := resourceSyncExecutor.GetOrgIDs()
@@ -303,13 +304,13 @@ var _ = Describe("Periodic", func() {
 					return false
 				}
 
-				// Short circuit after ~5 calls per org to resource sync which should be called roughly every second
+				// Short circuit after ~5 calls per org to resource sync which should be called roughly every 200ms
 				if repositoryTesterExecutor.GetExecuteCallCount() < 2 && resourceSyncExecutor.GetExecuteCallCount() < 10 {
 					return false
 				}
 
 				return true
-			}, 10*time.Second, 1*time.Second).Should(BeTrue())
+			}, 10*time.Second, 100*time.Millisecond).Should(BeTrue())
 		})
 	})
 })

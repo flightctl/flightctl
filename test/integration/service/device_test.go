@@ -1412,7 +1412,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 				processID := fmt.Sprintf("get-rendered-device-test-%s", uuid.New().String())
 				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 				Expect(err).ToNot(HaveOccurred())
-				renderedInitErr = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
+				renderedInitErr = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, renderedWaitTimeout, suite.Log)
 				Expect(renderedInitErr).ToNot(HaveOccurred())
 			}
 		})
@@ -1697,7 +1697,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 				processID := fmt.Sprintf("missing-kv-rendered-version-test-%s", uuid.New().String())
 				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
+				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, renderedWaitTimeout, suite.Log)
 				Expect(err).ToNot(HaveOccurred())
 			}
 		})
@@ -2316,7 +2316,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 				processID := fmt.Sprintf("update-rendered-device-test-%s", uuid.New().String())
 				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
+				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, renderedWaitTimeout, suite.Log)
 				Expect(err).ToNot(HaveOccurred())
 			}
 		})
@@ -2719,7 +2719,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 				processID := fmt.Sprintf("console-notification-test-%s", uuid.New().String())
 				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
+				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, renderedWaitTimeout, suite.Log)
 				Expect(err).ToNot(HaveOccurred())
 			}
 		})

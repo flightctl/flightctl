@@ -3,7 +3,6 @@ package service_test
 import (
 	"context"
 	"fmt"
-	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -521,8 +520,7 @@ var _ = Describe("AuthProvider Service Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
 
-			// Check for events with a small delay to ensure events are persisted
-			time.Sleep(100 * time.Millisecond)
+			// Events are persisted before the service call returns.
 			events := getEventsForAuthProvider(orgId, "update-event-test-provider")
 			Expect(len(events)).To(BeNumerically(">=", 2), fmt.Sprintf("events: %v", events)) // Creation + update
 
@@ -1275,8 +1273,7 @@ var _ = Describe("AuthProvider Service Integration Tests", func() {
 				Expect(status.Code).To(Equal(int32(200)))
 				Expect(updatedProvider).ToNot(BeNil())
 
-				// Verify event was emitted with a small delay to ensure events are persisted
-				time.Sleep(100 * time.Millisecond)
+				// Events are persisted before the service call returns.
 				events := getEventsForAuthProvider(orgId, "test-provider")
 				Expect(len(events)).To(BeNumerically(">=", 2)) // Creation + update
 

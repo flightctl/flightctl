@@ -3,6 +3,7 @@ package testdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
+	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/test/harness/containers"
+	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/testcontainers/testcontainers-go"
@@ -20,28 +23,34 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-const redisImage = "docker.io/library/redis:7-alpine"
+// InitDBFunc is a function that initializes a database connection, such as store.InitDB. It gets
+// options only from this package: specs open their database without the metrics server.
+type InitDBFunc func(cfg *config.Config, log *logrus.Logger, opts ...store.InitOption) (*gorm.DB, error)
 
-// InitDBFunc is a function that initializes a database connection
-type InitDBFunc func(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error)
-
-// CreateTestRedis starts an ephemeral Redis container for test isolation.
-// Each test suite gets its own Redis instance, enabling parallel test execution.
+// CreateTestRedis returns an empty Redis server that nothing else uses until cleanup is called, so
+// test processes can run in parallel. The server belongs to the integration stack; when the stack
+// is not running or has no free server, it is an ephemeral container.
 // Returns connection params and a cleanup function. Call cleanup in AfterSuite.
 func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port uint, password domain.SecureString, cleanup func(), err error) {
-	containers.ConfigureDockerHost()
+	host, port, leasedPassword, cleanup, err := integrationstack.LeaseRedis(ctx)
+	if err == nil {
+		return host, port, domain.SecureString(leasedPassword), cleanup, nil
+	}
 	password = IntegrationRedisPassword()
-	network := containers.GetDockerNetwork()
+	log.Warnf("Starting an ephemeral Redis container: %v", err)
+	containers.ConfigureDockerHost()
 
 	req := testcontainers.ContainerRequest{
-		Image:        redisImage,
+		Image:        integrationstack.RedisImage,
 		ExposedPorts: []string{"6379/tcp"},
-		Cmd:          []string{"redis-server", "--requirepass", string(password)},
-		WaitingFor:   wait.ForListeningPort("6379/tcp").WithStartupTimeout(60 * time.Second),
+		// Nothing is persisted: snapshots would only slow down the shutdown.
+		Cmd: []string{"redis-server", "--requirepass", string(password), "--save", "", "--appendonly", "no"},
+		// Waiting for the port would run a probe inside the container; the log line is as reliable.
+		WaitingFor: wait.ForLog("Ready to accept connections").WithPollInterval(20 * time.Millisecond).WithStartupTimeout(60 * time.Second),
 	}
 
-	c, err := containers.GenericStart(ctx, req, false,
-		containers.WithNetwork(network), containers.WithHostAccess())
+	// Tests reach Redis through its published port, so the runtime's default network is enough.
+	c, err := containers.GenericStart(ctx, req, false)
 	if err != nil {
 		return "", 0, "", nil, fmt.Errorf("starting Redis container: %w", err)
 	}
@@ -65,6 +74,8 @@ func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port
 }
 
 // CreateTestDB creates a temporary test database by cloning from the migrated 'flightctl' database.
+// With an empty prefix, a suite that called ReuseDatabases gets a database that an earlier spec of
+// this process has used and DeleteTestDB has reset.
 // IMPORTANT: Call integrationstack.EnsureRunning() in your test suite's BeforeSuite before using this.
 // Returns the config, db name, gorm.DB connection, and any error.
 func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB InitDBFunc) (*config.Config, string, *gorm.DB, error) {
@@ -73,16 +84,38 @@ func CreateTestDB(ctx context.Context, log *logrus.Logger, prefix string, initDB
 
 	cfg := config.NewDefault()
 	ApplyIntegrationConnectionOverrides(cfg)
-	randomDBName := generateRandomDBName(prefix)
-	log.Debugf("Test DB name: %s", randomDBName)
 
-	gormDb, err := cloneFromMigratedDB(ctx, cfg, randomDBName, log, initDB)
+	p := activePool()
+	if prefix != "" {
+		p = nil
+	}
+	var dbName string
+	var err error
+	if p != nil {
+		dbName, err = p.take(ctx)
+	} else {
+		dbName, err = cloneMigratedDB(ctx, cfg, log, prefix)
+	}
 	if err != nil {
 		return nil, "", nil, err
 	}
+	log.Debugf("Test DB name: %s", dbName)
 
-	cfg.Database.Name = randomDBName
-	return cfg, randomDBName, gormDb, nil
+	// Connect as the application user for the actual test operations.
+	cfg.Database.Name = dbName
+	opts := []store.InitOption{store.WithoutMetricsServer()}
+	if p != nil {
+		opts = append(opts, p.options(dbName)...)
+	}
+	gormDb, err := initDB(cfg, log, opts...)
+	if err != nil {
+		return nil, "", nil, errors.Join(fmt.Errorf("initializing data store: %w", err),
+			DeleteTestDB(context.WithoutCancel(ctx), log, cfg, nil, dbName))
+	}
+	if p != nil {
+		p.shareSchemas(gormDb)
+	}
+	return cfg, dbName, gormDb, nil
 }
 
 // CreateEmptyTestDB creates a completely empty database for testing migration scenarios.
@@ -96,28 +129,16 @@ func CreateEmptyTestDB(ctx context.Context, log *logrus.Logger, prefix string, i
 	dbName := generateRandomDBName(prefix)
 	log.Debugf("Creating empty test DB: %s", dbName)
 
-	// Create admin config with postgres admin credentials
-	adminCfg := config.NewDefault()
-	adminCfg.Database.Hostname = cfg.Database.Hostname
-	adminCfg.Database.Port = cfg.Database.Port
-	adminCfg.Database.Name = "postgres"
-	adminCfg.Database.User = IntegrationPostgresAdminUser()
-	adminCfg.Database.Password = IntegrationPostgresAdminPassword()
-
-	// Use minimal admin connection for CREATE DATABASE (no template)
-	adminDB, err := OpenMinimalAdminDB(adminCfg, log)
+	admin, err := sharedAdminDB(cfg, log)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("admin connection for CREATE DATABASE: %w", err)
+		return nil, "", nil, err
 	}
-	if err := adminDB.WithContext(ctx).Exec(fmt.Sprintf(`CREATE DATABASE "%s"`, dbName)).Error; err != nil {
-		CloseDB(adminDB)
+	if err := admin.WithContext(ctx).Exec(fmt.Sprintf(`CREATE DATABASE "%s"`, dbName)).Error; err != nil {
 		return nil, "", nil, fmt.Errorf("creating empty test db %s: %w", dbName, err)
 	}
-	CloseDB(adminDB)
 
 	// Connect to new database as admin to set up permissions and extensions
-	adminCfg.Database.Name = dbName
-	adminDB, err = OpenMinimalAdminDB(adminCfg, log)
+	adminDB, err := OpenMinimalAdminDB(adminConfig(cfg, dbName), log)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("admin connection for setup: %w", err)
 	}
@@ -144,7 +165,7 @@ func CreateEmptyTestDB(ctx context.Context, log *logrus.Logger, prefix string, i
 
 	// Connect to the new database using initDB for actual test operations
 	cfg.Database.Name = dbName
-	gormDb, err := initDB(cfg, log)
+	gormDb, err := initDB(cfg, log, store.WithoutMetricsServer())
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("initializing empty test db %s: %w", dbName, err)
 	}
@@ -157,111 +178,49 @@ func CreateEmptyTestDB(ctx context.Context, log *logrus.Logger, prefix string, i
 // making it suitable for temporary throwaway connections that only run DDL statements.
 // Uses postgres admin credentials from IntegrationPostgresAdminUser/Password.
 func OpenMinimalAdminDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
+	gormLogger := logger.New(log, logger.Config{
+		LogLevel:             logger.Warn,
+		ParameterizedQueries: true,
+	})
+
+	return gorm.Open(postgres.Open(connectionString(cfg)), &gorm.Config{Logger: gormLogger})
+}
+
+func connectionString(cfg *config.Config) string {
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
 		cfg.Database.Hostname,
 		cfg.Database.Port,
 		cfg.Database.User,
 		cfg.Database.Password.Value(),
 		cfg.Database.Name,
 	)
-
-	gormLogger := logger.New(log, logger.Config{
-		LogLevel:             logger.Warn,
-		ParameterizedQueries: true,
-	})
-
-	return gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: gormLogger})
 }
 
-// cloneFromMigratedDB creates a new database by cloning from the already-migrated 'flightctl' database.
-// Uses a minimal admin connection (postgres user) for CREATE DATABASE - no prometheus/tracing plugins.
-// Returns a full-featured connection (via initDB) using the app user for actual test operations.
-func cloneFromMigratedDB(ctx context.Context, cfg *config.Config, dbName string, log *logrus.Logger, initDB InitDBFunc) (*gorm.DB, error) {
-	// Create minimal admin connection for CREATE DATABASE
-	adminCfg := config.NewDefault()
-	adminCfg.Database.Hostname = cfg.Database.Hostname
-	adminCfg.Database.Port = cfg.Database.Port
-	adminCfg.Database.Name = "postgres"
-	adminCfg.Database.User = IntegrationPostgresAdminUser()
-	adminCfg.Database.Password = IntegrationPostgresAdminPassword()
-
-	adminDB, err := OpenMinimalAdminDB(adminCfg, log)
+// cloneMigratedDB returns the name of a new copy of the already-migrated 'flightctl' database.
+func cloneMigratedDB(ctx context.Context, cfg *config.Config, log *logrus.Logger, prefix string) (string, error) {
+	admin, err := sharedAdminDB(cfg, log)
 	if err != nil {
-		return nil, fmt.Errorf("admin connection: %w", err)
+		return "", err
 	}
-	defer CloseDB(adminDB)
-
-	log.Debugf("Creating test database from template: flightctl")
-	res := adminDB.WithContext(ctx).Exec(fmt.Sprintf(`CREATE DATABASE "%s" TEMPLATE flightctl;`, dbName))
-	if res.Error != nil {
-		return nil, fmt.Errorf("creating test db %s: %w", dbName, res.Error)
-	}
-
-	// Connect to the new database using initDB (with prometheus/tracing) for actual test operations
-	cfg.Database.Name = dbName
-	gormDb, err := initDB(cfg, log)
-	if err != nil {
-		return nil, fmt.Errorf("initializing data store: %w", err)
-	}
-
-	return gormDb, nil
+	dbName := generateRandomDBName(prefix)
+	return dbName, createClone(ctx, admin, dbName)
 }
 
-// DeleteTestDB drops the test database.
-// Uses a minimal admin connection (postgres user) for DROP DATABASE - no prometheus/tracing plugins.
+// DeleteTestDB closes db and drops the test database, including any connections still open to it.
+// In a suite that called ReuseDatabases it resets the database for a later spec if it can.
 func DeleteTestDB(ctx context.Context, log *logrus.Logger, cfg *config.Config, db *gorm.DB, dbName string) error {
 	CloseDB(db)
 
-	// Create minimal admin connection for DROP DATABASE
-	adminCfg := config.NewDefault()
-	adminCfg.Database.Hostname = cfg.Database.Hostname
-	adminCfg.Database.Port = cfg.Database.Port
-	adminCfg.Database.Name = "postgres"
-	adminCfg.Database.User = IntegrationPostgresAdminUser()
-	adminCfg.Database.Password = IntegrationPostgresAdminPassword()
-
-	adminDB, err := OpenMinimalAdminDB(adminCfg, log)
-	if err != nil {
-		return fmt.Errorf("admin connection: %w", err)
-	}
-	defer CloseDB(adminDB)
-
-	// Check for active connections before attempting to drop
-	var activeConns []struct {
-		Pid      int     `gorm:"column:pid"`
-		Usename  string  `gorm:"column:usename"`
-		State    string  `gorm:"column:state"`
-		QueryAge string  `gorm:"column:query_age"`
-		Query    *string `gorm:"column:query"`
-	}
-	adminDB.WithContext(ctx).Raw(fmt.Sprintf(`
-		SELECT pid, usename, state, query,
-		       COALESCE(now() - query_start, interval '0')::text AS query_age
-		FROM pg_stat_activity
-		WHERE datname = '%s' AND pid <> pg_backend_pid()`, dbName)).Scan(&activeConns)
-	if len(activeConns) > 0 {
-		log.Warnf("Found %d active connection(s) to %s before drop:", len(activeConns), dbName)
-		for _, c := range activeConns {
-			query := "<none>"
-			if c.Query != nil {
-				query = *c.Query
-			}
-			log.Warnf("  - pid=%d user=%s state=%s age=%s query=%s", c.Pid, c.Usename, c.State, c.QueryAge, query)
+	if p := activePool(); p != nil {
+		if pooled, err := p.release(ctx, dbName); pooled {
+			return err
 		}
 	}
-
-	// Terminate any remaining connections to the test database.
-	// As postgres admin, we can terminate any connection.
-	adminDB.WithContext(ctx).Exec(fmt.Sprintf(
-		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid();",
-		dbName))
-
-	// Drop the test database
-	adminDB = adminDB.WithContext(ctx).Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %s;", dbName))
-	if adminDB.Error != nil {
-		return fmt.Errorf("dropping database: %w", adminDB.Error)
+	admin, err := sharedAdminDB(cfg, log)
+	if err != nil {
+		return err
 	}
-	return nil
+	return dropDatabase(ctx, admin, dbName)
 }
 
 // CloseDB closes the database connection
