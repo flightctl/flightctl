@@ -13,14 +13,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # make rpm uses podman; pin crun so ubuntu-24.04 doesn't hit
       # "unknown version specified" (apt ships crun 1.14.1).
       - name: Restore Go modules cache
         id: cache-go-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -33,7 +33,7 @@ jobs:
       # own cache is kept in a separate directory, so that it only has those.
       - name: Restore RPM Go build cache
         id: rpm-build-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build-rpm
           key: ${{ runner.os }}-gobuild-rpm-${{ hashFiles('**/go.sum', 'hack/Containerfile.packit_builder') }}
@@ -56,7 +56,7 @@ jobs:
           chmod -R a+rwX "${GOCACHE}"
           make rpm
       - name: Upload RPM artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rpms-${{ inputs.root }}
           path: bin/rpm/*.rpm
@@ -72,7 +72,7 @@ jobs:
         # cache-hit skip avoids racing against other jobs saving the same key concurrently
         # on main (e.g. the multiple build-rpms matrix entries, each a separate job).
         if: ${{ always() && github.ref == 'refs/heads/main' && steps.cache-go-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cache/go-build
@@ -82,7 +82,7 @@ jobs:
       # objects except the few cgo ones are the same for every mock root.
       - name: Save RPM Go build cache
         if: ${{ github.ref == 'refs/heads/main' && steps.rpm-build-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/go-build-rpm
           key: ${{ steps.rpm-build-cache.outputs.cache-primary-key }}
