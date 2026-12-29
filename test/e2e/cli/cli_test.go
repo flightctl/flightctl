@@ -417,6 +417,7 @@ var _ = Describe("cli operation", func() {
 			// Get the enrollment request to extract its name
 			er := harness.GetEnrollmentRequestByYaml(erYAMLPath)
 			erName := *er.Metadata.Name
+			Expect(waitForPolicyEvaluation(harness, erName)).To(Succeed())
 
 			By("Approving the enrollment request")
 			_, err = harness.ManageResource("approve", fmt.Sprintf("er/%s", erName))

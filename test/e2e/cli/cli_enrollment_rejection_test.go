@@ -42,6 +42,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(createResp.JSON201).NotTo(BeNil())
 		Expect(createResp.JSON201.Status).NotTo(BeNil())
 		Expect(createResp.JSON201.Status.EnrollmentCertificateName).To(HaveValue(Equal(credentialName)))
+		Expect(waitForPendingDecision(harness, deviceName)).To(Succeed())
 
 		By("rejecting the enrollment request with a custom reason")
 		rejectionReason := "e2e enrollment identity mismatch"

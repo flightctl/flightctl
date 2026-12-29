@@ -80,6 +80,8 @@ var _ = Describe("cli events operation", Serial, func() {
 					repo := harness.GetRepositoryByYaml(r.yamlPath)
 					repoName = *repo.Metadata.Name
 				case util.ErResource:
+					er = harness.GetEnrollmentRequestByYaml(r.yamlPath)
+					Expect(waitForPolicyEvaluation(harness, *er.Metadata.Name)).To(Succeed())
 					out, err := harness.CLI(util.ApplyAction, util.ForceFlag, r.yamlPath)
 					Expect(err).ToNot(HaveOccurred())
 					Expect(out).To(MatchRegexp(`(200 OK|201 Created)`))

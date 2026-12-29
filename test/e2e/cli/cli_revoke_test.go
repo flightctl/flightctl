@@ -182,6 +182,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		By("enrolling a device with the credential")
 		simulators = append(simulators, startRevocationSimulator(harness, testID, configPath, 0))
 		enrolledER := waitForSimulatorEnrollmentRequest(harness, testID, 0)
+		Expect(waitForPendingDecision(harness, enrolledER)).To(Succeed())
 		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledER, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
