@@ -289,7 +289,24 @@ func (s *Services) importOCIBundle(ctx context.Context, bundlePath string) bool 
 	return true
 }
 
-var ociTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+var (
+	ociTagPattern       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	repositoryComponent = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+)
+
+// validRepository rejects path traversal and anything outside the OCI
+// repository grammar before the name becomes a directory in the storage.
+func validRepository(repository string) bool {
+	if repository == "" {
+		return false
+	}
+	for _, component := range strings.Split(repository, "/") {
+		if !repositoryComponent.MatchString(component) {
+			return false
+		}
+	}
+	return true
+}
 
 func splitRepositoryTag(ref string) (string, string, error) {
 	path := repositoryPath(ref)
@@ -297,11 +314,11 @@ func splitRepositoryTag(ref string) (string, string, error) {
 	if i <= 0 || i == len(path)-1 || !filepath.IsLocal(path) {
 		return "", "", fmt.Errorf("invalid image reference %q", ref)
 	}
-	tag := path[i+1:]
-	// The tag becomes a directory name in the registry storage, so accept only
-	// the OCI tag grammar and reject path separators and traversal.
-	if !ociTagPattern.MatchString(tag) {
+	repository, tag := path[:i], path[i+1:]
+	// Both become directory names in the registry storage, so accept only the
+	// OCI grammars and reject path separators and traversal.
+	if !validRepository(repository) || !ociTagPattern.MatchString(tag) {
 		return "", "", fmt.Errorf("invalid image reference %q", ref)
 	}
-	return path[:i], tag, nil
+	return repository, tag, nil
 }
