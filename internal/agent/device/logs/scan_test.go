@@ -32,8 +32,13 @@ func TestScanAliveErrorPrecedence(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "When the caller cancels after the scan state is read it should return the caller's error",
+			name:    "When the caller cancels before the scan state is read it should return the caller's error",
 			ctx:     &errSequenceContext{Context: context.Background(), errs: []error{nil, context.Canceled}},
+			wantErr: context.Canceled,
+		},
+		{
+			name:    "When the caller cancels after the scan state is read it should return the caller's error",
+			ctx:     &errSequenceContext{Context: context.Background(), errs: []error{nil, nil, context.Canceled}},
 			wantErr: context.Canceled,
 		},
 		{
