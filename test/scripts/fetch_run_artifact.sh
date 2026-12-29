@@ -52,6 +52,36 @@ producer_stopped() {
     "${scratch}/jobs" >/dev/null 2>&1
 }
 
+# One connection to the artifact storage is much slower than the network of the
+# runner, and so is unpacking while downloading. The zip checksums verify the
+# result.
+download_ranges() {
+  local size url zip chunk connections offset pid pids=() result=0
+  size="$(jq -er '.artifacts[0].size_in_bytes' "${scratch}/artifacts")" || return 1
+  url="$(curl -sS --max-time 30 -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer ${GH_TOKEN:?}" \
+    "$(jq -r '.artifacts[0].archive_download_url' "${scratch}/artifacts")")" || return 1
+  [[ -n "${url}" ]] || return 1
+
+  # The URL expires after a minute, so all ranges start right away.
+  connections=$((size / (16 << 20) + 1))
+  ((connections <= 8)) || connections=8
+  chunk=$((size / connections + 1))
+  zip="$(mktemp "${destination}/.artifact.XXXXXX")"
+  for ((offset = 0; offset < size; offset += chunk)); do
+    curl -fsS --speed-limit 100000 --speed-time 30 -r "${offset}-$((offset + chunk - 1))" "${url}" |
+      dd of="${zip}" bs=1M iflag=fullblock oflag=seek_bytes seek="${offset}" conv=notrunc status=none &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "${pid}" || result=1
+  done
+  if ((result == 0)); then
+    unzip -q -o "${zip}" -d "${destination}" || result=1
+  fi
+  rm -f "${zip}"
+  return "${result}"
+}
+
 echo "Waiting for artifact ${artifact}"
 start="${SECONDS}"
 next_producer_check="${producer_interval}"
@@ -74,5 +104,8 @@ done
 
 echo "Artifact ${artifact} is available after $((SECONDS - start))s; downloading"
 mkdir -p "${destination}"
-gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name "${artifact}" --dir "${destination}"
+if ! download_ranges; then
+  echo "Downloading ${artifact} in ranges failed; downloading it with gh"
+  gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name "${artifact}" --dir "${destination}"
+fi
 echo "Downloaded ${artifact} after $((SECONDS - start))s"

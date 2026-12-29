@@ -54,14 +54,17 @@ nip.io:53 {
 }
 COREFILE_EOF
 
-# 5. Start host CoreDNS in background
+# 5. Start host CoreDNS in background. It must not inherit the output of this
+#    script: a CI step only ends when everything that holds its output is gone,
+#    or after a grace period of 5 seconds.
 cd "${COREDNS_DIR}"
-sudo ./coredns -conf Corefile &
+sudo ./coredns -conf Corefile > coredns.log 2>&1 &
 COREDNS_PID=$!
 echo "Host CoreDNS started (PID ${COREDNS_PID})"
 sleep 2
 if ! sudo kill -0 "${COREDNS_PID}" 2>/dev/null; then
     echo "ERROR: Host CoreDNS exited unexpectedly" >&2
+    cat coredns.log >&2
     exit 1
 fi
 
