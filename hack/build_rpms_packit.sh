@@ -68,7 +68,12 @@ MOCKCFG
   echo "Starting packit build in-mock (root=$ROOT), resultdir=$PACKIT_OUTPUT_DIR"
 
   # Run packit in background so we can tail the log
-  packit -d build in-mock --root "$ROOT" --resultdir "$PACKIT_OUTPUT_DIR" &
+  # packit edits the spec, so every attempt starts from the original one.
+  # shellcheck disable=SC2016
+  ./hack/retry_repo_metadata.sh bash -c '
+    cp /tmp/flightctl.spec packaging/rpm/flightctl.spec
+    exec packit -d build in-mock --root "$1" --resultdir "$2"
+  ' packit-build "$ROOT" "$PACKIT_OUTPUT_DIR" &
   local packit_pid=$!
 
   echo "Tailing $PACKIT_OUTPUT_DIR/build.log (mock build log)..."
