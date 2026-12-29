@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 )
 
@@ -195,6 +196,9 @@ func (s *Services) uploadBundle(ctx context.Context, bundlePath string) error {
 }
 
 func (s *Services) uploadOCIBundle(ctx context.Context, bundlePath string) error {
+	if s.importOCIBundle(ctx, bundlePath) {
+		return nil
+	}
 	dir, err := os.MkdirTemp("", "e2e-oci-bundle-")
 	if err != nil {
 		return err
@@ -203,7 +207,11 @@ func (s *Services) uploadOCIBundle(ctx context.Context, bundlePath string) error
 	if err := extractTar(bundlePath, dir); err != nil {
 		return err
 	}
-	refs, err := parseE2ERefs(filepath.Join(dir, "e2e-refs.tsv"))
+	refsFile, err := os.ReadFile(filepath.Join(dir, "e2e-refs.tsv"))
+	if err != nil {
+		return err
+	}
+	refs, err := parseE2ERefs(refsFile)
 	if err != nil {
 		return err
 	}
@@ -230,8 +238,9 @@ func (s *Services) uploadDockerArchiveBundle(ctx context.Context, bundlePath str
 }
 
 type e2eRef struct {
-	tag string
-	ref string
+	tag    string
+	ref    string
+	digest digest.Digest
 }
 
 func (s *Services) copyRefsParallel(ctx context.Context, refs []e2eRef, copyFn func(context.Context, e2eRef) error) error {
@@ -280,11 +289,15 @@ func (s *Services) copyPreserveDigest(ctx context.Context, src, originalRef stri
 }
 
 func destDockerRef(registryURL, ref string) string {
-	path := ref
-	if idx := strings.Index(ref, "/"); idx != -1 {
-		path = ref[idx+1:]
+	return fmt.Sprintf("docker://%s/%s", registryURL, repositoryPath(ref))
+}
+
+// repositoryPath returns an image reference without its registry.
+func repositoryPath(ref string) string {
+	if _, path, found := strings.Cut(ref, "/"); found {
+		return path
 	}
-	return fmt.Sprintf("docker://%s/%s", registryURL, path)
+	return ref
 }
 
 func (s *Services) skopeoCopy(ctx context.Context, ref, src, dst string, preserveDigests bool) error {
@@ -434,11 +447,7 @@ func tarContains(bundlePath, name string) (bool, error) {
 	}
 }
 
-func parseE2ERefs(path string) ([]e2eRef, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func parseE2ERefs(b []byte) ([]e2eRef, error) {
 	var out []e2eRef
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
