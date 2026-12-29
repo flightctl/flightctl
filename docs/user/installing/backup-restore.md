@@ -224,13 +224,18 @@ After the restore operation completes, verify the restore:
 
 ### Child instance reporting after restore
 
-A restored instance keeps the identity and private key stored in its database. If the original instance is still running and reporting to a parent, do not start the restored copy with instance reporting enabled. Both copies would use the same identity.
+A restored instance keeps the identity and private key stored in its database. If the original instance is still running and reporting to a parent, both copies would use the same identity.
 
-Before you start a restored copy that runs beside the original:
+The restore command automatically starts services with the restored configuration. Isolate the restored host from the network before you run the restore command, and keep it isolated until reporting is disabled and the change takes effect.
 
-1. Set `instanceReporting.enabled` to `false` in the restored copy's service configuration.
-2. Start the restored copy and verify local operation.
-3. If the restored copy must replace the original, stop the original before you enable reporting on the restored copy.
+Before you restore a copy that runs beside the original:
+
+1. Disconnect the restored host from the network, or block its outbound access to the parent.
+2. Run `flightctl-restore`.
+3. Set `instanceReporting.enabled` to `false` in the restored copy's service configuration.
+4. Restart the `flightctl-periodic` service so the change takes effect.
+5. Verify local operation and confirm that `flightctl get parentconnection` reports `NotConfigured`, then reconnect the host to the network.
+6. If the restored copy must replace the original, stop the original before you enable reporting on the restored copy.
 
 For more information, see [Managing child instance connections](../using/managing-instances.md).
 

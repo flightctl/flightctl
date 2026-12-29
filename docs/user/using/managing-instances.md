@@ -31,9 +31,11 @@ The configuration fields are:
 * `reportInterval`: The interval between reports. The default is 5 minutes. The value must be positive.
 * `displayName`: A human-readable name for the child instance.
 
-Certificate, key, and CA values accept a file path or inline PEM content. Inline private keys are redacted from service logs.
+Certificate, key, and CA values accept a file path or inline PEM content. Certificate, key, and CA values are redacted from service logs.
 
-If the configuration is missing or invalid, Flight Control disables reporting and continues normal local operation. The service does not fail because of an invalid `instanceReporting` section.
+If the `instanceReporting` configuration is invalid, Flight Control disables reporting and continues normal local operation. The service does not fail because of an invalid `instanceReporting` section.
+
+If credential files cannot be read or parsed, Flight Control keeps reporting enabled and retries loading the credentials. Reporting remains disconnected until the credentials are available. Local operation continues while the service retries.
 
 ## Registration and approval
 
@@ -100,4 +102,4 @@ The child identity is a random UUID and an ECDSA P-256 private key. The identity
 
 If the child database is replaced with an empty database, the child creates a new identity and registers as a new instance. Data for the old instance remains on the parent.
 
-A restored backup contains the same identity and private key as the original instance. Do not run a restored copy with instance reporting enabled while the original instance is still reporting. Disable `instanceReporting` in the restored copy before starting it, or keep the restored copy offline until it replaces the original. See [Backup and restore](../installing/backup-restore.md).
+A restored backup contains the same identity and private key as the original instance. Do not run a restored copy with instance reporting enabled while the original instance is still reporting. Follow the restore procedure to isolate the restored host and disable reporting before reconnecting it. See [Backup and restore](../installing/backup-restore.md).
