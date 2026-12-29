@@ -36,6 +36,7 @@ type TestHelper interface {
 	Error(args ...any)
 	Errorf(format string, args ...any)
 	FailNow()
+	Fatalf(format string, args ...any)
 }
 
 type Server struct {
