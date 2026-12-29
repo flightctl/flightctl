@@ -37,13 +37,16 @@ jobs:
 
       # With redirect_dir enabled, the default of this kernel, podman cannot use
       # the overlay upper directory as the layer diff and compares the whole
-      # multi-GB bootc root filesystem on every commit instead. This has to run
-      # before root's podman is first used, which records whether it can.
+      # multi-GB bootc root filesystem on every commit instead. Podman checks
+      # this once per boot, and something on the runner uses root's podman
+      # before this step, so drop the recorded answer.
       - name: Enable native overlay diff
         run: |
-          echo N | sudo tee /sys/module/overlay/parameters/redirect_dir ||
-            echo "::warning::Could not disable overlay redirect_dir; image commits will be slow"
-          sudo podman info | grep -i "native overlay diff" || true
+          echo N | sudo tee /sys/module/overlay/parameters/redirect_dir || true
+          sudo find /run/containers/storage/overlay -maxdepth 1 -name 'native-diff*' -print -delete || true
+          if ! sudo podman info | grep -i 'native overlay diff: "true"'; then
+            echo "::warning::Podman does not use native overlay diffs; image commits will be slow"
+          fi
 
       - name: Restore bootc-image-builder cache
         id: cache-bootc-restore
