@@ -27,7 +27,10 @@ type terminalChannelError struct {
 func (e *terminalChannelError) Error() string { return e.err.Error() }
 func (e *terminalChannelError) Unwrap() error { return e.err }
 
-var errHandshakeTimeout = errors.New("timed out waiting for parent welcome")
+var (
+	errHandshakeTimeout = errors.New("timed out waiting for parent welcome")
+	errSendTimeout      = status.Error(codes.DeadlineExceeded, "timed out sending channel message")
+)
 
 type channelMessageResult struct {
 	msg *instancev1.InstanceChannelMessage
@@ -36,7 +39,13 @@ type channelMessageResult struct {
 
 func (r *Reporter) run(ctx context.Context) error {
 	if !r.cfg.Enabled {
-		return r.writeNotConfigured(ctx)
+		err := r.retryStoreOperation(ctx, "persist disabled instance state", func() error {
+			return r.writeNotConfigured(ctx)
+		})
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
 	}
 	if err := r.ensureLoadableConfig(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -45,8 +54,11 @@ func (r *Reporter) run(ctx context.Context) error {
 		return err
 	}
 
-	identity, err := r.EnsureIdentity(ctx)
+	identity, err := r.ensureIdentityWithRetry(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	if len(identity.Certificate) == 0 {
@@ -65,8 +77,11 @@ func (r *Reporter) run(ctx context.Context) error {
 		if resp.GetState() == instancev1.RegistrationState_REGISTRATION_STATE_REJECTED {
 			return nil
 		}
-		identity, err = r.deps.Store.GetIdentity(ctx)
+		identity, err = r.getIdentityWithRetry(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		if identity == nil || len(identity.Certificate) == 0 {
@@ -76,7 +91,10 @@ func (r *Reporter) run(ctx context.Context) error {
 		}
 	}
 
-	if err := r.ensureConfiguredState(ctx, identity); err != nil {
+	if err := r.ensureConfiguredStateWithRetry(ctx, identity); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	return r.runChannelWithReconnect(ctx, identity)
@@ -136,7 +154,9 @@ func (r *Reporter) ensureConfiguredState(ctx context.Context, identity *model.In
 	state.DisplayName = r.cfg.DisplayName
 	state.ParentURL = r.cfg.ParentURL
 	state.ReportIntervalSeconds = int(durationSeconds(r.cfg.ReportInterval))
-	if certificate, err := flightctlcrypto.ParsePEMCertificate(identity.Certificate); err == nil {
+	if certificate, err := flightctlcrypto.ParsePEMCertificate(identity.Certificate); err != nil {
+		r.deps.Log.WithError(err).Warn("Failed to parse instance certificate while updating connection state")
+	} else {
 		state.CertificateExpirationTime = &certificate.NotAfter
 	}
 	switch state.State {
@@ -175,7 +195,10 @@ func (r *Reporter) runChannelWithReconnect(ctx context.Context, identity *model.
 		if waitErr := r.wait(ctx, delay); waitErr != nil {
 			return nil
 		}
-		if latest, loadErr := r.deps.Store.GetIdentity(ctx); loadErr == nil && latest != nil {
+		latest, loadErr := r.deps.Store.GetIdentity(ctx)
+		if loadErr != nil {
+			r.deps.Log.WithError(loadErr).Warn("Failed to refresh instance identity; using the last known identity")
+		} else if latest != nil {
 			identity = latest
 		}
 	}
@@ -184,18 +207,20 @@ func (r *Reporter) runChannelWithReconnect(ctx context.Context, identity *model.
 func (r *Reporter) runChannel(ctx context.Context, identity *model.InstanceIdentity) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
 
-	client, stream, organizations, err := r.openChannel(ctx, identity)
+	client, stream, organizations, err := r.openChannel(ctx, streamCtx, streamCancel, identity)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = client.Close() }()
-	defer func() { _ = stream.CloseSend() }()
+	defer r.closeClient(client)
+	defer r.closeSend(stream)
 
-	return r.runHeartbeatLoop(ctx, stream, identity, organizations)
+	return r.runHeartbeatLoop(ctx, streamCancel, stream, identity, organizations)
 }
 
-func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIdentity) (Client, instancev1.InstanceService_InstanceChannelClient, []*instancev1.ProposedOrganization, error) {
+func (r *Reporter) openChannel(ctx, streamCtx context.Context, streamCancel context.CancelFunc, identity *model.InstanceIdentity) (Client, instancev1.InstanceService_InstanceChannelClient, []*instancev1.ProposedOrganization, error) {
 	cert, err := tls.X509KeyPair(identity.Certificate, []byte(identity.PrivateKey))
 	if err != nil {
 		err := fmt.Errorf("load instance certificate: %w", err)
@@ -230,16 +255,16 @@ func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIden
 		return nil, nil, nil, &terminalChannelError{err: err}
 	}
 
-	stream, err := client.OpenChannel(ctx)
+	stream, err := client.OpenChannel(streamCtx)
 	if err != nil {
-		_ = client.Close()
+		r.closeClient(client)
 		r.markDisconnected(ctx)
 		return nil, nil, nil, r.recordRPCError(ctx, err)
 	}
 
 	organizations, err := r.proposedOrganizations(ctx)
 	if err != nil {
-		_ = client.Close()
+		r.closeClient(client)
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
 		}
@@ -258,10 +283,10 @@ func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIden
 		LastReportId:         "",
 		SynchronizedGrantIds: []string{},
 	}
-	if err := stream.Send(&instancev1.InstanceChannelMessage{
+	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: hello},
 	}); err != nil {
-		_ = client.Close()
+		r.closeClient(client)
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
 		}
@@ -271,7 +296,7 @@ func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIden
 
 	msg, err := r.receiveHandshake(ctx, stream)
 	if err != nil {
-		_ = client.Close()
+		r.closeClient(client)
 		r.markDisconnected(ctx)
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
@@ -290,7 +315,7 @@ func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIden
 	case *instancev1.InstanceChannelMessage_Error:
 		channelErr := payload.Error
 		err := fmt.Errorf("parent error %s: %s", channelErr.GetCode(), channelErr.GetMessage())
-		_ = client.Close()
+		r.closeClient(client)
 		r.markDisconnected(ctx)
 		r.recordError(ctx, channelErr.GetCode(), err)
 		if channelErr.GetRetryable() {
@@ -299,26 +324,26 @@ func (r *Reporter) openChannel(ctx context.Context, identity *model.InstanceIden
 		return nil, nil, nil, &terminalChannelError{err: err}
 	default:
 		err := fmt.Errorf("expected welcome from parent, got %T", msg.GetPayload())
-		_ = client.Close()
+		r.closeClient(client)
 		r.markDisconnected(ctx)
 		r.recordError(ctx, "ProtocolError", err)
 		return nil, nil, nil, &terminalChannelError{err: err}
 	}
 	if err := r.applyGrants(ctx, identity, organizations, welcome.GetGrants()); err != nil {
-		_ = client.Close()
+		r.closeClient(client)
 		return nil, nil, nil, err
 	}
 	return client, stream, organizations, nil
 }
 
-func (r *Reporter) runHeartbeatLoop(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization) (bool, error) {
+func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization) (bool, error) {
 	incoming := make(chan *instancev1.InstanceChannelMessage, 1)
 	errCh := make(chan error, 1)
 	go r.readChannel(ctx, stream, incoming, errCh)
 
 	stable := false
 	lastOrganizations := organizations
-	reportID, err := r.sendHeartbeat(ctx, stream, organizations, false)
+	reportID, err := r.sendHeartbeat(ctx, streamCancel, stream, organizations, false)
 	if err != nil {
 		if ctx.Err() != nil {
 			return stable, nil
@@ -389,7 +414,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, stream instancev1.Insta
 						lastOrganizations = currentOrganizations
 					}
 				}
-				id, err := r.sendHeartbeat(ctx, stream, currentOrganizations, includeOrganizations)
+				id, err := r.sendHeartbeat(ctx, streamCancel, stream, currentOrganizations, includeOrganizations)
 				if err != nil {
 					if ctx.Err() != nil {
 						return stable, nil
@@ -430,7 +455,7 @@ func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceSe
 	}
 }
 
-func (r *Reporter) sendHeartbeat(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, organizations []*instancev1.ProposedOrganization, includeOrganizations bool) (string, error) {
+func (r *Reporter) sendHeartbeat(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, organizations []*instancev1.ProposedOrganization, includeOrganizations bool) (string, error) {
 	report := &instancev1.Report{
 		ReportId:             uuid.NewString(),
 		SentAt:               timestamppb.New(r.deps.Clock.Now()),
@@ -441,12 +466,38 @@ func (r *Reporter) sendHeartbeat(ctx context.Context, stream instancev1.Instance
 	if includeOrganizations {
 		report.OrganizationList = &instancev1.OrganizationList{Organizations: organizations}
 	}
-	if err := stream.Send(&instancev1.InstanceChannelMessage{
+	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
 	}); err != nil {
 		return "", err
 	}
 	return report.ReportId, nil
+}
+
+func (r *Reporter) sendChannelMessage(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, msg *instancev1.InstanceChannelMessage) error {
+	sendResult := make(chan error, 1)
+	go func() {
+		sendResult <- stream.Send(msg)
+	}()
+
+	timer := time.NewTimer(r.responseTimeout())
+	defer timer.Stop()
+
+	select {
+	case err := <-sendResult:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		streamCancel()
+		return errSendTimeout
+	}
+}
+
+func (r *Reporter) closeSend(stream instancev1.InstanceService_InstanceChannelClient) {
+	if err := stream.CloseSend(); err != nil {
+		r.deps.Log.WithError(err).Debug("Failed to close instance channel send stream")
+	}
 }
 
 func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, msg *instancev1.InstanceChannelMessage, inFlightReportID string) (bool, error) {

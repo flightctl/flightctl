@@ -184,6 +184,108 @@ func TestRunReconnectsAfterTransientChannelFailure(t *testing.T) {
 	require.GreaterOrEqual(t, calls.Load(), int32(2))
 }
 
+func TestRunRetriesTransientIdentityStoreFailure(t *testing.T) {
+	identity, _ := newIdentityWithCertificate(t)
+	store := &channelStore{
+		identity:          identity,
+		getIdentityErrors: []error{errors.New("database unavailable")},
+	}
+	stream := newFakeChannelStream()
+	client := &channelClient{
+		openChannel: func(ctx context.Context) (instancev1.InstanceService_InstanceChannelClient, error) {
+			stream.ctx = ctx
+			return stream, nil
+		},
+	}
+	fakeClock := clocktesting.NewFakeClock(time.Now())
+	r := newChannelReporter(t, store, client, fakeClock)
+	r.cfg.ReportInterval = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(ctx)
+	}()
+
+	require.Eventually(t, func() bool {
+		fakeClock.Step(20 * time.Millisecond)
+		return store.identityCallsSnapshot() >= 2
+	}, 2*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool {
+		_, state := store.snapshot()
+		return state != nil && state.State == domain.ParentConnectionStateConnected
+	}, 2*time.Second, time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+func TestRunRetriesTransientStateStoreFailure(t *testing.T) {
+	identity, _ := newIdentityWithCertificate(t)
+	store := &channelStore{
+		identity:             identity,
+		saveExportStateError: []error{errors.New("database unavailable")},
+	}
+	stream := newFakeChannelStream()
+	client := &channelClient{
+		openChannel: func(ctx context.Context) (instancev1.InstanceService_InstanceChannelClient, error) {
+			stream.ctx = ctx
+			return stream, nil
+		},
+	}
+	fakeClock := clocktesting.NewFakeClock(time.Now())
+	r := newChannelReporter(t, store, client, fakeClock)
+	r.cfg.ReportInterval = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Run(ctx)
+	}()
+
+	require.Eventually(t, func() bool {
+		fakeClock.Step(20 * time.Millisecond)
+		_, state := store.snapshot()
+		return state != nil && state.State == domain.ParentConnectionStateConnected
+	}, 2*time.Second, time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+func TestSendChannelMessageTimesOutBlockedSend(t *testing.T) {
+	identity, _ := newIdentityWithCertificate(t)
+	store := &channelStore{identity: identity}
+	r := newChannelReporter(t, store, &channelClient{}, clocktesting.NewFakeClock(time.Now()))
+	r.cfg.ReportInterval = 20 * time.Millisecond
+
+	stream := newFakeChannelStream()
+	stream.blockSend = true
+	stream.sendReturned = make(chan struct{})
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	stream.ctx = streamCtx
+
+	done := make(chan error, 1)
+	go func() {
+		done <- r.sendChannelMessage(context.Background(), streamCancel, stream, &instancev1.InstanceChannelMessage{})
+	}()
+
+	select {
+	case err := <-done:
+		require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the send deadline")
+	}
+
+	select {
+	case <-stream.sendReturned:
+	case <-time.After(time.Second):
+		t.Fatal("canceling the stream did not unblock the send")
+	}
+}
+
 func TestRunReconnectsAfterAcknowledgementTimeout(t *testing.T) {
 	identity, _ := newIdentityWithCertificate(t)
 	store := &channelStore{identity: identity}
@@ -482,15 +584,24 @@ func TestReportDelayIsCapped(t *testing.T) {
 }
 
 type channelStore struct {
-	mu       sync.RWMutex
-	identity *model.InstanceIdentity
-	state    *model.InstanceExportState
+	mu                   sync.RWMutex
+	identity             *model.InstanceIdentity
+	state                *model.InstanceExportState
+	getIdentityErrors    []error
+	getIdentityCalls     int
+	saveExportStateError []error
 }
 
 func (s *channelStore) InitialMigration(ctx context.Context) error { return nil }
 func (s *channelStore) GetIdentity(ctx context.Context) (*model.InstanceIdentity, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getIdentityCalls++
+	if len(s.getIdentityErrors) > 0 {
+		err := s.getIdentityErrors[0]
+		s.getIdentityErrors = s.getIdentityErrors[1:]
+		return nil, err
+	}
 	if s.identity == nil {
 		return nil, nil
 	}
@@ -524,11 +635,22 @@ func (s *channelStore) GetExportState(ctx context.Context) (*model.InstanceExpor
 func (s *channelStore) SaveExportState(ctx context.Context, state *model.InstanceExportState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.saveExportStateError) > 0 {
+		err := s.saveExportStateError[0]
+		s.saveExportStateError = s.saveExportStateError[1:]
+		return err
+	}
 	state.ID = model.InstanceExportStateRowID
 	stateCopy := *state
 	s.state = &stateCopy
 	return nil
 }
+func (s *channelStore) identityCallsSnapshot() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.getIdentityCalls
+}
+
 func (s *channelStore) snapshot() (*model.InstanceIdentity, *model.InstanceExportState) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -572,12 +694,14 @@ func (f *channelClientFactory) NewClient(serverURL string, caBundle []byte, cert
 }
 
 type fakeChannelStream struct {
-	ctx         context.Context
-	sent        chan *instancev1.InstanceChannelMessage
-	recv        chan *instancev1.InstanceChannelMessage
-	skipWelcome bool
-	skipAck     bool
-	onSend      func(msg *instancev1.InstanceChannelMessage)
+	ctx          context.Context
+	sent         chan *instancev1.InstanceChannelMessage
+	recv         chan *instancev1.InstanceChannelMessage
+	skipWelcome  bool
+	skipAck      bool
+	blockSend    bool
+	sendReturned chan struct{}
+	onSend       func(msg *instancev1.InstanceChannelMessage)
 }
 
 func newFakeChannelStream() *fakeChannelStream {
@@ -589,6 +713,13 @@ func newFakeChannelStream() *fakeChannelStream {
 }
 
 func (f *fakeChannelStream) Send(msg *instancev1.InstanceChannelMessage) error {
+	if f.blockSend {
+		<-f.ctx.Done()
+		if f.sendReturned != nil {
+			close(f.sendReturned)
+		}
+		return f.ctx.Err()
+	}
 	f.sent <- msg
 	if hello := msg.GetHello(); hello != nil && !f.skipWelcome {
 		f.recv <- &instancev1.InstanceChannelMessage{

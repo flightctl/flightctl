@@ -19,6 +19,7 @@ import (
 const (
 	instanceAPIVersion     = "v1"
 	instanceVersionMetaKey = "flightctl-api-version"
+	defaultUnaryRPCTimeout = 30 * time.Second
 )
 
 type Client interface {
@@ -85,16 +86,28 @@ func (f *GRPCClientFactory) NewClient(serverURL string, caBundle []byte, cert tl
 }
 
 type grpcClient struct {
-	conn   *grpc.ClientConn
-	client instancev1.InstanceServiceClient
+	conn       *grpc.ClientConn
+	client     instancev1.InstanceServiceClient
+	rpcTimeout time.Duration
 }
 
 func (c *grpcClient) Register(ctx context.Context, req *instancev1.RegisterRequest) (*instancev1.RegisterResponse, error) {
-	return c.client.Register(withInstanceVersion(ctx), req)
+	ctx, cancel := context.WithTimeout(withInstanceVersion(ctx), c.unaryRPCTimeout())
+	defer cancel()
+	return c.client.Register(ctx, req)
 }
 
 func (c *grpcClient) GetRegistration(ctx context.Context, req *instancev1.GetRegistrationRequest) (*instancev1.GetRegistrationResponse, error) {
-	return c.client.GetRegistration(withInstanceVersion(ctx), req)
+	ctx, cancel := context.WithTimeout(withInstanceVersion(ctx), c.unaryRPCTimeout())
+	defer cancel()
+	return c.client.GetRegistration(ctx, req)
+}
+
+func (c *grpcClient) unaryRPCTimeout() time.Duration {
+	if c.rpcTimeout > 0 {
+		return c.rpcTimeout
+	}
+	return defaultUnaryRPCTimeout
 }
 
 func (c *grpcClient) OpenChannel(ctx context.Context) (instancev1.InstanceService_InstanceChannelClient, error) {

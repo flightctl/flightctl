@@ -100,6 +100,17 @@ func (r *Reporter) EnsureIdentity(ctx context.Context) (*model.InstanceIdentity,
 		return identity, nil
 	}
 
+	identity, err = newInstanceIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.deps.Store.CreateIdentity(ctx, identity); err != nil {
+		return nil, err
+	}
+	return identity, nil
+}
+
+func newInstanceIdentity() (*model.InstanceIdentity, error) {
 	instanceID := uuid.New()
 	_, privateKey, err := flightctlcrypto.NewKeyPair()
 	if err != nil {
@@ -117,16 +128,11 @@ func (r *Reporter) EnsureIdentity(ctx context.Context) (*model.InstanceIdentity,
 	if err != nil {
 		return nil, fmt.Errorf("create instance CSR: %w", err)
 	}
-
-	identity = &model.InstanceIdentity{
+	return &model.InstanceIdentity{
 		InstanceID: instanceID,
 		PrivateKey: string(keyPEM),
 		CSR:        csr,
-	}
-	if err := r.deps.Store.CreateIdentity(ctx, identity); err != nil {
-		return nil, err
-	}
-	return identity, nil
+	}, nil
 }
 
 func (r *Reporter) Register(ctx context.Context) (*instancev1.RegisterResponse, error) {
@@ -141,7 +147,7 @@ func (r *Reporter) Register(ctx context.Context) (*instancev1.RegisterResponse, 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = client.Close() }()
+	defer r.closeClient(client)
 	return r.registerWithClient(ctx, identity, client)
 }
 
@@ -152,6 +158,12 @@ func (r *Reporter) newClient(ctx context.Context) (Client, error) {
 		return nil, err
 	}
 	return client, nil
+}
+
+func (r *Reporter) closeClient(client Client) {
+	if err := client.Close(); err != nil {
+		r.deps.Log.WithError(err).Debug("Failed to close instance client")
+	}
 }
 
 func (r *Reporter) registerWithClient(ctx context.Context, identity *model.InstanceIdentity, client Client) (*instancev1.RegisterResponse, error) {
@@ -225,7 +237,7 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "WaitForApproval")
 	defer span.End()
 
-	identity, err := r.EnsureIdentity(ctx)
+	identity, err := r.ensureIdentityWithRetry(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +245,7 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = client.Close() }()
+	defer r.closeClient(client)
 
 	if err := r.registerWithRetry(ctx, identity, client); err != nil {
 		return nil, err
@@ -271,7 +283,8 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 				attempt = 0
 				continue
 			case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Aborted, codes.FailedPrecondition:
-				_ = r.recordRPCError(ctx, err)
+				// recordRPCError persists the failure; retry the original error.
+				r.recordRPCError(ctx, err)
 				continue
 			default:
 				return nil, r.recordRPCError(ctx, err)
@@ -399,13 +412,19 @@ func (r *Reporter) acceptCertificate(ctx context.Context, identity *model.Instan
 		r.recordError(ctx, "CertificateInvalid", err)
 		return err
 	}
-	if err := r.deps.Store.UpdateIdentityCertificate(ctx, identity.ID, identity.CSR, []byte(certificatePEM)); err != nil {
+	if err := r.retryStoreOperation(ctx, "store approved instance certificate", func() error {
+		return r.deps.Store.UpdateIdentityCertificate(ctx, identity.ID, identity.CSR, []byte(certificatePEM))
+	}); err != nil {
 		return err
 	}
 	identity.Certificate = []byte(certificatePEM)
 
-	state, err := r.loadState(ctx, identity)
-	if err != nil {
+	var state *model.InstanceExportState
+	if err := r.retryStoreOperation(ctx, "load approved instance state", func() error {
+		var err error
+		state, err = r.loadState(ctx, identity)
+		return err
+	}); err != nil {
 		return err
 	}
 	state.Configured = true
@@ -414,16 +433,22 @@ func (r *Reporter) acceptCertificate(ctx context.Context, identity *model.Instan
 	state.LastErrorTime = nil
 	state.LastErrorReason = ""
 	state.LastErrorMessage = ""
-	return r.deps.Store.SaveExportState(ctx, state)
+	return r.retryStoreOperation(ctx, "persist approved instance state", func() error {
+		return r.deps.Store.SaveExportState(ctx, state)
+	})
 }
 
 func (r *Reporter) rejectRegistration(ctx context.Context, reason string) error {
-	identity, err := r.EnsureIdentity(ctx)
+	identity, err := r.ensureIdentityWithRetry(ctx)
 	if err != nil {
 		return err
 	}
-	state, err := r.loadState(ctx, identity)
-	if err != nil {
+	var state *model.InstanceExportState
+	if err := r.retryStoreOperation(ctx, "load rejected instance state", func() error {
+		var err error
+		state, err = r.loadState(ctx, identity)
+		return err
+	}); err != nil {
 		return err
 	}
 	now := r.deps.Clock.Now()
@@ -434,7 +459,9 @@ func (r *Reporter) rejectRegistration(ctx context.Context, reason string) error 
 	state.LastErrorTime = &now
 	state.LastErrorReason = reason
 	state.LastErrorMessage = reason
-	return r.deps.Store.SaveExportState(ctx, state)
+	return r.retryStoreOperation(ctx, "persist rejected instance state", func() error {
+		return r.deps.Store.SaveExportState(ctx, state)
+	})
 }
 
 func (r *Reporter) loadState(ctx context.Context, identity *model.InstanceIdentity) (*model.InstanceExportState, error) {
@@ -467,7 +494,10 @@ func (r *Reporter) clearError(ctx context.Context) error {
 
 func (r *Reporter) recordRPCError(ctx context.Context, rpcErr error) error {
 	if status.Code(rpcErr) == codes.Unimplemented {
-		unsupported, _ := unsupportedVersionFromError(rpcErr)
+		unsupported, ok := unsupportedVersionFromError(rpcErr)
+		if !ok {
+			unsupported = nil
+		}
 		message := "the parent does not support the requested instance protocol version"
 		if unsupported != nil {
 			message = fmt.Sprintf("requested protocol version %q is not supported; supported versions: %v", unsupported.GetRequestedVersion(), unsupported.GetSupportedVersions())
@@ -530,6 +560,66 @@ func (r *Reporter) wait(ctx context.Context, delay time.Duration) error {
 	case <-timer.C():
 		return nil
 	}
+}
+
+func (r *Reporter) retryStoreOperation(ctx context.Context, operation string, operationFn func() error) error {
+	for attempt := 1; ; attempt++ {
+		err := operationFn()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.deps.Log.WithError(err).Warnf("Failed to %s; retrying", operation)
+		if waitErr := r.wait(ctx, r.reportDelay(attempt)); waitErr != nil {
+			return waitErr
+		}
+	}
+}
+
+func (r *Reporter) ensureIdentityWithRetry(ctx context.Context) (*model.InstanceIdentity, error) {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/instance/reporter", "EnsureIdentity")
+	defer span.End()
+
+	var identity *model.InstanceIdentity
+	if err := r.retryStoreOperation(ctx, "load instance identity", func() error {
+		var err error
+		identity, err = r.deps.Store.GetIdentity(ctx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if identity != nil {
+		return identity, nil
+	}
+
+	identity, err := newInstanceIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.retryStoreOperation(ctx, "create instance identity", func() error {
+		return r.deps.Store.CreateIdentity(ctx, identity)
+	}); err != nil {
+		return nil, err
+	}
+	return identity, nil
+}
+
+func (r *Reporter) getIdentityWithRetry(ctx context.Context) (*model.InstanceIdentity, error) {
+	var identity *model.InstanceIdentity
+	err := r.retryStoreOperation(ctx, "load instance identity", func() error {
+		var err error
+		identity, err = r.deps.Store.GetIdentity(ctx)
+		return err
+	})
+	return identity, err
+}
+
+func (r *Reporter) ensureConfiguredStateWithRetry(ctx context.Context, identity *model.InstanceIdentity) error {
+	return r.retryStoreOperation(ctx, "persist configured instance state", func() error {
+		return r.ensureConfiguredState(ctx, identity)
+	})
 }
 
 func unsupportedVersionFromError(err error) (*instancev1.UnsupportedVersion, bool) {
