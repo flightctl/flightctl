@@ -60,7 +60,6 @@ func loadDiscovery(path string) ([]specInfo, error) {
 	return e2etestutils.LoadDiscovery(path)
 }
 
-
 func loadTimings(path string) (map[string]specTiming, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -75,7 +74,6 @@ func loadTimings(path string) (map[string]specTiming, error) {
 	}
 	return timings, nil
 }
-
 
 func printSummary(assignments map[string][]string, specTimings map[string]specTiming, suiteTimings map[string]specTiming, defDuration float64, unknowns []string, specs []specInfo, sigma float64, procs int) {
 	specLookup := make(map[string]specInfo, len(specs))
@@ -177,12 +175,12 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 			if err != nil {
 				return err
 			}
-		specTimings, suiteTimings := e2etestutils.SeparateTimings(allTimings)
+			specTimings, suiteTimings := e2etestutils.SeparateTimings(allTimings)
 
-		def := defSecs
-		if def < 0 {
-			def = e2etestutils.DefaultDuration(specTimings, 60.0)
-		}
+			def := defSecs
+			if def < 0 {
+				def = e2etestutils.DefaultDuration(specTimings, 60.0)
+			}
 			fmt.Printf("Default duration for unknown specs: %.1fs\n", def)
 
 			if sigma > 0 {
@@ -192,12 +190,12 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 				fmt.Printf("Suite BeforeSuite overhead: %d suite(s) tracked\n", len(suiteTimings))
 			}
 
-		var unknowns []string
-		for _, s := range specs {
-			if _, ok := specTimings[s.Name]; !ok {
-				unknowns = append(unknowns, s.Name)
+			var unknowns []string
+			for _, s := range specs {
+				if _, ok := specTimings[s.Name]; !ok {
+					unknowns = append(unknowns, s.Name)
+				}
 			}
-		}
 			fmt.Printf("Specs: %d total, %d with timing data, %d using default\n",
 				len(specs), len(specs)-len(unknowns), len(unknowns))
 
