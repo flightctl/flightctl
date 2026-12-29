@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted default-branch workflow
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: 1.27.3
           cache: false
@@ -43,7 +43,7 @@ jobs:
 
       - name: Publish trusted E2E proof
         if: steps.attest.outputs.attested == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-proof-tree-v2-${{ steps.attest.outputs.tree }}
           path: e2e-proof.json

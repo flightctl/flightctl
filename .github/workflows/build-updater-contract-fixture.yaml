@@ -16,11 +16,11 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -49,7 +49,7 @@ jobs:
           echo 'After downloading and unzipping the artifact, run `tar -xf context.tar` in that directory and set `FLIGHTCTL_TEST_UPDATER_BUNDLE` to the absolute path of that directory.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload bundle and build evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: updater-contract-fixture-linux-${{ matrix.arch }}
           path: |
