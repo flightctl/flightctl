@@ -296,7 +296,9 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 		case instancev1.RegistrationState_REGISTRATION_STATE_PENDING,
 			instancev1.RegistrationState_REGISTRATION_STATE_UNSPECIFIED:
 			if orgErr == nil {
-				if err := r.clearError(ctx); err != nil {
+				if err := r.retryStoreOperation(ctx, "clear instance reporting error", func() error {
+					return r.clearError(ctx)
+				}); err != nil {
 					return nil, err
 				}
 			}
