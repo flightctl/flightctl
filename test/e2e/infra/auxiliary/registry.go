@@ -693,16 +693,19 @@ insecure = true
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	if _, err := stdin.Write([]byte(config)); err != nil {
-		_ = stdin.Close()
-		_ = cmd.Wait()
-		return fmt.Errorf("write registry config: %w", err)
+	_, writeErr := stdin.Write([]byte(config))
+	closeErr := stdin.Close()
+	waitErr := cmd.Wait()
+	if writeErr != nil {
+		return fmt.Errorf("write registry config: %w", errors.Join(writeErr, waitErr))
 	}
-	if err := stdin.Close(); err != nil {
-		_ = cmd.Wait()
-		return fmt.Errorf("close registry config pipe: %w", err)
+	if closeErr != nil {
+		return fmt.Errorf("close registry config pipe: %w", errors.Join(closeErr, waitErr))
 	}
-	return cmd.Wait()
+	if waitErr != nil {
+		return fmt.Errorf("write registry config: %w", waitErr)
+	}
+	return nil
 }
 
 // GetRegistrySSHPrivateKeyPath returns the path to the pre-generated SSH private key in bin/.ssh.
