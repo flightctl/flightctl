@@ -80,42 +80,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Prepare pre-baked Go caches for restore
-        # Go's module cache is read-only by design. The custom runner image
-        # pre-populates it, so make it writable for actions/cache to overlay
-        # the main-populated cache instead of failing with "File exists".
-        run: |
-          for dir in "${HOME}/go/pkg/mod" "${HOME}/.cache/go-build"; do
-            if [[ -e "${dir}" ]]; then
-              chmod -R u+rwX "${dir}"
-            fi
-          done
-
-      - name: Restore Go cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
-          echo "Started background removal of /usr/local/lib/android (PID: $!)"
-          df -h
-
-      # ========== SETUP DEPENDENCIES ==========
-      - name: Setup dependencies (KVM, libvirt, etc)
-        uses: ./.github/actions/setup-dependencies
-        with:
-          setup_kvm: yes
-          # Custom image (flightctl-ci-ubuntu-24) already has apt packages, KVM,
-          # crun, protoc, and oras. Skipping avoids apt upgrades every job.
-          skip_package_install: 'true'
-
       - name: Compute base domain
         id: base-domain
         run: |
@@ -124,11 +88,14 @@ jobs:
           echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
           echo "Computed base domain: ${IP}.nip.io"
 
-      # ========== DOWNLOAD AGENT ARTIFACTS IN PARALLEL WITH DEPLOY ==========
-      # The parent workflow starts shards as soon as backend/CLI/chart artifacts
-      # are ready, which can be several minutes before the agent image build
-      # finishes. Detached processes fetch each agent artifact as soon as it
-      # exists, while the steps that do not need them run.
+      # hashFiles fails when a file disappears while it walks the workspace, so
+      # this has to happen before background steps write there.
+      - name: Compute Go cache key
+        id: go-cache-key
+        env:
+          GO_SUM_HASH: ${{ hashFiles('**/go.sum') }}
+        run: echo "key=${RUNNER_OS}-go-${GO_SUM_HASH}" >> "$GITHUB_OUTPUT"
+
       - name: Ensure GitHub CLI
         env:
           GH_CLI_VERSION: 2.63.2
@@ -150,6 +117,23 @@ jobs:
           sudo install -m 0755 "${tmp}/gh_${GH_CLI_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh
           gh --version
 
+      # ========== PREPARE THE BACKEND CLUSTER IN PARALLEL WITH SETUP ==========
+      # Its artifacts exist before a shard starts, and it needs none of the
+      # setup below. The deploy step waits for it.
+      - name: Start backend cluster preparation
+        env:
+          TAG: ${{ inputs.tag }}
+          HOST_IP: ${{ steps.base-domain.outputs.ip }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test/scripts/background_step.sh start backend-cluster \
+            test/scripts/prepare_backend_cluster.sh "${TAG}" test/scripts/kind_cluster.yaml "${HOST_IP}"
+
+      # ========== DOWNLOAD AGENT ARTIFACTS IN PARALLEL WITH DEPLOY ==========
+      # The parent workflow starts shards as soon as backend/CLI/chart artifacts
+      # are ready, which can be several minutes before the agent image build
+      # finishes. Detached processes fetch each agent artifact as soon as it
+      # exists, while the steps that do not need them run.
       - name: Start agent artifact download
         env:
           OS_ID: ${{ inputs.os_id }}
@@ -189,27 +173,43 @@ jobs:
           setsid bash /tmp/agent-artifact-download.sh >/tmp/agent-artifact-download.log 2>&1 < /dev/null &
           echo "Started detached agent artifact download"
 
-      # ========== DEPLOY BACKEND WITH HELM ==========
-      - name: Deploy backend with Helm
-        uses: ./.github/actions/deploy-backend-with-helm
-        with:
-          tag: ${{ inputs.tag }}
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
-          auth-type: k8s
-          kind-config: test/scripts/kind_cluster.yaml
-          display-summary: ${{ matrix.ginkgo_node == 1 }}
-          wait: false
-          extra_cli_tag: ${{ inputs.tag }}
+      - name: Prepare pre-baked Go caches for restore
+        # Go's module cache is read-only by design. The custom runner image
+        # pre-populates it, so make it writable for actions/cache to overlay
+        # the main-populated cache instead of failing with "File exists".
+        run: |
+          for dir in "${HOME}/go/pkg/mod" "${HOME}/.cache/go-build"; do
+            if [[ -e "${dir}" ]]; then
+              chmod -R u+rwX "${dir}"
+            fi
+          done
 
-      # ========== PREPARE WHILE THE AGENT IMAGES ARE BUILT ==========
-      - name: Wait for API readiness
-        uses: ./.github/actions/wait-for-api-readiness
+      - name: Restore Go cache
+        uses: actions/cache/restore@v4
         with:
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-          # This starts right after the Helm install, which does not wait.
-          retries: '300'
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ runner.os }}-go-
 
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
+          echo "Started background removal of /usr/local/lib/android (PID: $!)"
+          df -h
+
+      # ========== SETUP DEPENDENCIES ==========
+      - name: Setup dependencies (KVM, libvirt, etc)
+        uses: ./.github/actions/setup-dependencies
+        with:
+          setup_kvm: yes
+          # Custom image (flightctl-ci-ubuntu-24) already has apt packages, KVM,
+          # crun, protoc, and oras. Skipping avoids apt upgrades every job.
+          skip_package_install: 'true'
+
+      # ========== COMPILE IN PARALLEL WITH THE BACKEND DEPLOYMENT ==========
       - name: Compute label filter hash
         id: compute-hash
         env:
@@ -225,6 +225,32 @@ jobs:
         with:
           name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
           path: .
+
+      - name: Start compiling helpers and suites
+        env:
+          GINKGO_NODE: ${{ matrix.ginkgo_node }}
+        run: test/scripts/prepare_e2e_shard.sh compile discovery.json assignments.json "${GINKGO_NODE}"
+
+      # ========== DEPLOY BACKEND WITH HELM ==========
+      - name: Deploy backend with Helm
+        uses: ./.github/actions/deploy-backend-with-helm
+        with:
+          tag: ${{ inputs.tag }}
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
+          auth-type: k8s
+          kind-config: test/scripts/kind_cluster.yaml
+          display-summary: ${{ matrix.ginkgo_node == 1 }}
+          wait: false
+          prepared-by: backend-cluster
+
+      # ========== PREPARE WHILE THE AGENT IMAGES ARE BUILT ==========
+      - name: Wait for API readiness
+        uses: ./.github/actions/wait-for-api-readiness
+        with:
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          # This starts right after the Helm install, which does not wait.
+          retries: '300'
 
       # The shared services and every suite have to use the same container
       # engine, or they start second copies of each other's containers. The
@@ -252,8 +278,7 @@ jobs:
           AGENT_OS_ID: ${{ inputs.os_id }}
           DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
           CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
-          GINKGO_NODE: ${{ matrix.ginkgo_node }}
-        run: test/scripts/prepare_e2e_shard.sh discovery.json assignments.json "${GINKGO_NODE}"
+        run: test/scripts/prepare_e2e_shard.sh finish
 
       # ========== STAGE E2E TEST ARTIFACTS ==========
       - name: Stage test artifacts

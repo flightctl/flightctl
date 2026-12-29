@@ -3,38 +3,39 @@
 # it overlaps with waiting for them: test certificates, helper binaries, the
 # shared auxiliary services and compiling the suites of this shard.
 #
-# Usage: prepare_e2e_shard.sh <discovery.json> <assignments.json> <node>
+# Usage: prepare_e2e_shard.sh compile <discovery.json> <assignments.json> <node>
+#        prepare_e2e_shard.sh finish
+#
+# "compile" returns immediately and does not need the backend. "finish" waits
+# for it and needs a running backend.
 set -euo pipefail
 
-discovery="${1:?discovery file is required}"
-assignments="${2:?assignments file is required}"
-node="${3:?node number is required}"
+phase="${1:?compile or finish is required}"
+shift
 
-ROOT_DIR="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
+cd "$(dirname "$(readlink -f "$0")")/../.."
+background=test/scripts/background_step.sh
 
-# Same suite selection as run_e2e_tests.sh.
-mapfile -t suites < <(jq -r --arg node "${node}" --slurpfile assignments "${assignments}" '
-    ($assignments[0][$node] // []) as $wanted |
-    [ .[] | .SuitePath as $suite_path | .SpecReports[]? |
-      select(.LeafNodeType == "It") |
-      ([.ContainerHierarchyTexts[], .LeafNodeText] | join(" ")) as $name |
-      select($wanted | index($name)) | $suite_path
-    ] | unique[]
-' "${discovery}")
-
-cd "${ROOT_DIR}"
-make bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem
-go build -o bin/ ./cmd/aux-service ./test/cmd/prewarm-e2e-vm
-
-# There are no image bundles yet, so this only starts the services and mirrors
-# the external images. The later start uploads the bundles.
-bin/aux-service start all &
-aux_pid=$!
-
-if ((${#suites[@]} > 0)); then
-    echo "Compiling ${#suites[@]} suites: ${suites[*]#"${ROOT_DIR}/"}"
-    # With /dev/null as output, go compiles into its build cache without linking.
-    go test -c -o /dev/null "${suites[@]}"
-fi
-
-wait "${aux_pid}"
+case "${phase}" in
+compile)
+    "${background}" start e2e-helpers go build -o bin/ ./cmd/aux-service ./test/cmd/prewarm-e2e-vm
+    # Not at the same time as the helpers: they share most of their packages,
+    # and two go commands would both compile them.
+    # shellcheck disable=SC2016
+    "${background}" start e2e-suites bash -c '
+        "$0" wait e2e-helpers && test/scripts/compile_e2e_suites.sh "$@"
+    ' "${background}" "$@"
+    ;;
+finish)
+    make bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem
+    "${background}" wait e2e-helpers
+    # There are no image bundles yet, so this only starts the services and
+    # mirrors the external images. The later start uploads the bundles.
+    bin/aux-service start all
+    "${background}" wait e2e-suites
+    ;;
+*)
+    echo "Unknown phase: ${phase}" >&2
+    exit 1
+    ;;
+esac
