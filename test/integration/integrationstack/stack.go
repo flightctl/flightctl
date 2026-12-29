@@ -426,9 +426,10 @@ func runningPostgresPassword(ctx context.Context) (string, error) {
 // EnsureRunning starts Postgres, Alertmanager and Redis with reuse if they are not already running,
 // then runs database migrations using the flightctl-db-migrate code path (same as production).
 // When a previous process recorded a stack that is still running and accepts the FLIGHTCTL_*
-// credentials, that is all it checks. Otherwise the stack is started, replaced (when credentials
-// differ, so init SQL applies) and migrated under a file lock, so that parallel test processes
-// neither remove each other's containers nor deadlock on CREATE INDEX.
+// credentials, that is all it checks. Otherwise missing or unusable containers are started or
+// replaced under a file lock, so that parallel test processes neither remove each other's
+// containers nor deadlock on CREATE INDEX. A Redis-only credential change replaces just Redis,
+// preserving the database.
 func EnsureRunning(ctx context.Context) error {
 	EnsureTestEncryption(logrus.StandardLogger())
 	if useRecordedStack(ctx) {
@@ -516,22 +517,23 @@ func ensureContainersRunning(ctx context.Context) error {
 			return err
 		}
 		tcpReachable := integrationStackTCPReachable()
-		redisPasswordOK := false
 		if runningPassword == masterPW && tcpReachable {
 			servers, ok := lookupRedisServers()
-			redisPasswordOK = ok && redisServersUsePassword(ctx, servers, RedisPassword())
-			if redisPasswordOK {
+			if ok && redisServersUsePassword(ctx, servers, RedisPassword()) {
 				logrus.Info("Integration stack already running; skipping container start")
 				return nil
 			}
+			// Postgres and Alertmanager are healthy, so keep them and the database. Only Redis
+			// needs replacing when its credentials changed or it became unavailable.
+			logrus.Warn("Integration stack Redis credentials differ from environment or Redis is unavailable; recreating only Redis")
+			setVerifiedStack(nil)
+			return replaceRedis(ctx)
 		}
 		switch {
 		case runningPassword != masterPW:
 			logrus.Warn("Integration stack Postgres credentials differ from environment; removing containers")
 		case !tcpReachable:
 			logrus.Warn("Integration stack containers are running but services are not reachable on published ports; removing containers")
-		default:
-			logrus.Warn("Integration stack Redis credentials differ from environment or Redis is unavailable; removing containers")
 		}
 		_ = stopLocked(ctx)
 	}

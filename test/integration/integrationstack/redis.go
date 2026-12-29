@@ -115,6 +115,15 @@ func startRedis(ctx context.Context) error {
 	return nil
 }
 
+// replaceRedis removes only the Redis container and starts it again with the configured
+// credentials. Postgres, Alertmanager and their data are left alone.
+func replaceRedis(ctx context.Context) error {
+	if err := containers.RemoveContainerByName(RedisContainerName); err != nil {
+		return fmt.Errorf("removing Redis container: %w", err)
+	}
+	return startRedis(ctx)
+}
+
 func redisContainerPort(server int) string {
 	return fmt.Sprintf("%d/tcp", redisFirstPort+server)
 }
