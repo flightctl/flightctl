@@ -48,17 +48,21 @@ var _ = Describe("Instance reporter", func() {
 		}, 10*time.Second, 20*time.Millisecond)
 
 		server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
+		var connectedState *model.InstanceExportState
 		require.Eventually(t, func() bool {
-			return len(server.Reports()) > 0
+			if len(server.Reports()) == 0 {
+				return false
+			}
+			state, err := instanceStore.GetExportState(ctx)
+			if err != nil || state == nil || state.State != domain.ParentConnectionStateConnected || state.LastReportTime == nil {
+				return false
+			}
+			connectedState = state
+			return true
 		}, 10*time.Second, 20*time.Millisecond)
+		require.NotNil(t, connectedState)
+		require.Empty(t, connectedState.LastErrorReason)
 		stop()
-
-		state, err := instanceStore.GetExportState(ctx)
-		require.NoError(t, err)
-		require.NotNil(t, state)
-		require.Equal(t, domain.ParentConnectionStateConnected, state.State)
-		require.NotNil(t, state.LastReportTime)
-		require.Empty(t, state.LastErrorReason)
 
 		// After approval the bootstrap material is no longer needed.
 		restarted := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), nil, nil, 50*time.Millisecond)
