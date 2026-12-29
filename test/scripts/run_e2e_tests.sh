@@ -534,9 +534,12 @@ fi
 # Add the test directories last. In sharded CI runs this is only the suites
 # that contain assigned specs; otherwise it is the caller-provided list.
 if [[ ${#NODE_SUITE_DIRS[@]} -gt 0 ]]; then
+    if [[ "${E2E_PREBUILT}" == "true" && ( "${GINKGO_RACE}" == "true" || "${GINKGO_RACE}" == "1" ) ]]; then
+        echo "GINKGO_RACE is set; ignoring prebuilt suite binaries so they are rebuilt with race instrumentation"
+    fi
     for suite_dir in "${NODE_SUITE_DIRS[@]}"; do
         suite_binary="${suite_dir}/${suite_dir##*/}.test"
-        if [[ "${E2E_PREBUILT}" == "true" && -x "${suite_binary}" ]]; then
+        if [[ "${E2E_PREBUILT}" == "true" && "${GINKGO_RACE}" != "true" && "${GINKGO_RACE}" != "1" && -x "${suite_binary}" ]]; then
             CMD+=("${suite_binary}")
         else
             CMD+=("${suite_dir}")

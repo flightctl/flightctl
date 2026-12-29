@@ -1309,7 +1309,12 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 
 	g := &errgroup.Group{}
 	for _, dep := range defaultDeploymentRegistry {
-		g.Go(func() error {
+		g.Go(func() (retErr error) {
+			defer func() {
+				if retErr != nil {
+					k.log.Errorf("Failed to scale down deployment %q: %v", dep.Name, retErr)
+				}
+			}()
 			ns := k.namespaceFor(dep)
 			k.log.Infof("Waiting for deployment %q to reach zero replicas", dep.Name)
 			deadline := time.Now().Add(stopWaitTimeout)

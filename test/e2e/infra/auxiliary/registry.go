@@ -694,9 +694,12 @@ insecure = true
 		return err
 	}
 	if _, err := stdin.Write([]byte(config)); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Wait()
 		return fmt.Errorf("write registry config: %w", err)
 	}
 	if err := stdin.Close(); err != nil {
+		_ = cmd.Wait()
 		return fmt.Errorf("close registry config pipe: %w", err)
 	}
 	return cmd.Wait()

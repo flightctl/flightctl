@@ -758,28 +758,72 @@ func (v *VMInLibvirt) snapshotMemoryPath(name string) string {
 	return filepath.Join(filepath.Dir(v.TestVM.MemoryFilePath), filename)
 }
 
+// memoryImagePathLock serializes the tmpfs admission check with the snapshot
+// write. Without it, two processes can both see room for their image and then
+// overrun tmpfs when both writes land.
+func (v *VMInLibvirt) memoryImagePathLock() string {
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		return filepath.Join(dir, memoryNamespace(v.TestVM.TestDir), ".memory-image.lock")
+	}
+	return filepath.Join(v.TestVM.TestDir, ".memory-image.lock")
+}
+
+func withMemoryImageLock(path string, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create memory image lock directory: %w", err)
+	}
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open memory image lock: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock memory image path: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+// snapshotMemoryPathAtWrite re-checks tmpfs room while the caller holds the
+// memory image lock. The path chosen at VM creation may no longer fit after
+// another process wrote its image.
+func (v *VMInLibvirt) snapshotMemoryPathAtWrite(name string) string {
+	path := v.snapshotMemoryPath(name)
+	dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR"))
+	if dir == "" {
+		return path
+	}
+	tmpfsDir := filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+	if filepath.Dir(path) == tmpfsDir && !hasMemoryFileRoom(tmpfsDir, v.TestVM.MemoryMiB) {
+		return filepath.Join(v.TestVM.TestDir, filepath.Base(path))
+	}
+	return path
+}
+
 // CreateSnapshot creates an external snapshot of the VM with memory state
 func (v *VMInLibvirt) CreateSnapshot(name string) error {
 	if v.domain == nil {
 		return fmt.Errorf("VM domain is not initialized")
 	}
 
-	// Create external snapshot XML with memory state
-	snapshotXML := fmt.Sprintf(`
+	return withMemoryImageLock(v.memoryImagePathLock(), func() error {
+		memoryPath := v.snapshotMemoryPathAtWrite(name)
+		// Create external snapshot XML with memory state
+		snapshotXML := fmt.Sprintf(`
 		<domainsnapshot>
 			<name>%s</name>
 			<description>Test snapshot for %s</description>
 			<memory file="%s" snapshot="external"/>
 		</domainsnapshot>
-	`, name, v.TestVM.VMName, v.snapshotMemoryPath(name))
+	`, name, v.TestVM.VMName, memoryPath)
 
-	_, err := v.domain.CreateSnapshotXML(snapshotXML, 0)
-	if err != nil {
-		return fmt.Errorf("failed to create external snapshot %s: %w", name, err)
-	}
+		if _, err := v.domain.CreateSnapshotXML(snapshotXML, 0); err != nil {
+			return fmt.Errorf("failed to create external snapshot %s: %w", name, err)
+		}
 
-	logrus.Infof("Created external snapshot %s for VM %s with memory file %s", name, v.TestVM.VMName, v.snapshotMemoryPath(name))
-	return nil
+		logrus.Infof("Created external snapshot %s for VM %s with memory file %s", name, v.TestVM.VMName, memoryPath)
+		return nil
+	})
 }
 
 // RevertToSnapshot reverts the VM to a specific snapshot with retry logic
