@@ -245,7 +245,8 @@ func (s registryStore) writeFile(path string, content io.Reader, check func() er
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	// Best-effort cleanup; the file is renamed on success.
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	_, err = io.Copy(tmp, content)
 	if err == nil && check != nil {
 		err = check()
