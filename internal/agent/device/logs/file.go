@@ -467,7 +467,14 @@ func scanAlive(ctx, scanCtx context.Context, budget time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if scanCtx.Err() != nil {
+	scanErr := scanCtx.Err()
+	// The caller may have cancelled after the first check. In particular,
+	// follow passes the same context for both, and that cancellation must not
+	// be reported as an expired scan budget.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if scanErr != nil {
 		return fmt.Errorf("%w: scan budget of %s expired", errors.ErrLogScanIncomplete, budget)
 	}
 	return nil

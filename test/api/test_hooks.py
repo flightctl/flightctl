@@ -2617,3 +2617,71 @@ class TestDocumentDeclaredPrefixedNamesAreNotHijacked:
             sizes.append(len(spec["components"]["schemas"]))
         assert sizes[1] == sizes[2], \
             f"repeated loads keep adding definitions: {sizes}"
+
+
+def _logs_device(agent_version="", decommissioning=None):
+    device = {
+        "metadata": {"name": "device-1", "resourceVersion": "3"},
+        "spec": {},
+        "status": {"systemInfo": {"agentVersion": agent_version}, "conditions": []},
+    }
+    if decommissioning:
+        device["spec"]["decommissioning"] = decommissioning
+    return device
+
+
+def _call_logs(monkeypatch, name, device, put_status=200, path="/devices/{name}/logs"):
+    calls = []
+
+    def answer(method, url, status_code, payload=None, **options):
+        calls.append((method, url, options.get("json")))
+        response = requests.Response()
+        response.status_code = status_code
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(core_hooks.http_requests, "get", lambda url, **options: answer(
+        "GET", url, 200 if device else 404, device, **options))
+    monkeypatch.setattr(core_hooks.http_requests, "put", lambda url, **options: answer(
+        "PUT", url, put_status, device, **options))
+    context = SimpleNamespace(operation=SimpleNamespace(path=path))
+    core_hooks.report_device_before_logs(context, SimpleNamespace(path_parameters={"name": name}))
+    return calls
+
+
+def test_logs_request_reports_status_of_silent_device(monkeypatch):
+    calls = _call_logs(monkeypatch, "device-1", _logs_device())
+
+    assert [call[0] for call in calls] == ["GET", "PUT"]
+    assert calls[1][1].endswith("/api/v1/devices/device-1/status")
+    reported = calls[1][2]
+    assert reported["status"]["systemInfo"]["agentVersion"]
+    assert "deviceLogsSupported" not in reported["status"]["systemInfo"]
+    assert "resourceVersion" not in reported["metadata"]
+
+
+@pytest.mark.parametrize(
+    "device",
+    [None, _logs_device(agent_version="v1"), _logs_device(decommissioning={"target": "Unenroll"})],
+    ids=["missing", "already reported", "decommissioned"],
+)
+def test_logs_request_leaves_other_devices_unchanged(monkeypatch, device):
+    assert [call[0] for call in _call_logs(monkeypatch, "device-1", device)] == ["GET"]
+
+
+def test_logs_request_skips_names_no_device_can_have(monkeypatch):
+    assert _call_logs(monkeypatch, "Not%2FA%20Name", _logs_device()) == []
+
+
+def test_other_device_requests_do_not_report_status(monkeypatch):
+    assert _call_logs(monkeypatch, "device-1", _logs_device(), path="/devices/{name}") == []
+
+
+@pytest.mark.parametrize("put_status", [404, 409])
+def test_logs_request_tolerates_concurrent_device_removal(monkeypatch, put_status):
+    assert len(_call_logs(monkeypatch, "device-1", _logs_device(), put_status)) == 2
+
+
+def test_logs_request_fails_when_the_report_is_refused(monkeypatch):
+    with pytest.raises(requests.HTTPError):
+        _call_logs(monkeypatch, "device-1", _logs_device(), 400)

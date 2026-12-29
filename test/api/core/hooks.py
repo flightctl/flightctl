@@ -9,11 +9,15 @@ import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
+import requests as http_requests
 import schemathesis
 
 import common  # noqa: F401 -- triggers common hooks + checks registration
-from common.hooks import register_body_mutator, register_path_kinds
+from common.hooks import (
+    CORE_URL, TOKEN, is_valid_resource_name, register_body_mutator, register_path_kinds,
+)
 
 # ---------------------------------------------------------------------------
 # Path-to-kind registration for core API resources
@@ -407,3 +411,49 @@ def sync_catalog_item_catalog(ctx, case, **kwargs):
         if not isinstance(case.body.get("metadata"), dict):
             case.body["metadata"] = {}
         case.body["metadata"]["catalog"] = catalog
+
+
+# Status fields a device agent always reports.
+_REPORTED_SYSTEM_INFO = {
+    "architecture": "amd64",
+    "bootID": "schemathesis",
+    "operatingSystem": "linux",
+    "agentVersion": "schemathesis",
+}
+
+
+@schemathesis.hook("before_call").apply_to(method="GET", path_regex=r'^/devices/[^/]+/logs$')
+def report_device_before_logs(ctx, case, **kwargs):
+    """Give the target device the status report every real agent sends first.
+
+    The service answers at once for an agent that reported no log support. For a
+    device that never reported anything it waits up to 90 seconds for a callback,
+    which no device in this run can make and which outlasts the request timeout.
+    """
+    # Schemathesis 4.28 ignores the filter above when the hook is named by a string.
+    if ctx.operation.path != "/devices/{name}/logs":
+        return
+    name = unquote(str((case.path_parameters or {}).get("name", "")))
+    if not is_valid_resource_name(name):
+        return
+    url = f"{CORE_URL}/api/v1/devices/{name}"
+    options = {
+        "headers": {"Authorization": f"Bearer {TOKEN}", "Flightctl-API-Version": "v1beta1"},
+        "verify": False,
+        "timeout": 10,
+    }
+    response = http_requests.get(url, **options)
+    if response.status_code == 404:
+        return
+    response.raise_for_status()
+    device = response.json()
+    system_info = device["status"]["systemInfo"]
+    if system_info.get("agentVersion") or device.get("spec", {}).get("decommissioning"):
+        return
+    system_info.update(_REPORTED_SYSTEM_INFO)
+    # The report must not depend on writes that happen in between.
+    device["metadata"].pop("resourceVersion", None)
+    response = http_requests.put(f"{url}/status", json=device, **options)
+    # Another worker may have deleted or decommissioned the device.
+    if response.status_code not in (404, 409):
+        response.raise_for_status()

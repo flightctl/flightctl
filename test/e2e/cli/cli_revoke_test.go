@@ -182,6 +182,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		By("enrolling a device with the credential")
 		simulators = append(simulators, startRevocationSimulator(harness, testID, configPath, 0))
 		enrolledER := waitForSimulatorEnrollmentRequest(harness, testID, 0)
+		Expect(waitForPendingDecision(harness, enrolledER)).To(Succeed())
 		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledER, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
@@ -317,7 +318,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 				return false, fmt.Errorf("unexpected lastSeen status %d", lastSeenResp.StatusCode())
 			}
 			return summary == v1beta1.DeviceSummaryStatusOnline && lastSeenResp.JSON200.LastSeen.After(firstOverride.OverriddenAt), nil
-		}, TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
+		}, DEVICE_ACTIVITY_TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
 
 		By("keeping the original CSR revocation and rejecting new enrollment")
 		csrResp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, csrName)
