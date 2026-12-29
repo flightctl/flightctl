@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_cli_artifacts:
+        description: "Build the multi-arch CLI artifacts image. E2E does not use it; publish/smoke callers keep the default true."
+        required: false
+        type: boolean
+        default: true
     outputs:
       git_tag:
         description: "Computed git tag for artifacts"
@@ -81,7 +86,10 @@ jobs:
           REGISTRY: quay.io
           REGISTRY_OWNER: flightctl
           OS: el9
+          BACKEND_CACHE_MODE: use
+          BACKEND_CACHE_REPO: quay.io/flightctl-tests/flightctl-device-cache
           BUILD_CATALOG_COLLECTOR: ${{ inputs.build_catalog_collector }}
+          BUILD_CLI_ARTIFACTS: ${{ inputs.build_cli_artifacts }}
         run: |
           set -euo pipefail
 

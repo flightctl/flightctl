@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -238,6 +239,31 @@ func LoginToAPIWithToken(harness *e2e.Harness) (AuthMethod, error) {
 		return 0, fmt.Errorf("login to flightctl: %w", err)
 	}
 	return method, nil
+}
+
+// EnsureLoggedIn reuses the current client config when it can make an
+// authenticated API call, avoiding a full token login for every spec. It falls
+// back to LoginToAPIWithToken when the config is missing or stale.
+func EnsureLoggedIn(harness *e2e.Harness) error {
+	if harness == nil {
+		return fmt.Errorf("harness is nil")
+	}
+	// Try the existing client first; RefreshClient recreates HTTP clients and
+	// is unnecessary when the current token is still valid.
+	if harness.Client != nil {
+		resp, listErr := harness.Client.ListDevicesWithResponse(harness.Context, nil)
+		if listErr == nil && resp != nil && resp.StatusCode() == http.StatusOK {
+			return nil
+		}
+	}
+	if err := harness.RefreshClient(); err == nil {
+		resp, listErr := harness.Client.ListDevicesWithResponse(harness.Context, nil)
+		if listErr == nil && resp != nil && resp.StatusCode() == http.StatusOK {
+			return nil
+		}
+	}
+	_, err := LoginToAPIWithToken(harness)
+	return err
 }
 
 // isTransientLoginError returns true for network errors that indicate the API is

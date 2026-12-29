@@ -193,26 +193,25 @@ jobs:
           driver-opts: |
             image=moby/buildkit:v0.12.4
 
-      - name: Cache Go modules
-        uses: actions/cache@v4
+      - name: Restore Go cache
+        id: cache-go-restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ matrix.arch }}-go-${{ hashFiles('**/go.sum') }}
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-go-
+            ${{ runner.os }}-go-
 
-      - name: Cache DNF packages
-        uses: actions/cache@v4
+      - name: Save Go cache
+        if: always() && github.ref == 'refs/heads/main' && steps.cache-go-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: |
-            /var/cache/dnf
-            /var/lib/dnf
-          key: ${{ runner.os }}-${{ matrix.arch }}-dnf-${{ matrix.os }}-${{ matrix.image }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-dnf-${{ matrix.os }}-
-            ${{ runner.os }}-${{ matrix.arch }}-dnf-
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
 
       - name: Build
         id: build

@@ -66,8 +66,14 @@ const (
 	// DefaultPullTimeout is the default timeout for pulling a single OCI
 	// targets. Pull Timeout can not be greater that the prefetch timeout.
 	DefaultPullTimeout = util.Duration(10 * time.Minute)
-	// MinSyncInterval is the minimum interval allowed for the spec fetch and status update
-	MinSyncInterval = util.Duration(2 * time.Second)
+	// MinSyncInterval is the minimum interval allowed for the spec fetch and status update.
+	// Production defaults are much slower; the lower floor lets e2e agents poll quickly
+	// without changing production behavior.
+	MinSyncInterval = util.Duration(500 * time.Millisecond)
+	// MinSystemInfoPeriodicInterval is the minimum interval for system-info collection.
+	// Keep this at the historical 2s floor: system-info collection is heavier than a
+	// spec/status poll and has its own contract.
+	MinSystemInfoPeriodicInterval = util.Duration(2 * time.Second)
 	// DefaultConfigDir is the default directory where the device's configuration is stored
 	DefaultConfigDir = "/etc/flightctl"
 	// DefaultConfigFile is the default path to the agent's configuration file
@@ -531,10 +537,15 @@ func (cfg *Config) GetStatusVersionMetricsCallback() StatusVersionMetricsCallbac
 
 // SystemInfoCollectionInterval returns the effective collection interval
 // for periodic systeminfo gathering. If system-info-periodic.interval is
-// configured, it is used; otherwise StatusUpdateInterval is the fallback.
+// configured, it is used; otherwise StatusUpdateInterval is the fallback,
+// bounded below by MinSystemInfoPeriodicInterval so lowering the spec/status
+// poll floor does not make system-info collection run at poll frequency.
 func (cfg *Config) SystemInfoCollectionInterval() util.Duration {
 	if cfg.SystemInfoPeriodic.Interval > 0 {
 		return cfg.SystemInfoPeriodic.Interval
+	}
+	if cfg.StatusUpdateInterval < MinSystemInfoPeriodicInterval {
+		return MinSystemInfoPeriodicInterval
 	}
 	return cfg.StatusUpdateInterval
 }
@@ -742,8 +753,8 @@ func (cfg *Config) validateSyncIntervals() error {
 	if cfg.StatusUpdateInterval < MinSyncInterval {
 		return fmt.Errorf("minimum status update interval is %s have %s", MinSyncInterval, cfg.StatusUpdateInterval)
 	}
-	if cfg.SystemInfoPeriodic.Interval != 0 && cfg.SystemInfoPeriodic.Interval < MinSyncInterval {
-		return fmt.Errorf("minimum system info periodic interval is %s have %s", MinSyncInterval, cfg.SystemInfoPeriodic.Interval)
+	if cfg.SystemInfoPeriodic.Interval != 0 && cfg.SystemInfoPeriodic.Interval < MinSystemInfoPeriodicInterval {
+		return fmt.Errorf("minimum system info periodic interval is %s have %s", MinSystemInfoPeriodicInterval, cfg.SystemInfoPeriodic.Interval)
 	}
 	if cfg.StatusUpdateJitter != nil && *cfg.StatusUpdateJitter < 0 {
 		return fmt.Errorf("status update jitter must be >= 0 have %s", *cfg.StatusUpdateJitter)

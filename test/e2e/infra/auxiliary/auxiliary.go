@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 
+	"github.com/onsi/ginkgo/v2"
 	"github.com/sirupsen/logrus"
 )
 
@@ -75,9 +77,70 @@ func Get(ctx context.Context) *Services {
 	return svcs
 }
 
+const seedMarkerEnv = "E2E_AUX_SEED_MARKER"
+
+// seedMarkerPath returns the per-run marker file used to make registry
+// population idempotent across the many suite processes on one CI shard.
+// Empty means seeding is not coordinated (the historical behavior).
+func seedMarkerPath() string {
+	return strings.TrimSpace(os.Getenv(seedMarkerEnv))
+}
+
+// registryAlreadySeeded reports whether another process already populated the
+// registry for this run. Callers must also check Registry.Reused: a marker
+// left behind by a registry that has since been recreated must not skip the
+// upload.
+func registryAlreadySeeded() bool {
+	path := seedMarkerPath()
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func markRegistrySeeded() error {
+	path := seedMarkerPath()
+	if path == "" {
+		return nil
+	}
+	return os.WriteFile(path, []byte("seeded\n"), 0o600)
+}
+
+// seedRegistry populates the registry once per run. It is called under the
+// seed lock when E2E_AUX_SEED_MARKER is set so concurrent suite processes do
+// not duplicate uploads.
+func (s *Services) seedRegistry(ctx context.Context) error {
+	if registryAlreadySeeded() && s.Registry.Reused {
+		logrus.Infof("Auxiliary registry already seeded for this run (%s); skipping image/chart upload", seedMarkerPath())
+		return nil
+	}
+	if err := s.UploadImages(ctx); err != nil {
+		return fmt.Errorf("failed to upload images: %w", err)
+	}
+	if err := s.UploadCharts(); err != nil {
+		return fmt.Errorf("failed to upload charts: %w", err)
+	}
+	if !s.Registry.Reused {
+		if err := s.UploadQuadlets(ctx); err != nil {
+			return fmt.Errorf("failed to upload quadlets: %w", err)
+		}
+		if err := s.MirrorExternalTestImages(ctx); err != nil {
+			return fmt.Errorf("failed to mirror external test images: %w", err)
+		}
+	} else {
+		logrus.Info("Skipping quadlet/external upload (registry container was reused)")
+	}
+	if err := markRegistrySeeded(); err != nil {
+		logrus.Warnf("Failed to write auxiliary seed marker %s: %v", seedMarkerPath(), err)
+	}
+	return nil
+}
+
 // StartServices starts only the requested aux services with reuse=true.
-// Image bundles and charts are always uploaded so fixtures match the current
-// checkout, even when the registry was populated by an earlier run.
+// Image bundles and charts are uploaded once per run when E2E_AUX_SEED_MARKER
+// is set; without it they are uploaded on every call so fixtures match the
+// current checkout even when the registry was populated by an earlier run.
 func StartServices(ctx context.Context, services []Service) (*Services, error) {
 	network := GetDockerNetwork()
 	reuse := true
@@ -89,21 +152,14 @@ func StartServices(ctx context.Context, services []Service) (*Services, error) {
 			if err := s.Registry.Start(ctx, network, reuse); err != nil {
 				return nil, fmt.Errorf("failed to start registry: %w", err)
 			}
-			if err := s.UploadImages(ctx); err != nil {
-				return nil, fmt.Errorf("failed to upload images: %w", err)
-			}
-			if err := s.UploadCharts(); err != nil {
-				return nil, fmt.Errorf("failed to upload charts: %w", err)
-			}
-			if !s.Registry.Reused {
-				if err := s.UploadQuadlets(ctx); err != nil {
-					return nil, fmt.Errorf("failed to upload quadlets: %w", err)
+			if seedMarkerPath() == "" {
+				if err := s.seedRegistry(ctx); err != nil {
+					return nil, err
 				}
-				if err := s.MirrorExternalTestImages(ctx); err != nil {
-					return nil, fmt.Errorf("failed to mirror external test images: %w", err)
-				}
-			} else {
-				logrus.Info("Skipping quadlet/external upload (registry container was reused)")
+			} else if err := withFileLock(seedMarkerPath()+".seed.lock", func() error {
+				return s.seedRegistry(ctx)
+			}); err != nil {
+				return nil, err
 			}
 		case ServiceGitServer:
 			s.GitServer = &GitServer{}
@@ -181,7 +237,10 @@ func telemetryCollectorContainerNameForProcess(baseName string) string {
 	if baseName == "" {
 		return ""
 	}
-	process := 1
+	process := ginkgo.GinkgoParallelProcess()
+	if process < 1 {
+		process = 1
+	}
 	if value, err := strconv.Atoi(os.Getenv("GINKGO_PARALLEL_PROCESS")); err == nil && value > 0 {
 		process = value
 	}

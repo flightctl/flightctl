@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/flightctl/flightctl/test/harness/containers"
@@ -235,8 +236,37 @@ func (r *Registry) Start(ctx context.Context, network string, reuse bool) error 
 	if ApplyDeltaWorkerRegistryRemap == nil {
 		return fmt.Errorf("delta worker registry remap: infra hook not registered")
 	}
-	if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
-		return fmt.Errorf("configure registry remap: %w", err)
+	// The seed marker is written only after a successful remap, so a reused
+	// registry with a marker has already configured the workers for this run.
+	// With GINKGO_PROCS>1, coordinate the first remap across suite processes so
+	// worker/delta-worker are not restarted concurrently.
+	remapMarker := ""
+	if seedPath := seedMarkerPath(); seedPath != "" {
+		remapMarker = seedPath + ".remap"
+	}
+	if remapMarker == "" {
+		if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
+			return fmt.Errorf("configure registry remap: %w", err)
+		}
+	} else {
+		err := withFileLock(remapMarker+".lock", func() error {
+			if r.Reused {
+				if _, err := os.Stat(remapMarker); err == nil {
+					logrus.Info("Skipping delta worker registry remap (already applied for this run)")
+					return nil
+				}
+			}
+			if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
+				return fmt.Errorf("configure registry remap: %w", err)
+			}
+			if err := writeFileAtomic(remapMarker, []byte("remapped\n"), 0o600); err != nil {
+				logrus.Warnf("Failed to write registry remap marker %s: %v", remapMarker, err)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	logrus.Infof("Registry container started: %s (TLS enabled)", r.URL)
 
@@ -428,80 +458,153 @@ func ensureRegistryCerts() (string, error) {
 	caKeyPath := filepath.Join(certDir, "ca.key")
 	caCertPath := filepath.Join(certDir, "ca.crt")
 	registryKeyPath := filepath.Join(certDir, "registry.key")
+	registryCertPath := filepath.Join(certDir, "registry.crt")
 	if !fileExists(caKeyPath) || !fileExists(caCertPath) {
 		return "", fmt.Errorf("CA certificates not found at %s - run 'make prepare-e2e-test' first", certDir)
 	}
-	// Registry leaf cert only; CA is created by prepare-e2e-test and injected into device images.
-	logrus.Info("Generating registry (leaf) certificate from existing CA for current host IP...")
-	caKeyPEM, err := os.ReadFile(caKeyPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to read CA key: %w", err)
-	}
-	caKeyBlock, _ := pem.Decode(caKeyPEM)
-	if caKeyBlock == nil {
-		return "", fmt.Errorf("failed to decode CA key PEM")
-	}
-	var caKey *rsa.PrivateKey
-	caKey, err = x509.ParsePKCS1PrivateKey(caKeyBlock.Bytes)
-	if err != nil {
-		key, err2 := x509.ParsePKCS8PrivateKey(caKeyBlock.Bytes)
-		if err2 != nil {
-			return "", fmt.Errorf("failed to parse CA key: %w", err2)
+
+	// Multiple suite processes can start the registry concurrently when a
+	// shard runs GINKGO_PROCS>1. Serialize certificate creation and reuse a
+	// valid certificate instead of rewriting it in every process.
+	lockPath := filepath.Join(certDir, ".registry-cert.lock")
+	if err := withFileLock(lockPath, func() error {
+		if fileExists(registryKeyPath) && fileExists(registryCertPath) && registryCertMatchesHost(registryCertPath, GetHostIP()) {
+			logrus.Info("Reusing existing registry certificate")
+			return nil
 		}
-		var ok bool
-		caKey, ok = key.(*rsa.PrivateKey)
-		if !ok {
-			return "", fmt.Errorf("CA key is not RSA")
+
+		logrus.Info("Generating registry (leaf) certificate from existing CA for current host IP...")
+		caKeyPEM, err := os.ReadFile(caKeyPath)
+		if err != nil {
+			return fmt.Errorf("failed to read CA key: %w", err)
 		}
-	}
-	caCertPEM, err := os.ReadFile(caCertPath)
-	if err != nil {
+		caKeyBlock, _ := pem.Decode(caKeyPEM)
+		if caKeyBlock == nil {
+			return fmt.Errorf("failed to decode CA key PEM")
+		}
+		var caKey *rsa.PrivateKey
+		caKey, err = x509.ParsePKCS1PrivateKey(caKeyBlock.Bytes)
+		if err != nil {
+			key, err2 := x509.ParsePKCS8PrivateKey(caKeyBlock.Bytes)
+			if err2 != nil {
+				return fmt.Errorf("failed to parse CA key: %w", err2)
+			}
+			var ok bool
+			caKey, ok = key.(*rsa.PrivateKey)
+			if !ok {
+				return fmt.Errorf("CA key is not RSA")
+			}
+		}
+		caCertPEM, err := os.ReadFile(caCertPath)
+		if err != nil {
+			return err
+		}
+		caCertBlock, _ := pem.Decode(caCertPEM)
+		if caCertBlock == nil {
+			return fmt.Errorf("failed to decode CA cert PEM")
+		}
+		caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
+		if err != nil {
+			return err
+		}
+		registryKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return err
+		}
+		hostIP := GetHostIP()
+		dnsNames, ipAddresses := registryCertificateSANs(hostIP)
+		serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+		template := &x509.Certificate{
+			SerialNumber: serialNumber,
+			Subject:      pkix.Name{CommonName: "e2e-registry"},
+			NotBefore:    time.Now(),
+			NotAfter:     time.Now().AddDate(1, 0, 0),
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			DNSNames:     dnsNames,
+			IPAddresses:  ipAddresses,
+		}
+		certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &registryKey.PublicKey, caKey)
+		if err != nil {
+			return err
+		}
+		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(registryKey)})
+		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+		if err := writeFileAtomic(registryKeyPath, keyPEM, 0o600); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(registryCertPath, certPEM, 0o644); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return "", err
 	}
-	caCertBlock, _ := pem.Decode(caCertPEM)
-	if caCertBlock == nil {
-		return "", fmt.Errorf("failed to decode CA cert PEM")
-	}
-	caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
-	if err != nil {
-		return "", err
-	}
-	registryKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return "", err
-	}
-	hostIP := GetHostIP()
-	dnsNames, ipAddresses := registryCertificateSANs(hostIP)
-	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	template := &x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject:      pkix.Name{CommonName: "e2e-registry"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().AddDate(1, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     dnsNames,
-		IPAddresses:  ipAddresses,
-	}
-	certDER, err := x509.CreateCertificate(rand.Reader, template, caCert, &registryKey.PublicKey, caKey)
-	if err != nil {
-		return "", err
-	}
-	keyFile, err := os.OpenFile(registryKeyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return "", err
-	}
-	_ = pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(registryKey)})
-	keyFile.Close()
-	registryCertPath := filepath.Join(certDir, "registry.crt")
-	certFile, err := os.OpenFile(registryCertPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
-	if err != nil {
-		return "", err
-	}
-	_ = pem.Encode(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-	certFile.Close()
-	logrus.Infof("Generated registry certificate in %s (host: %s)", certDir, hostIP)
+	logrus.Infof("Registry certificate ready in %s", certDir)
 	return certDir, nil
+}
+
+func registryCertMatchesHost(certPath, hostIP string) bool {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || time.Now().After(cert.NotAfter) {
+		return false
+	}
+	if hostIP == "" {
+		return true
+	}
+	for _, ip := range cert.IPAddresses {
+		if ip.String() == hostIP {
+			return true
+		}
+	}
+	for _, dns := range cert.DNSNames {
+		if dns == hostIP {
+			return true
+		}
+	}
+	return false
+}
+
+func withFileLock(path string, fn func() error) error {
+	lockFile, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fn()
+	}
+	defer lockFile.Close()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return fn()
+	}
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".registry-cert-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 // registryCertificateSANs returns the default registry SANs plus the configured host.

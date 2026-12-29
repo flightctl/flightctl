@@ -3,8 +3,14 @@ set -eo pipefail
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 source "${SCRIPT_DIR}"/functions
 
-if [[ -x "bin/flightctl" ]] && [[ -x "bin/flightctl-restore" ]] && [[ -x "bin/flightctl-backup" ]]; then
-    echo -e "\e[32mCLI, flightctl-restore, and flightctl-backup already exist in bin/, skipping build\e[0m"
+missing_targets=()
+[[ -x "bin/flightctl" ]] || missing_targets+=(build-cli)
+[[ -x "bin/flightctl-restore" ]] || missing_targets+=(build-restore)
+[[ -x "bin/flightctl-backup" ]] || missing_targets+=(build-backup)
+[[ -x "bin/flightctl-migrate" ]] || missing_targets+=(build-migrate)
+
+if [[ ${#missing_targets[@]} -eq 0 ]]; then
+    echo -e "\e[32mCLI, flightctl-restore, flightctl-backup, and flightctl-migrate already exist in bin/, skipping build\e[0m"
     exit 0
 fi
 
@@ -43,8 +49,8 @@ if [[ -n "${BREW_BUILD_URL:-}" ]]; then
     cd - > /dev/null
 
 elif [[ -z "${FLIGHTCTL_RPM}" ]]; then
-    echo -e "\e[32mCompiling the flightctl CLI, flightctl-restore, flightctl-backup, and flightctl-migrate\e[0m"
-    make build-cli build-restore build-backup build-migrate
+    echo -e "\e[32mCompiling missing CLI tools: ${missing_targets[*]}\e[0m"
+    make "${missing_targets[@]}"
 else
     COPR_REPO=$(copr_repo)
     PACKAGE_CLI=$(package_cli)

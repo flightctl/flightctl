@@ -84,6 +84,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 	"sigs.k8s.io/yaml"
 )
 
@@ -413,7 +414,7 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 
 	if h.VM != nil {
 		if running, err := h.VM.IsRunning(); err == nil && running {
-			logs, err := h.ReadPrimaryVMAgentLogs(sinceArg, util.FLIGHTCTL_AGENT_SERVICE)
+			logs, err := h.VM.JournalLogs(vm.JournalOpts{Since: sinceArg, Unit: util.FLIGHTCTL_AGENT_SERVICE, Lines: 5000})
 			if err != nil {
 				logrus.Warnf("checkLogsForPanicAVC: failed to read agent logs: %v", err)
 			} else {
@@ -422,24 +423,44 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 		}
 	}
 	if isK8sEnvironment() {
-		for _, svc := range []string{ServiceAPI, ServiceWorker, ServicePeriodic} {
-			cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			nsOut, err := exec.CommandContext(cmdCtx, "kubectl", "get", "pods", "--all-namespaces", //nolint:gosec // svc iterates a hardcoded list
-				"-l", "flightctl.service="+svc, "-o", "jsonpath={.items[0].metadata.namespace}").Output()
-			cancel()
-			if err != nil || len(nsOut) == 0 {
-				continue
-			}
-			ns := string(nsOut)
-			cmdCtx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-			out, err := exec.CommandContext(cmdCtx, "kubectl", "logs", "-n", ns, "-l", "flightctl.service="+svc,
-				"--since-time="+sinceArg).Output()
-			cancel()
-			if err != nil {
-				logrus.Warnf("checkLogsForPanicAVC: failed to read logs for %s: %v", svc, err)
-				continue
-			}
-			findings = append(findings, scanForPanicAVC(string(out), svc)...)
+		// CI deploys all services into one namespace, so avoid a per-service
+		// namespace-discovery kubectl call. Fall back to discovery when the
+		// namespace is not provided.
+		ns := os.Getenv("FLIGHTCTL_NS")
+		if ns == "" {
+			ns = os.Getenv("E2E_NAMESPACE")
+		}
+		services := []string{ServiceAPI, ServiceWorker, ServicePeriodic}
+		serviceFindings := make([][]string, len(services))
+		g := new(errgroup.Group)
+		for i, svc := range services {
+			g.Go(func() error {
+				svcNS := ns
+				if svcNS == "" {
+					cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					nsOut, err := exec.CommandContext(cmdCtx, "kubectl", "get", "pods", "--all-namespaces", //nolint:gosec // svc iterates a hardcoded list
+						"-l", "flightctl.service="+svc, "-o", "jsonpath={.items[0].metadata.namespace}").Output()
+					cancel()
+					if err != nil || len(nsOut) == 0 {
+						return nil
+					}
+					svcNS = string(nsOut)
+				}
+				cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				out, err := exec.CommandContext(cmdCtx, "kubectl", "logs", "-n", svcNS, "-l", "flightctl.service="+svc, //nolint:gosec // namespace is a CLI arg, not a shell string
+					"--since-time="+sinceArg, "--tail=5000").Output()
+				cancel()
+				if err != nil {
+					logrus.Warnf("checkLogsForPanicAVC: failed to read logs for %s: %v", svc, err)
+					return nil
+				}
+				serviceFindings[i] = scanForPanicAVC(string(out), svc)
+				return nil
+			})
+		}
+		_ = g.Wait()
+		for _, svcFindings := range serviceFindings {
+			findings = append(findings, svcFindings...)
 		}
 	}
 
@@ -934,6 +955,11 @@ func updateResourceWithRetries(updateFunc func() error) {
 }
 
 func checkForResourceChange[T any](resource T, lastResource string) string {
+	// Diffing every poll is expensive with the faster agent status interval.
+	// Keep it available for debugging without paying for it on every wait.
+	if os.Getenv("E2E_DEBUG_RESOURCE_DIFF") == "" {
+		return ""
+	}
 	yamlData, err := yaml.Marshal(resource)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -975,7 +1001,7 @@ func ensureResourceContents[T any](id string, description string, fetch func(str
 
 func waitForResourceContents[T any](id string, description string, fetch func(string) (T, error), condition func(T) bool, timeout string) {
 	lastResourcePrint := ""
-	pollingRate := "500ms"
+	pollingRate := "250ms"
 
 	logrus.Infof("Waiting for condition: %q to be met - polling every %s, timeout=%s", description, pollingRate, timeout)
 	Eventually(func() error {
@@ -1081,16 +1107,36 @@ func (h *Harness) CleanUpTestResources(resourceTypes ...string) error {
 		return fmt.Errorf("failed to clean up enrollment requests: %w", err)
 	}
 
+	// Fetch the per-type resource lists concurrently. The CLI calls are
+	// independent read-only processes, and the delete phase below preserves
+	// the original resource-type order.
+	type resourceList struct {
+		output string
+		err    error
+	}
+	lists := make([]resourceList, len(resourceTypes))
+	g := new(errgroup.Group)
+	for i, resourceType := range resourceTypes {
+		if resourceType == util.EnrollmentRequest {
+			continue
+		}
+		g.Go(func() error {
+			output, err := h.CLI("get", resourceType, "-l", fmt.Sprintf("test-id=%s", testID), "-o", "name")
+			lists[i] = resourceList{output: output, err: err}
+			return nil
+		})
+	}
+	_ = g.Wait()
+
 	// Then clean up other resource types that support labels
-	for _, resourceType := range resourceTypes {
+	for i, resourceType := range resourceTypes {
 		// Skip enrollment requests as they're handled separately
 		if resourceType == util.EnrollmentRequest {
 			continue
 		}
 
-		// Get resources with the test label
-		resources, err := h.CLI("get", resourceType, "-l", fmt.Sprintf("test-id=%s", testID), "-o", "name")
-		if err != nil {
+		resources := lists[i].output
+		if lists[i].err != nil {
 			// If no resources found, that's fine
 			logrus.Debugf("No %s resources found with test-id %s", resourceType, testID)
 			continue
@@ -1917,9 +1963,15 @@ func (h *Harness) GetVMFromPool(workerID int) (vm.TestVMInterface, error) {
 // SetupVMFromPool sets up a VM from the pool and reverts it to the pristine snapshot.
 // It does not start the agent. The operation is bounded by setupSnapshotRestoreTimeout (10 minutes).
 func (h *Harness) SetupVMFromPool(workerID int) error {
+	return h.SetupVMFromSnapshot(workerID, "pristine")
+}
+
+// SetupVMFromSnapshot sets up a VM from the pool and reverts it to the named
+// snapshot. It does not start the agent.
+func (h *Harness) SetupVMFromSnapshot(workerID int, snapshot string) error {
 	done := make(chan error, 1)
 	go func() {
-		done <- h.setupVMFromPoolNoTimeout(workerID)
+		done <- h.setupVMFromSnapshotNoTimeout(workerID, snapshot)
 	}()
 	select {
 	case err := <-done:
@@ -1929,47 +1981,46 @@ func (h *Harness) SetupVMFromPool(workerID int) error {
 	}
 }
 
-// setupVMFromPoolNoTimeout performs the actual VM pool setup and snapshot revert (no timeout).
-func (h *Harness) setupVMFromPoolNoTimeout(workerID int) error {
+// setupVMFromSnapshotNoTimeout performs the actual VM pool setup and snapshot revert (no timeout).
+func (h *Harness) setupVMFromSnapshotNoTimeout(workerID int, snapshot string) error {
 	// Get VM from pool (created on-demand if needed)
 	testVM, err := h.GetVMFromPool(workerID)
 	if err != nil {
 		return fmt.Errorf("failed to get VM from pool: %w", err)
 	}
 
-	// Revert to pristine snapshot
-	if err := testVM.RevertToSnapshot("pristine"); err != nil {
-		return fmt.Errorf("failed to revert to pristine snapshot: %w", err)
+	// Revert to the requested snapshot unless VM creation/bootstrap already
+	// left the guest in that state (the first spec of each suite process).
+	// Consume the pristine flag even for named snapshots so it cannot leak
+	// into a later pristine setup after a named-snapshot suite.
+	wasPristine := testVM.ConsumePristine()
+	if snapshot == "pristine" && wasPristine {
+		logrus.Infof("VM is already at %s state; skipping redundant revert", snapshot)
+	} else if err := testVM.RevertToSnapshot(snapshot); err != nil {
+		return fmt.Errorf("failed to revert to %s snapshot: %w", snapshot, err)
 	}
 
-	// Wait for SSH to be ready
-	if err := testVM.WaitForSSHToBeReady(); err != nil {
-		return fmt.Errorf("failed to wait for SSH: %w", err)
+	// A VM that was just created/reset by the pool has already completed
+	// RunAndWaitForSSH, so the first pristine setup does not need another
+	// readiness probe. Reverted snapshots still do.
+	alreadyPristine := snapshot == "pristine" && wasPristine
+	if !alreadyPristine {
+		if err := testVM.WaitForSSHToBeReady(); err != nil {
+			return fmt.Errorf("failed to wait for SSH: %w", err)
+		}
 	}
 
-	// Sync the VM clock with the host after snapshot revert. The snapshot
-	// preserves the clock state from creation time, so a stale clock causes
-	// TLS certificate validation failures (e.g. registry certs appear "not yet valid").
-	if err := h.SyncVMClock(); err != nil {
-		logrus.Warnf("Failed to sync VM clock after snapshot revert: %v", err)
-	}
-
-	// Reseed the VM's entropy pool with host-generated random bytes.
-	// After a snapshot revert the kernel CSPRNG state is identical to the
-	// snapshot, which can cause the agent to generate the same private key
-	// (and therefore the same device name) across different test runs.
+	// Sync the VM clock, reseed its entropy pool, and clean any stale CSR in
+	// one SSH invocation. The snapshot preserves the clock and CSPRNG state
+	// from creation time, so both must be refreshed before the agent starts.
 	entropy := make([]byte, 512)
 	if _, err := cryptorand.Read(entropy); err != nil {
 		return fmt.Errorf("failed to generate entropy on host: %w", err)
 	}
-	if _, err := testVM.RunSSH([]string{"sudo", "dd", "of=/dev/urandom", "bs=512", "count=1"}, bytes.NewBuffer(entropy)); err != nil {
-		logrus.Warnf("Failed to reseed VM entropy: %v", err)
-	}
-
-	// Clean any stale CSR from previous tests
-	_, err = testVM.RunSSH([]string{"sudo", "rm", "-f", "/var/lib/flightctl/certs/agent.csr"}, nil)
-	if err != nil {
-		logrus.Warnf("Failed to clean stale CSR: %v", err)
+	hostTime := time.Now().UTC().Format("2006-01-02T15:04:05")
+	setupScript := fmt.Sprintf("date -u -s '%s'; dd of=/dev/urandom bs=512 count=1 >/dev/null 2>&1; rm -f /var/lib/flightctl/certs/agent.csr", hostTime)
+	if _, err := testVM.RunSSH([]string{"sudo", "bash", "-c", setupScript}, bytes.NewBuffer(entropy)); err != nil {
+		logrus.Warnf("Failed to sync VM clock, reseed entropy, and clean stale CSR: %v", err)
 	}
 
 	// Print agent files right after snapshot revert - should be empty/version 0
@@ -1981,7 +2032,13 @@ func (h *Harness) setupVMFromPoolNoTimeout(workerID int) error {
 // SetupVMFromPoolAndStartAgent sets up a VM from the pool, reverts to pristine snapshot,
 // and starts the agent. This is useful for tests that use the VM pool pattern.
 func (h *Harness) SetupVMFromPoolAndStartAgent(workerID int) error {
-	if err := h.SetupVMFromPool(workerID); err != nil {
+	return h.SetupVMFromSnapshotAndStartAgent(workerID, "pristine")
+}
+
+// SetupVMFromSnapshotAndStartAgent sets up a VM from the pool, reverts it to
+// the named snapshot, and starts the agent.
+func (h *Harness) SetupVMFromSnapshotAndStartAgent(workerID int, snapshot string) error {
+	if err := h.SetupVMFromSnapshot(workerID, snapshot); err != nil {
 		return err
 	}
 
@@ -2014,17 +2071,11 @@ func (h *Harness) StartAgentWithRetry() error {
 	}
 
 	GinkgoWriter.Printf("🔄 Starting flightctl-agent after snapshot revert\n")
-	if _, err := h.VM.RunSSH([]string{"sudo", "systemctl", "daemon-reload"}, nil); err != nil {
-		logrus.Warnf("daemon-reload before starting flightctl-agent: %v", err)
-	}
-	time.Sleep(time.Second)
-
 	var lastErr error
 	for attempt := 1; attempt <= flightctlAgentStartAttempts; attempt++ {
-		if _, err := h.VM.RunSSH([]string{"sudo", "systemctl", "reset-failed", "flightctl-agent"}, nil); err != nil {
-			logrus.Warnf("systemctl reset-failed flightctl-agent before start attempt %d/%d failed: %v", attempt, flightctlAgentStartAttempts, err)
-		}
-		_, err := h.VM.RunSSH([]string{"sudo", "systemctl", "start", "flightctl-agent"}, nil)
+		// daemon-reload, reset-failed, and start are one SSH invocation; no
+		// settle sleep is needed.
+		_, err := h.VM.RunSSH([]string{"sudo", "bash", "-c", "systemctl daemon-reload; systemctl reset-failed flightctl-agent; systemctl start flightctl-agent"}, nil)
 		if err == nil {
 			GinkgoWriter.Printf("✅ flightctl-agent started successfully after snapshot revert\n")
 			return nil
@@ -2844,9 +2895,19 @@ func (h *Harness) EditWithRetry(format, editor, resource string) (string, error)
 	return out, h.ApplyTempIfSuggested(out, err)
 }
 
+// vmDebugEnabled reports whether verbose per-revert VM state dumps are
+// requested. They cost several SSH round-trips per spec and are only useful
+// when debugging snapshot/agent state.
+func vmDebugEnabled() bool {
+	return os.Getenv("E2E_DEBUG_VM_STATE") == "1"
+}
+
 // printAgentFilesForVM prints all agent files for debugging
 // This is a shared helper function used by harness and vm_pool.go
 func printAgentFilesForVM(vm vm.TestVMInterface, context string) {
+	if !vmDebugEnabled() {
+		return
+	}
 	fmt.Printf("🔍 [%s] Printing agent files:\n", context)
 
 	// Define agent file paths

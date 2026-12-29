@@ -110,9 +110,9 @@ bin/.e2e-agent-certs:
 	# Short enrollment-verify interval for e2e speed; wider Cap/Steps so that short
 	# interval cannot exhaust the backoff during pristine VM-pool bootstrap.
 	./test/scripts/agent-images/prepare_agent_config.sh \
-		--enrollment-verify-interval 0m2s \
+		--enrollment-verify-interval 500ms \
 		--enrollment-verify-cap 0m90s \
-		--enrollment-verify-steps 11
+		--enrollment-verify-steps 13
 	touch bin/.e2e-agent-certs
 
 .PHONY: e2e-agent-images

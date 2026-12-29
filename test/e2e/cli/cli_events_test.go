@@ -325,7 +325,7 @@ var _ = Describe("cli events operation", func() {
 					return ""
 				}
 				return out
-			}, "30s", "2s").Should(ContainSubstring("Device specification is invalid"))
+			}, "30s", "1s").Should(ContainSubstring("Device specification is invalid"))
 
 			// Verify the specific error message
 			out, err = harness.RunGetEvents(fieldSelector, fmt.Sprintf("involvedObject.name=%s,type=Warning,reason=%s", deviceName, util.DeviceSpecInvalid))
@@ -357,7 +357,7 @@ var _ = Describe("cli events operation", func() {
 					return ""
 				}
 				return out
-			}, "30s", "2s").Should(ContainSubstring("Device specification is valid"))
+			}, "30s", "1s").Should(ContainSubstring("Device specification is valid"))
 		})
 
 		It("should show events for application workload validation", Label("83588", "sanity", "client", e2e.NeedVMLabel), func() {
@@ -405,7 +405,7 @@ var _ = Describe("cli events operation", func() {
 					return ""
 				}
 				return out
-			}, "2m", "5s").Should(Not(BeEmpty()), "Expected application error event to be shown")
+			}, "2m", "1s").Should(Not(BeEmpty()), "Expected application error event to be shown")
 
 			By("Fixing the application by using valid image or removing it")
 			GinkgoWriter.Printf("Starting update to remove applications for %s\n", deviceName)
@@ -425,7 +425,7 @@ var _ = Describe("cli events operation", func() {
 					return ""
 				}
 				return out
-			}, "60s", "2s").Should(ContainSubstring("not reported any application workloads"))
+			}, "60s", "1s").Should(ContainSubstring("not reported any application workloads"))
 		})
 	})
 })

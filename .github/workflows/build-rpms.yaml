@@ -18,8 +18,6 @@ jobs:
           fetch-depth: 0
       # make rpm uses podman; pin crun so ubuntu-24.04 doesn't hit
       # "unknown version specified" (apt ships crun 1.14.1).
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-dependencies
       - name: Restore Go modules cache
         id: cache-go-restore
         uses: actions/cache/restore@v4
@@ -30,6 +28,8 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-dependencies
       - name: Build RPMs
         env:
           RPM_MOCK_ROOT: ${{ inputs.root }}

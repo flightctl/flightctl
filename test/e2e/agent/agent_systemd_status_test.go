@@ -1,6 +1,8 @@
 package agent_test
 
 import (
+	"time"
+
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	. "github.com/onsi/ginkgo/v2"
@@ -80,7 +82,7 @@ services:
 				}
 
 				return true
-			}, TENMINTIMEOUT, TENSECTIMEOUT).Should(BeTrue())
+			}, TENMINTIMEOUT, time.Second).Should(BeTrue())
 
 			// Fetch a fresh copy after the Eventually, now that we know it's populated
 			resp, err := harness.GetDeviceWithStatusSystem(deviceId)
@@ -176,7 +178,7 @@ services:
 			Expect(err).ToNot(HaveOccurred())
 
 			By("waiting for device status.systemd to include the failing unit (with loaded or not-found state)")
-			failUnit := harness.WaitForSystemdUnitStatus(deviceId, failingServiceName, TENMINTIMEOUT, TENSECTIMEOUT)
+			failUnit := harness.WaitForSystemdUnitStatus(deviceId, failingServiceName, TENMINTIMEOUT, time.Second)
 			Expect(failUnit.LoadState).To(Or(Equal(v1beta1.SystemdLoadStateLoaded), Equal(v1beta1.SystemdLoadStateNotFound)))
 			GinkgoWriter.Printf("Failing unit status: active=%s, sub=%s, load=%s\n",
 				string(failUnit.ActiveState), failUnit.SubState, string(failUnit.LoadState))

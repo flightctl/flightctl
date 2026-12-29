@@ -1,0 +1,37 @@
+package auxiliary
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRegistryAlreadySeeded(t *testing.T) {
+	t.Run("When no marker path is configured it should always seed", func(t *testing.T) {
+		t.Setenv(seedMarkerEnv, "")
+		if registryAlreadySeeded() {
+			t.Fatal("registryAlreadySeeded() = true with no marker path")
+		}
+	})
+
+	t.Run("When the marker does not exist it should seed", func(t *testing.T) {
+		t.Setenv(seedMarkerEnv, filepath.Join(t.TempDir(), "seeded"))
+		if registryAlreadySeeded() {
+			t.Fatal("registryAlreadySeeded() = true before the marker was written")
+		}
+	})
+
+	t.Run("When the marker exists it should skip seeding", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "seeded")
+		t.Setenv(seedMarkerEnv, marker)
+		if err := markRegistrySeeded(); err != nil {
+			t.Fatalf("markRegistrySeeded() error = %v", err)
+		}
+		if !registryAlreadySeeded() {
+			t.Fatal("registryAlreadySeeded() = false after the marker was written")
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("marker file was not created: %v", err)
+		}
+	})
+}

@@ -46,6 +46,13 @@ GINKGO_KEEP_GOING=${GINKGO_KEEP_GOING:-""}
 GINKGO_TIMEOUT=${GINKGO_TIMEOUT:-120m}
 # Number of times to attempt each spec (e.g. 2 = one retry on failure). Default: 0 (no retries).
 GINKGO_FLAKE_ATTEMPTS=${GINKGO_FLAKE_ATTEMPTS:-0}
+# Race-instrument the e2e test binaries. Off by default: the race detector only
+# sees the test process, not the deployed services, and compiling every suite
+# with --race costs several minutes per shard. Unit tests already run with race.
+GINKGO_RACE=${GINKGO_RACE:-false}
+# Suite directories derived from this node's assignment. Empty means "use
+# GO_E2E_DIRS" (single-node/local runs).
+NODE_SUITE_DIRS=()
 FOCUS_FLAG=""
 
 
@@ -58,6 +65,17 @@ fi
 
 should_preload_package_mode_image() {
     local suite_dir
+    # In sharded CI runs only preload when this node actually has a
+    # package-mode suite. The wildcard below would otherwise match every
+    # shard and unpack the full agent bundle for nothing.
+    if [[ ${#NODE_SUITE_DIRS[@]} -gt 0 ]]; then
+        for suite_dir in "${NODE_SUITE_DIRS[@]}"; do
+            case "${suite_dir}" in
+                */package_mode|*/package_mode_migration) return 0 ;;
+            esac
+        done
+        return 1
+    fi
     for suite_dir in "${GO_E2E_DIRS[@]}"; do
         if [[ "${suite_dir}" == *"/package_mode" || \
               "${suite_dir}" == *"/package_mode/"* || \
@@ -312,12 +330,15 @@ fi
 if [[ "${GINKGO_TOTAL_NODES}" -gt 1 ]]; then
     echo "Test splitting enabled: Node ${GINKGO_NODE} of ${GINKGO_TOTAL_NODES}"
 
+    # Keep assigned names as a JSON array, not newline-delimited text: a few
+    # ginkgo spec names contain embedded newlines, which would otherwise split
+    # one spec into multiple assignments and break suite matching.
     NODE_TESTS=$(mktemp)
 
     if [[ -n "${ASSIGNMENTS_PATH}" && -f "${ASSIGNMENTS_PATH}" ]]; then
         # Use pre-computed LPT assignments produced by compute_test_assignments.py.
         echo "Using pre-computed LPT assignment from: ${ASSIGNMENTS_PATH}"
-        jq -r --arg node "${GINKGO_NODE}" '.[$node][]' "${ASSIGNMENTS_PATH}" > "${NODE_TESTS}"
+        jq --arg node "${GINKGO_NODE}" '.[$node] // []' "${ASSIGNMENTS_PATH}" > "${NODE_TESTS}"
     else
         # Fallback: round-robin over alphabetically sorted spec names.
         [[ -z "${ASSIGNMENTS_PATH}" ]] && echo "ASSIGNMENTS_PATH not set; falling back to round-robin splitting" \
@@ -334,27 +355,25 @@ if [[ "${GINKGO_TOTAL_NODES}" -gt 1 ]]; then
             DISCOVERY_GENERATED=true
         fi
 
-        jq -r '
-            .[] |
-            .SpecReports[]? |
-            select(.LeafNodeType == "It" and .State != "skipped") |
-            .LeafNodeText
-        ' "${DISCOVERY_PATH}" | LC_ALL=C sort -u > "${TEMP_TEST_LIST}"
+        jq '
+            [ .[] |
+              .SpecReports[]? |
+              select(.LeafNodeType == "It" and .State != "skipped") |
+              ([.ContainerHierarchyTexts[], .LeafNodeText] | join(" "))
+            ] | unique
+        ' "${DISCOVERY_PATH}" > "${TEMP_TEST_LIST}"
 
-        if [[ "${DISCOVERY_GENERATED}" == "true" ]]; then
-            rm -f "${DISCOVERY_PATH}"
-        fi
-
-        TOTAL_TESTS=$(wc -l < "${TEMP_TEST_LIST}")
+        TOTAL_TESTS=$(jq 'length' "${TEMP_TEST_LIST}")
         echo "Total tests found: ${TOTAL_TESTS}"
 
-        awk -v node="${GINKGO_NODE}" -v total="${GINKGO_TOTAL_NODES}" \
-            'NR % total == node - 1' "${TEMP_TEST_LIST}" > "${NODE_TESTS}"
+        jq --argjson node "${GINKGO_NODE}" --argjson total "${GINKGO_TOTAL_NODES}" '
+            [to_entries[] | select(.key % $total == $node - 1) | .value]
+        ' "${TEMP_TEST_LIST}" > "${NODE_TESTS}"
 
         rm -f "${TEMP_TEST_LIST}"
     fi
 
-    NODE_TEST_COUNT=$(wc -l < "${NODE_TESTS}")
+    NODE_TEST_COUNT=$(jq 'length' "${NODE_TESTS}")
     echo "Tests for node ${GINKGO_NODE}: ${NODE_TEST_COUNT}"
 
     if [[ "${NODE_TEST_COUNT}" -eq 0 ]]; then
@@ -364,9 +383,63 @@ if [[ "${GINKGO_TOTAL_NODES}" -gt 1 ]]; then
     fi
 
     echo "Node ${GINKGO_NODE} will run the following tests:"
-    cat "${NODE_TESTS}"
+    jq -r '.[] | @json' "${NODE_TESTS}"
 
-    FOCUS_PATTERN=$(sed 's/[[\.*^$()+?{|\\]/\\&/g' "${NODE_TESTS}" | paste -sd '|')
+    # Compile and start only the suite packages that contain this node's
+    # assigned specs. Passing ./test/e2e/... makes every shard compile every
+    # suite and launch dozens of binaries that run zero specs.
+    if [[ -f "${DISCOVERY_PATH}" ]]; then
+        mapfile -t NODE_SUITE_DIRS < <(jq -r --slurpfile wanted "${NODE_TESTS}" '
+            $wanted[0] as $wanted |
+            [ .[] | .SuitePath as $suite_path | .SpecReports[]? |
+              select(.LeafNodeType == "It") |
+              (([.ContainerHierarchyTexts[], .LeafNodeText] | join(" "))) as $name |
+              select($wanted | index($name)) | $suite_path
+            ] | unique[]
+        ' "${DISCOVERY_PATH}")
+
+        MATCHED_SPECS=$(jq -r --slurpfile wanted "${NODE_TESTS}" '
+            $wanted[0] as $wanted |
+            [ .[] | .SpecReports[]? |
+              select(.LeafNodeType == "It") |
+              (([.ContainerHierarchyTexts[], .LeafNodeText] | join(" "))) as $name |
+              select($wanted | index($name)) | $name
+            ] | unique | length
+        ' "${DISCOVERY_PATH}")
+
+        if ! [[ "${MATCHED_SPECS:-}" =~ ^[0-9]+$ ]]; then
+            MATCHED_SPECS=0
+        fi
+        if [[ "${MATCHED_SPECS}" -ne "${NODE_TEST_COUNT}" ]]; then
+            echo "WARNING: matched ${MATCHED_SPECS} of ${NODE_TEST_COUNT} assigned specs to suite directories; falling back to all suites"
+            NODE_SUITE_DIRS=()
+        fi
+    fi
+
+    if [[ ${#NODE_SUITE_DIRS[@]} -gt 0 ]]; then
+        RELATIVE_SUITE_DIRS=()
+        for suite_dir in "${NODE_SUITE_DIRS[@]}"; do
+            if [[ "${suite_dir}" == "${PWD}/"* ]]; then
+                RELATIVE_SUITE_DIRS+=("${suite_dir#"${PWD}/"}")
+            else
+                RELATIVE_SUITE_DIRS+=("${suite_dir}")
+            fi
+        done
+        NODE_SUITE_DIRS=("${RELATIVE_SUITE_DIRS[@]}")
+        echo "Node ${GINKGO_NODE} suite directories: ${NODE_SUITE_DIRS[*]}"
+    fi
+
+    if [[ "${DISCOVERY_GENERATED:-false}" == "true" ]]; then
+        rm -f "${DISCOVERY_PATH}"
+    fi
+
+    # Escape each assigned name as a regex and join into one alternation.
+    # jq does the joining so embedded newlines stay inside the pattern.
+    FOCUS_PATTERN=$(jq -r '
+        def regex_escape:
+            gsub("(?<ch>[\\\\^$.*+?()\\[\\]{}|])"; "\\" + .ch);
+        "^(" + ([.[] | regex_escape] | join("|")) + ")$"
+    ' "${NODE_TESTS}")
     echo "Focus pattern for node ${GINKGO_NODE}: ${FOCUS_PATTERN}"
     GINKGO_FOCUS="${FOCUS_PATTERN}"
 
@@ -385,7 +458,10 @@ if [[ -n "${GINKGO_LABEL_FILTER}" ]]; then
 fi
 
 # Add standard flags
-CMD+=(--timeout "${GINKGO_TIMEOUT}" --race -vv -nodes="${GINKGO_PROCS}")
+CMD+=(--timeout "${GINKGO_TIMEOUT}" -vv -nodes="${GINKGO_PROCS}")
+if [[ "${GINKGO_RACE}" == "true" || "${GINKGO_RACE}" == "1" ]]; then
+    CMD+=(--race)
+fi
 if [[ "${GINKGO_KEEP_GOING}" == "true" || "${GINKGO_KEEP_GOING}" == "1" ]]; then
     CMD+=(--keep-going)
 fi
@@ -399,8 +475,13 @@ if [[ "${GINKGO_PROCS}" -gt 1 ]]; then
     CMD+=(--poll-progress-after=2m --poll-progress-interval=30s)
 fi
 
-# Add the test directories last
-CMD+=("${GO_E2E_DIRS[@]}")
+# Add the test directories last. In sharded CI runs this is only the suites
+# that contain assigned specs; otherwise it is the caller-provided list.
+if [[ ${#NODE_SUITE_DIRS[@]} -gt 0 ]]; then
+    CMD+=("${NODE_SUITE_DIRS[@]}")
+else
+    CMD+=("${GO_E2E_DIRS[@]}")
+fi
 
 echo "Running e2e tests with ${GINKGO_PROCS} parallel processes (timeout: ${GINKGO_TIMEOUT})..."
 echo "Output interceptor mode: ${GINKGO_OUTPUT_INTERCEPTOR_MODE} (dup=show all output, swap=clean output)"
@@ -428,12 +509,18 @@ if ! test/scripts/e2e_cleanup.sh; then
 fi
 echo "✅ [Test Execution] Cleanup completed"
 
-# Step 3b: Re-run the same cluster resource cleanup as startup
-echo "🔄 [Test Execution] Step 3b: Running post-test resource cleanup (same logic as e2e_startup.sh)..."
-if ! test/scripts/e2e_startup.sh; then
-    echo "⚠️  [Test Execution] Post-test resource cleanup failed, but continuing to report test result..."
+# Step 3b: Re-run the same cluster resource cleanup as startup. CI shards are
+# ephemeral, so there is no subsequent suite to protect; skip the redundant API
+# cleanup there and keep it for local repeated runs.
+if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]]; then
+    echo "ℹ️  [Test Execution] Step 3b: Skipping post-test resource cleanup on ephemeral CI"
 else
-    echo "✅ [Test Execution] Post-test resource cleanup completed successfully"
+    echo "🔄 [Test Execution] Step 3b: Running post-test resource cleanup (same logic as e2e_startup.sh)..."
+    if ! test/scripts/e2e_startup.sh; then
+        echo "⚠️  [Test Execution] Post-test resource cleanup failed, but continuing to report test result..."
+    else
+        echo "✅ [Test Execution] Post-test resource cleanup completed successfully"
+    fi
 fi
 
 # Exit with the test exit code

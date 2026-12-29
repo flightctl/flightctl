@@ -25,8 +25,8 @@ const (
 	// uploadConcurrency bounds how many images are copied out of a bundle at once.
 	// This is I/O-bound work (reading tar offsets, pushing to a local registry), so
 	// running several in parallel overlaps their I/O wait without oversubscribing the
-	// runner's CPU.
-	uploadConcurrency = 4
+	// runner's CPU. CI runners have enough headroom for 8 concurrent copies.
+	uploadConcurrency = 8
 
 	// perCopyTimeout bounds a single "skopeo copy" invocation. Without it, a hung
 	// copy would pin an uploadConcurrency semaphore slot indefinitely and block aux

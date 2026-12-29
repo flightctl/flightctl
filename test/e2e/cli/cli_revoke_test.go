@@ -240,7 +240,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 				return fmt.Errorf("unexpected device condition reason %q", condition.Reason)
 			}
 			return nil
-		}, LONG_TIMEOUT, LONG_POLLING).Should(Succeed())
+		}, LONG_TIMEOUT, POLLING).Should(Succeed())
 
 		By("recording completion of consequence processing on the CSR")
 		var recordedRevocation *v1beta1.EnrollmentCertificateRevocation
@@ -258,7 +258,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 			}
 			recordedRevocation = revocation
 			return nil
-		}, LONG_TIMEOUT, LONG_POLLING).Should(Succeed())
+		}, LONG_TIMEOUT, POLLING).Should(Succeed())
 		Expect(recordedRevocation.FlaggingCompletedAt.Sub(recordedRevocation.RevokedAt)).To(BeNumerically("<=", 5*time.Minute),
 			"flagging should complete within five minutes of revocation")
 

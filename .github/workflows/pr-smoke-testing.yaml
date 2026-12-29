@@ -58,16 +58,6 @@ jobs:
           tool-cache: false
           large-packages: false # disabling this will result in ~4.6 GB not freed, but will save 2-3 minutes of exec time
 
-      - name: Setup all dependencies
-        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
-        uses: ./.github/actions/setup-dependencies
-
-      # Restore-only (see the paired "Save ..." steps below, run near the end of the job):
-      # these keys are the same across every PR/branch, and Actions cache save is scoped
-      # per-ref, so a unified actions/cache@v4 here would save an unrestorable throwaway
-      # copy on every single PR/branch run. Splitting restore/save lets the save be
-      # restricted to main (see build-images-and-charts.yaml's "Save Go cache" for the
-      # full rationale) while every ref still benefits from restoring main's copy.
       - name: Restore Go modules cache
         id: cache-go-restore
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
@@ -80,6 +70,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      - name: Setup all dependencies
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: ./.github/actions/setup-dependencies
+
+      # Restore-only (see the paired "Save ..." steps below, run near the end of the job):
+      # these keys are the same across every PR/branch, and Actions cache save is scoped
+      # per-ref, so a unified actions/cache@v4 here would save an unrestorable throwaway
+      # copy on every single PR/branch run. Splitting restore/save lets the save be
+      # restricted to main (see build-images-and-charts.yaml's "Save Go cache" for the
+      # full rationale) while every ref still benefits from restoring main's copy.
       - name: Restore DNF cache
         id: cache-dnf-restore
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}

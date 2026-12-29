@@ -59,7 +59,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 			Expect(harness.UpdateDeviceWithQuadletInline(deviceID, quadletAppName, []string{"test.container"}, []string{containerContent})).ToNot(HaveOccurred())
 
 			By("Checking application status shows Running")
-			err := harness.WaitForApplicationStatus(deviceID, quadletAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)
+			err := harness.WaitForApplicationStatus(deviceID, quadletAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 			Expect(err).ToNot(HaveOccurred())
 
 			By("Checking quadlet files and labels on device")
@@ -79,7 +79,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 				[]string{containerContentV2, volumeContent, networkContent, podContent})).ToNot(HaveOccurred())
 
 			By("Checking status shows ready 2/2 and Running")
-			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppName, v1beta1.ApplicationStatusRunning, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 
 			By("Checking both containers are running")
 			names, err = harness.RunPodmanPsContainerNames(false)
@@ -104,7 +104,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 					return false
 				}
 				return !strings.Contains(names, quadletAppName)
-			}, testutil.TIMEOUT, testutil.POLLING).Should(BeTrue(), "quadlet container %q should disappear from podman ps -a", quadletAppName)
+			}, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250).Should(BeTrue(), "quadlet container %q should disappear from podman ps -a", quadletAppName)
 		})
 
 		// Test plan 4.2: A complex application can be deployed to flightctl
@@ -143,7 +143,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 			Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{appSpec})).ToNot(HaveOccurred())
 
 			By("Checking container status moves to Running and application folder is created")
-			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameOCI, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameOCI, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 
 			By("Removing spec")
 			emptyApps := []v1beta1.ApplicationProviderSpec{}
@@ -156,7 +156,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 					return false
 				}
 				return !strings.Contains(names, quadletAppNameOCI)
-			}, testutil.TIMEOUT, testutil.POLLING).Should(BeTrue(), "quadlet container %q should disappear from podman ps -a", quadletAppNameOCI)
+			}, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250).Should(BeTrue(), "quadlet container %q should disappear from podman ps -a", quadletAppNameOCI)
 		})
 	})
 
@@ -171,13 +171,13 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 			Expect(harness.UpdateDeviceWithQuadletInlineAndEnvs(deviceID, quadletAppNameComplexInline, envVars, paths, contents)).ToNot(HaveOccurred())
 
 			By("Checking application status and containers")
-			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameComplexInline, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameComplexInline, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 
 			By("Rebooting VM")
 			Expect(harness.RebootVMAndWaitForSSH(rebootWaitInterval, rebootMaxAttempts)).ToNot(HaveOccurred())
 
 			By("Waiting for device to report application Running after reboot")
-			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameComplexInline, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)).ToNot(HaveOccurred())
+			Expect(harness.WaitForApplicationStatus(deviceID, quadletAppNameComplexInline, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)).ToNot(HaveOccurred())
 
 			By("Removing config - no leftovers")
 			emptyApps := []v1beta1.ApplicationProviderSpec{}
@@ -213,7 +213,7 @@ var _ = Describe("Quadlets application type support", Label("quadlets"), func() 
 			Expect(harness.UpdateDeviceWithQuadletInline(deviceID, quadletAppNameCrash, []string{"test.container"}, []string{containerContent})).ToNot(HaveOccurred())
 
 			By("Checking application general status is Degraded (or Error)")
-			err := harness.WaitForApplicationSummary(deviceID, testutil.TIMEOUT, testutil.POLLING, v1beta1.ApplicationsSummaryStatusDegraded, v1beta1.ApplicationsSummaryStatusError)
+			err := harness.WaitForApplicationSummary(deviceID, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusDegraded, v1beta1.ApplicationsSummaryStatusError)
 			Expect(err).ToNot(HaveOccurred())
 		})
 	})

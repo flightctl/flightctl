@@ -47,6 +47,25 @@ type TestVM struct {
 	// SSHWaitTimeout is how long to wait for SSH to become ready. Zero uses the default (180s).
 	// Use a longer value for first-boot VMs (e.g. imagebuild workflow) where cloud-init or sshd may start late.
 	SSHWaitTimeout time.Duration
+	// pristineReady is set when the VM has just been created or reset to its
+	// pristine snapshot and no spec has run against it yet. The first
+	// SetupVMFromPool can then skip a redundant revert.
+	pristineReady bool
+}
+
+// MarkPristine records that the VM is at its pristine snapshot with no spec
+// having run since. The next ConsumePristine returns true once.
+func (v *TestVM) MarkPristine() {
+	v.pristineReady = true
+}
+
+// ConsumePristine reports whether the VM was pristine and clears the flag.
+func (v *TestVM) ConsumePristine() bool {
+	if !v.pristineReady {
+		return false
+	}
+	v.pristineReady = false
+	return true
 }
 
 type TestVMInterface interface {
@@ -77,6 +96,10 @@ type TestVMInterface interface {
 	HasSnapshot(name string) (bool, error)
 	// Domain creation without starting
 	CreateDomain() error
+	// Pristine-state tracking so the first spec after VM creation/bootstrap
+	// can skip a redundant snapshot revert.
+	MarkPristine()
+	ConsumePristine() bool
 }
 
 // JournalOpts collects optional filters.
@@ -113,7 +136,9 @@ func (v *TestVM) WaitForSSHToBeReady() error {
 		if err != nil {
 			lastErr = err
 			logrus.Debugf("RunSSH probe failed: %v", err)
-			time.Sleep(time.Second)
+			// localhost SSH normally comes back within a few hundred ms of a
+			// snapshot revert; a 1s poll just adds latency to every spec.
+			time.Sleep(200 * time.Millisecond)
 			continue
 		}
 		return nil

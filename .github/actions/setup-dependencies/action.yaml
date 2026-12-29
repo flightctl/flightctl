@@ -6,6 +6,10 @@ inputs:
     description: 'Setup kvm in the VM'
     required: false
     default: ''
+  unit_tests:
+    description: 'Install dependencies required by unit tests'
+    required: false
+    default: 'false'
   skip_package_install:
     description: >-
       Skip apt installs and tool downloads already baked into the custom
@@ -16,11 +20,11 @@ inputs:
     default: 'false'
   go_cache:
     description: >-
-      Use setup-go's built-in cache. Set to 'false' when the caller restores
-      ~/.cache/go-build and ~/go/pkg/mod itself: setup-go's key is shared by
-      every job and holds whatever the first job to save it had compiled.
+      Use setup-go's built-in cache. Defaults to 'false' because PRs must not
+      write caches: callers restore the explicit main-populated entries
+      themselves. Set to 'true' only where a cache write is allowed.
     required: false
-    default: 'true'
+    default: 'false'
   minimal:
     description: >-
       Install only what integration tests need. Skips libvirt, protoc and oras.
@@ -218,6 +222,14 @@ runs:
           sudo rm -rf /var/lib/containers/storage || true
           sudo mkdir -p /etc/containers
           echo -e "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\ngraphroot = \"/var/lib/containers/storage\"" | sudo tee /etc/containers/storage.conf
+
+      - name: Fix apt cache permissions
+        if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          # apt runs as root and leaves root-owned partial/lock files in the
+          # runner-owned cache dir; actions/cache cannot archive those.
+          sudo chown -R "$(id -u):$(id -g)" "${APT_CACHE_DIR}"
 
       - name: Save apt cache
         if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}

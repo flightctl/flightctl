@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -60,7 +59,7 @@ var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-
 		testID := harness.GetTestIDFromContext()
 		catalogName = fmt.Sprintf("e2e-catalog-refs-%s", testID)
 
-		svc := auxiliary.Get(harness.Context)
+		svc := auxSvcs
 		Expect(svc).ToNot(BeNil(), "auxiliary services must be initialized")
 		osImageURI = fmt.Sprintf("%s:%s/%s", svc.Registry.Host, svc.Registry.Port, testutil.DeviceImageRegistryPath)
 		appImageURI = fmt.Sprintf("%s:%s/flightctl-tests/nginx", svc.Registry.Host, svc.Registry.Port)
@@ -145,7 +144,7 @@ var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Verifying container application is running on device")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 
 		By("Removing application from device spec")
@@ -195,7 +194,7 @@ var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-
 			}, e2e.LONGTIMEOUT)
 
 		By("Verifying application is running via catalog ref")
-		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.POLLING)
+		err = harness.WaitForApplicationStatus(deviceId, containerAppName, v1beta1.ApplicationStatusRunning, testutil.LONG_TIMEOUT, testutil.EVENTUALLY_POLLING_250)
 		Expect(err).ToNot(HaveOccurred())
 	})
 
