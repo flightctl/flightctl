@@ -70,7 +70,7 @@ MOCKCFG
   # Run packit in background so we can tail the log
   # packit edits the spec, so every attempt starts from the original one.
   # shellcheck disable=SC2016
-  ./hack/retry_repo_metadata.sh bash -c '
+  ./hack/retry_transient_build.sh bash -c '
     cp /tmp/flightctl.spec packaging/rpm/flightctl.spec
     exec packit -d build in-mock --root "$1" --resultdir "$2"
   ' packit-build "$ROOT" "$PACKIT_OUTPUT_DIR" &
