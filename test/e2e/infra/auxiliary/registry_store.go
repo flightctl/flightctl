@@ -83,7 +83,8 @@ func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) (
 	if err != nil {
 		return nil, err
 	}
-	defer bundle.Close()
+	// The bundle is read-only; a close error does not affect the import.
+	defer func() { _ = bundle.Close() }()
 
 	blobs := map[digest.Digest]*io.SectionReader{}
 	var refsFile, indexFile []byte
