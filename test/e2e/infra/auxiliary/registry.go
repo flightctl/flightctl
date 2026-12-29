@@ -524,7 +524,10 @@ func ensureRegistryCerts() (string, error) {
 		}
 		hostIP := GetHostIP()
 		dnsNames, ipAddresses := registryCertificateSANs(hostIP)
-		serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+		serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+		if err != nil {
+			return fmt.Errorf("failed to generate registry certificate serial: %w", err)
+		}
 		template := &x509.Certificate{
 			SerialNumber: serialNumber,
 			Subject:      pkix.Name{CommonName: "e2e-registry"},

@@ -43,7 +43,9 @@ var _ = SynchronizedAfterSuite(func() {
 		auxSvcs.Cleanup(context.Background())
 	}
 }, func() {
-	_ = auxiliary.StopServices([]auxiliary.Service{auxiliary.ServiceFileServer})
+	if err := auxiliary.StopServices([]auxiliary.Service{auxiliary.ServiceFileServer}); err != nil {
+		GinkgoWriter.Printf("Failed to stop auxiliary services: %v\n", err)
+	}
 })
 
 var _ = BeforeEach(func() {

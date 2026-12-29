@@ -1436,6 +1436,7 @@ func (h *Harness) RebootVMAndWaitForSSH(waitInterval time.Duration, maxAttempts 
 	reboot := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), bootIDProbeTimeout)
 		defer cancel()
+		// The reboot drops the SSH connection, so the command error is expected.
 		_, _ = h.VM.RunSSHContext(ctx, []string{"sudo", "reboot"}, nil)
 	}
 
