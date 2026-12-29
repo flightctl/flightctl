@@ -87,6 +87,7 @@ func TestImportOCIBundle(t *testing.T) {
 		{name: "When a tag is not in the index it should fail", files: files("v3\tquay.io/flightctl/device:v3\n", layer), wantErr: "not in the OCI index"},
 		{name: "When a reference leaves the storage it should fail", files: files("v2\tquay.io/../../device:v2\n", layer), wantErr: "invalid image reference"},
 		{name: "When a tag contains path traversal it should fail", files: files("v2\tquay.io/repo:../../y\n", layer), wantErr: "invalid image reference"},
+		{name: "When a repository contains a parent segment it should fail", files: files("v2\tquay.io/victim/child/..:latest\n", layer), wantErr: "invalid image reference"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
