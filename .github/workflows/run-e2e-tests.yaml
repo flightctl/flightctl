@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: "sanity"
+      ginkgo_procs:
+        description: "Number of parallel Ginkgo processes (and VMs) per node"
+        required: false
+        type: number
+        default: 1
       tag:
         description: "Image tag"
         required: true
@@ -161,8 +166,13 @@ jobs:
           trap 'touch /tmp/agent-artifact-download.failed' ERR
           echo "Waiting for agent artifacts for ${OS_ID}-${TAG}..."
           count=0
+          # Every shard polls with the same repository token, whose hourly
+          # request budget is shared with all other workflows. Use full pages
+          # and a random start offset, and look at the job list only every
+          # fourth attempt.
+          sleep $((RANDOM % 30))
           for attempt in $(seq 1 90); do
-            names=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" \
+            names=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
               --jq "[.artifacts[] | select(.expired == false) | select(.name | contains(\"${OS_ID}-${TAG}\")) | .name] | unique | .[]" || true)
             count=$(printf '%s\n' "${names}" | sed '/^$/d' | wc -l)
             if [[ "${count}" -ge 3 ]]; then
@@ -171,9 +181,9 @@ jobs:
             fi
             # Fail fast when the agent build for this OS has already failed,
             # instead of leaving every shard waiting for artifacts that will
-            # never arrive. Throttle this query to avoid API rate limits.
-            if (( attempt % 2 == 0 )); then
-              failed=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+            # never arrive.
+            if (( attempt % 4 == 0 )); then
+              failed=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
                 --jq "[.jobs[] | select(.name | contains(\"build-agent-images-unified\")) | select(.name | contains(\"${OS_ID}\")) | select(.status == \"completed\") | select(.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\" or .conclusion == \"skipped\" or .conclusion == \"action_required\")] | length" || true)
               if [[ "${failed:-0}" =~ ^[0-9]+$ ]] && [[ "${failed}" -gt 0 ]]; then
                 echo "Agent image build for ${OS_ID} failed; aborting artifact wait"
@@ -310,7 +320,7 @@ jobs:
       - name: Start VM prewarm
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
-          GINKGO_PROCS: "2"
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
           E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
         run: |
           set -euo pipefail
@@ -394,7 +404,7 @@ jobs:
           set -euo pipefail
           for _ in $(seq 1 900); do
             if [[ -f /tmp/e2e-vm-prewarm.failed ]]; then
-              echo "VM prewarm failed; the suite will cold-boot normally"
+              echo "::warning::VM prewarm failed; the suite will cold-boot normally"
               cat /tmp/e2e-vm-prewarm.log || true
               exit 0
             fi
@@ -415,7 +425,7 @@ jobs:
       - name: Run E2E Test Slice
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
-          GINKGO_PROCS: "2"
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
           GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
           GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}
           GINKGO_NODE: ${{ matrix.ginkgo_node }}

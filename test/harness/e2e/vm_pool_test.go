@@ -74,3 +74,42 @@ func TestSharedBaseDiskCurrent(t *testing.T) {
 		}
 	})
 }
+
+func TestParseSystemdProperties(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantState  string
+		wantResult string
+	}{
+		{
+			name:       "When systemctl prints Result first it should still map each value to its name",
+			output:     "Result=success\nActiveState=activating\n",
+			wantState:  "activating",
+			wantResult: "success",
+		},
+		{
+			name:       "When systemctl prints ActiveState first it should map each value to its name",
+			output:     "ActiveState=active\nResult=success\n",
+			wantState:  "active",
+			wantResult: "success",
+		},
+		{
+			name:       "When output has carriage returns and blank lines it should ignore them",
+			output:     "\r\nResult=exit-code\r\nActiveState=failed\r\n\r\n",
+			wantState:  "failed",
+			wantResult: "exit-code",
+		},
+		{
+			name: "When output is empty it should return no properties",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseSystemdProperties(tt.output)
+			if got["ActiveState"] != tt.wantState || got["Result"] != tt.wantResult {
+				t.Fatalf("parseSystemdProperties() = %v, want ActiveState=%q Result=%q", got, tt.wantState, tt.wantResult)
+			}
+		})
+	}
+}

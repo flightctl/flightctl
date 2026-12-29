@@ -73,11 +73,6 @@ jobs:
           TAG: ${{ inputs.tag }}
           AGENT_IMAGE_OUTPUT: bundle
           AGENT_OS_ID: ${{ inputs.os_id }}
-          # The cache repo is refreshed periodically, not on every build. The
-          # default 7-day TTL can reject still-valid layers simply because no
-          # one re-populated the cache that week; layer digests still decide
-          # correctness, so allow older entries.
-          CACHE_TTL: 8760h
           # Populate the registry layer cache on main so PR builds can reuse
           # base/variant layers. PRs (and forks without credentials) only read it.
           CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}

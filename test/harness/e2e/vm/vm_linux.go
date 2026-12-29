@@ -56,7 +56,9 @@ func memoryMiBOrDefault(memoryMiB int) int {
 
 // hasMemoryFileRoom reports whether dir can hold one guest memory image plus
 // 1 GiB of headroom. Snapshots are checked individually so a VM that creates
-// several named snapshots falls back to disk instead of filling tmpfs.
+// several named snapshots falls back to disk instead of filling tmpfs. On
+// tmpfs the image also occupies RAM, so the host needs that much available
+// memory too; otherwise the image would push the runner towards an OOM kill.
 func hasMemoryFileRoom(dir string, memoryMiB int) bool {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false
@@ -67,7 +69,33 @@ func hasMemoryFileRoom(dir string, memoryMiB int) bool {
 	}
 	free := stat.Bavail * uint64(stat.Bsize)
 	needed := uint64(memoryMiBOrDefault(memoryMiB)+1024) << 20
-	return free > needed
+	if free <= needed {
+		return false
+	}
+	if stat.Type != tmpfsMagic {
+		return true
+	}
+	meminfo, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return false
+	}
+	available, ok := memAvailableBytes(string(meminfo))
+	return ok && available > needed
+}
+
+// tmpfsMagic is the statfs type of tmpfs (TMPFS_MAGIC in linux/magic.h).
+const tmpfsMagic = 0x01021994
+
+// memAvailableBytes returns the MemAvailable value from /proc/meminfo content.
+func memAvailableBytes(meminfo string) (uint64, bool) {
+	for _, line := range strings.Split(meminfo, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "MemAvailable:" {
+			kib, err := strconv.ParseUint(fields[1], 10, 64)
+			return kib << 10, err == nil
+		}
+	}
+	return 0, false
 }
 
 // defaultMemoryFilePath returns where the external snapshot memory image
@@ -154,13 +182,42 @@ func (v *VMInLibvirt) CreateDomain() error {
 
 	logrus.Debugf("domainXML:\n%s\n\n", domainXML)
 
-	v.domain, err = conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
-	if err != nil {
-		return fmt.Errorf("unable to define virtual machine domain: %w", err)
+	if err := v.defineDomain(conn, domainXML); err != nil {
+		return err
 	}
 
 	logrus.Infof("Created VM domain %s", v.TestVM.VMName)
 	return nil
+}
+
+// withDomainLock serializes domain definitions and starts across goroutines
+// and suite processes. The libvirt session daemon does not tolerate concurrent
+// ones: validated definitions fail with "Unable to parse RelaxNG schema", and
+// first starts fail with "File exists" on the shared swtpm directory.
+func withDomainLock(operation func() error) error {
+	lockPath := filepath.Join(os.TempDir(), fmt.Sprintf("flightctl-e2e-domain-%d.lock", os.Getuid()))
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open domain lock: %w", err)
+	}
+	// Closing the file releases the lock.
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("acquire domain lock: %w", err)
+	}
+	return operation()
+}
+
+// defineDomain defines the VM from its schema-validated XML.
+func (v *VMInLibvirt) defineDomain(conn *libvirt.Connect, domainXML string) error {
+	return withDomainLock(func() error {
+		domain, err := conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
+		if err != nil {
+			return fmt.Errorf("unable to define virtual machine domain: %w", err)
+		}
+		v.domain = domain
+		return nil
+	})
 }
 
 func (v *VMInLibvirt) Run() error {
@@ -193,9 +250,8 @@ func (v *VMInLibvirt) Run() error {
 
 			logrus.Debugf("domainXML:\n%s\n\n", domainXML)
 
-			v.domain, err = conn.DomainDefineXMLFlags(domainXML, libvirt.DOMAIN_DEFINE_VALIDATE)
-			if err != nil {
-				return fmt.Errorf("unable to define virtual machine domain: %w", err)
+			if err := v.defineDomain(conn, domainXML); err != nil {
+				return err
 			}
 		} else {
 			logrus.Infof("Reusing existing domain %s", v.TestVM.VMName)
@@ -209,7 +265,7 @@ func (v *VMInLibvirt) Run() error {
 	}
 
 	if state != libvirt.DOMAIN_RUNNING {
-		err = v.domain.Create()
+		err = withDomainLock(v.domain.Create)
 		if err != nil {
 			return fmt.Errorf("unable to start virtual machine domain: %w", err)
 		}

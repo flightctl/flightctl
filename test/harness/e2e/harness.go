@@ -414,7 +414,7 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 
 	if h.VM != nil {
 		if running, err := h.VM.IsRunning(); err == nil && running {
-			logs, err := h.VM.JournalLogs(vm.JournalOpts{Since: sinceArg, Unit: util.FLIGHTCTL_AGENT_SERVICE, Lines: 5000})
+			logs, err := h.ReadPrimaryVMAgentLogs(sinceArg, util.FLIGHTCTL_AGENT_SERVICE)
 			if err != nil {
 				logrus.Warnf("checkLogsForPanicAVC: failed to read agent logs: %v", err)
 			} else {
@@ -423,31 +423,23 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 		}
 	}
 	if isK8sEnvironment() {
-		// CI deploys all services into one namespace, so avoid a per-service
-		// namespace-discovery kubectl call. Fall back to discovery when the
-		// namespace is not provided.
-		ns := os.Getenv("FLIGHTCTL_NS")
-		if ns == "" {
-			ns = os.Getenv("E2E_NAMESPACE")
-		}
+		// Look up each service's namespace: the API runs in the external
+		// namespace, worker and periodic in the internal one, and kubectl logs
+		// reports success when a selector matches nothing.
 		services := []string{ServiceAPI, ServiceWorker, ServicePeriodic}
 		serviceFindings := make([][]string, len(services))
 		g := new(errgroup.Group)
 		for i, svc := range services {
 			g.Go(func() error {
-				svcNS := ns
-				if svcNS == "" {
-					cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					nsOut, err := exec.CommandContext(cmdCtx, "kubectl", "get", "pods", "--all-namespaces", //nolint:gosec // svc iterates a hardcoded list
-						"-l", "flightctl.service="+svc, "-o", "jsonpath={.items[0].metadata.namespace}").Output()
-					cancel()
-					if err != nil || len(nsOut) == 0 {
-						return nil
-					}
-					svcNS = string(nsOut)
-				}
 				cmdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				out, err := exec.CommandContext(cmdCtx, "kubectl", "logs", "-n", svcNS, "-l", "flightctl.service="+svc, //nolint:gosec // namespace is a CLI arg, not a shell string
+				nsOut, err := exec.CommandContext(cmdCtx, "kubectl", "get", "pods", "--all-namespaces", //nolint:gosec // svc iterates a hardcoded list
+					"-l", "flightctl.service="+svc, "-o", "jsonpath={.items[0].metadata.namespace}").Output()
+				cancel()
+				if err != nil || len(nsOut) == 0 {
+					return nil
+				}
+				cmdCtx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+				out, err := exec.CommandContext(cmdCtx, "kubectl", "logs", "-n", string(nsOut), "-l", "flightctl.service="+svc, //nolint:gosec // namespace is a CLI arg, not a shell string
 					"--since-time="+sinceArg, "--tail=5000").Output()
 				cancel()
 				if err != nil {
@@ -2017,9 +2009,7 @@ func (h *Harness) setupVMFromSnapshotNoTimeout(workerID int, snapshot string) er
 	if _, err := cryptorand.Read(entropy); err != nil {
 		return fmt.Errorf("failed to generate entropy on host: %w", err)
 	}
-	hostTime := time.Now().UTC().Format("2006-01-02T15:04:05")
-	setupScript := fmt.Sprintf("date -u -s '%s'; dd of=/dev/urandom bs=512 count=1 >/dev/null 2>&1; rm -f /var/lib/flightctl/certs/agent.csr", hostTime)
-	if _, err := testVM.RunSSH([]string{"sudo", "bash", "-c", setupScript}, bytes.NewBuffer(entropy)); err != nil {
+	if _, err := testVM.RunSSH(vmRootScriptArgs(vmSnapshotResetScript(time.Now())), bytes.NewBuffer(entropy)); err != nil {
 		logrus.Warnf("Failed to sync VM clock, reseed entropy, and clean stale CSR: %v", err)
 	}
 
@@ -2075,7 +2065,7 @@ func (h *Harness) StartAgentWithRetry() error {
 	for attempt := 1; attempt <= flightctlAgentStartAttempts; attempt++ {
 		// daemon-reload, reset-failed, and start are one SSH invocation; no
 		// settle sleep is needed.
-		_, err := h.VM.RunSSH([]string{"sudo", "bash", "-c", "systemctl daemon-reload; systemctl reset-failed flightctl-agent; systemctl start flightctl-agent"}, nil)
+		_, err := h.VM.RunSSH(vmRootScriptArgs(startAgentScript), nil)
 		if err == nil {
 			GinkgoWriter.Printf("✅ flightctl-agent started successfully after snapshot revert\n")
 			return nil
