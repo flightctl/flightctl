@@ -185,7 +185,10 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 			return
 		}
 		tmpPath := tmp.Name()
-		_ = tmp.Close()
+		if err := tmp.Close(); err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to close temporary shared base disk: %w", err)
+			return
+		}
 		defer os.Remove(tmpPath)
 
 		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec

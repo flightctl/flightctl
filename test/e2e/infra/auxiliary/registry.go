@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1" //nolint:gosec // G505: required for Apache-style htpasswd {SHA} format
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -478,6 +479,7 @@ func ensureRegistryCerts() (string, error) {
 	lockPath := filepath.Join(certDir, ".registry-cert.lock")
 	if err := withFileLock(lockPath, func() error {
 		if fileExists(registryKeyPath) && fileExists(registryCertPath) &&
+			registryKeyPairLoads(registryCertPath, registryKeyPath) &&
 			registryCertMatchesHost(registryCertPath, GetHostIP()) &&
 			registryCertSignedByCA(registryCertPath, caCertPath) {
 			logrus.Info("Reusing existing registry certificate")
@@ -587,6 +589,14 @@ func registryCertMatchesHost(certPath, hostIP string) bool {
 	return false
 }
 
+// registryKeyPairLoads reports whether the certificate and private key form a
+// usable pair. A partial write can leave a new key next to an old certificate,
+// which the host and CA checks alone would not catch.
+func registryKeyPairLoads(certPath, keyPath string) bool {
+	_, err := tls.LoadX509KeyPair(certPath, keyPath)
+	return err == nil
+}
+
 // registryCertSignedByCA reports whether the registry leaf certificate is
 // signed by the current e2e CA. A CA regenerated after the leaf was created
 // must not keep using the old leaf.
@@ -620,10 +630,12 @@ func withFileLock(path string, fn func() error) error {
 	if err != nil {
 		return fmt.Errorf("open lock file %s: %w", path, err)
 	}
-	defer lockFile.Close()
+	// Closing the file releases the lock, so a close error needs no handling.
+	defer func() { _ = lockFile.Close() }()
 	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock file %s: %w", path, err)
 	}
+	// Best-effort unlock; closing the descriptor also releases the flock.
 	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
 	return fn()
 }
@@ -634,13 +646,14 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	// Best-effort cleanup; the file may already have been renamed.
+	defer func() { _ = os.Remove(tmpPath) }()
 	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
+		_ = tmp.Close() // best-effort; the chmod error is the real failure
 		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+		_ = tmp.Close() // best-effort; the write error is the real failure
 		return err
 	}
 	if err := tmp.Close(); err != nil {
@@ -680,8 +693,12 @@ insecure = true
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	_, _ = stdin.Write([]byte(config))
-	stdin.Close()
+	if _, err := stdin.Write([]byte(config)); err != nil {
+		return fmt.Errorf("write registry config: %w", err)
+	}
+	if err := stdin.Close(); err != nil {
+		return fmt.Errorf("close registry config pipe: %w", err)
+	}
 	return cmd.Wait()
 }
 

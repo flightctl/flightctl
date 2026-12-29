@@ -42,6 +42,7 @@ func memoryNamespace(testDir string) string {
 		}, ns)
 	}
 	h := fnv.New32a()
+	// hash.Hash.Write never returns an error.
 	_, _ = h.Write([]byte(testDir))
 	return fmt.Sprintf("uid-%d-%08x", os.Getuid(), h.Sum32())
 }
@@ -902,6 +903,7 @@ func (v *VMInLibvirt) RevertPristineForPoolBootstrap() (bool, error) {
 
 	domain, err := conn.LookupDomainByName(v.TestVM.VMName)
 	if err != nil {
+		// Best-effort close; the domain lookup already failed.
 		_, _ = conn.Close()
 		logrus.Infof("[VMPool-bootstrap] vm=%s: no existing libvirt domain, skipping pristine revert before SSH", v.TestVM.VMName)
 		return false, nil

@@ -435,7 +435,11 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 				nsOut, err := exec.CommandContext(cmdCtx, "kubectl", "get", "pods", "--all-namespaces", //nolint:gosec // svc iterates a hardcoded list
 					"-l", "flightctl.service="+svc, "-o", "jsonpath={.items[0].metadata.namespace}").Output()
 				cancel()
-				if err != nil || len(nsOut) == 0 {
+				if err != nil {
+					logrus.Warnf("checkLogsForPanicAVC: failed to find namespace for %s: %v", svc, err)
+					return nil
+				}
+				if len(nsOut) == 0 {
 					return nil
 				}
 				cmdCtx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
@@ -450,6 +454,7 @@ func (h *Harness) checkLogsForPanicAVC(sinceTime time.Time) {
 				return nil
 			})
 		}
+		// The goroutines record their own errors and always return nil.
 		_ = g.Wait()
 		for _, svcFindings := range serviceFindings {
 			findings = append(findings, svcFindings...)
@@ -1118,6 +1123,7 @@ func (h *Harness) CleanUpTestResources(resourceTypes ...string) error {
 			return nil
 		})
 	}
+	// The goroutines record their own errors and always return nil.
 	_ = g.Wait()
 
 	// Then clean up other resource types that support labels
@@ -1467,6 +1473,7 @@ func (h *Harness) FixNetworkFailure(registryHost, registryPort string) error {
 	}
 
 	// Clear any remaining DNS cache
+	// Best-effort DNS cache flush; a failure does not affect the test.
 	_, _ = h.VM.RunSSH([]string{"sudo", "systemd-resolve", "--flush-caches"}, nil)
 
 	// List iptables rules for debugging (use appropriate command based on IP version)
@@ -1490,6 +1497,7 @@ func (h *Harness) FixNetworkFailureForCLI(ip, port string) error {
 	if err != nil {
 		return fmt.Errorf("failed to remove iptables rule %v: %w", args, err)
 	}
+	// Best-effort DNS cache flush; a failure does not affect the test.
 	_, _ = h.SH("sudo", "systemd-resolve", "--flush-caches")
 
 	return nil
