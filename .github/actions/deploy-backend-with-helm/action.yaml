@@ -40,6 +40,17 @@ inputs:
     description: 'Wait for deployment to complete (adds --wait --debug to helm install)'
     required: false
     default: 'true'
+  extra_cli_tag:
+    description: 'Tag for optional backup/migrate CLI artifacts. Empty skips their download.'
+    required: false
+    default: ''
+  prepared-by:
+    description: |
+      Name of a test/scripts/background_step.sh step that runs
+      test/scripts/prepare_backend_cluster.sh. The action then waits for it
+      instead of downloading artifacts, creating the cluster and loading images.
+    required: false
+    default: ''
 
 runs:
   using: "composite"
@@ -69,24 +80,28 @@ runs:
 
     # ========== DOWNLOAD BACKEND ARTIFACTS ==========
     - name: Download backend images bundle
+      if: inputs.prepared-by == ''
       uses: actions/download-artifact@v4
       with:
         name: flightctl-images-bundle-${{ steps.compute-tags.outputs.git_tag }}
         path: artifacts
 
     - name: Download helm chart
+      if: inputs.prepared-by == ''
       uses: actions/download-artifact@v4
       with:
         name: helm-chart-${{ steps.compute-tags.outputs.git_tag }}
         path: artifacts
 
     - name: Download CLI binary
+      if: inputs.prepared-by == ''
       uses: actions/download-artifact@v4
       with:
         name: flightctl-linux-amd64-${{ steps.compute-tags.outputs.git_tag }}
         path: artifacts
 
     - name: Setup CLI binary
+      if: inputs.prepared-by == ''
       shell: bash
       run: |
         set -euo pipefail
@@ -96,12 +111,14 @@ runs:
         echo "CLI binary ready at bin/flightctl"
 
     - name: Download restore binary
+      if: inputs.prepared-by == ''
       uses: actions/download-artifact@v4
       with:
         name: flightctl-restore-linux-amd64-${{ steps.compute-tags.outputs.git_tag }}
         path: artifacts
 
     - name: Setup restore binary
+      if: inputs.prepared-by == ''
       shell: bash
       run: |
         set -euo pipefail
@@ -110,14 +127,50 @@ runs:
         chmod +x bin/flightctl-restore
         echo "Restore binary ready at bin/flightctl-restore"
 
+    - name: Download backup binary
+      if: inputs.prepared-by == '' && inputs.extra_cli_tag != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: flightctl-backup-linux-amd64-${{ inputs.extra_cli_tag }}
+        path: artifacts
+
+    - name: Setup backup binary
+      if: inputs.prepared-by == '' && inputs.extra_cli_tag != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p bin
+        mv artifacts/flightctl-backup-linux-amd64 bin/flightctl-backup
+        chmod +x bin/flightctl-backup
+        echo "Backup binary ready at bin/flightctl-backup"
+
+    - name: Download migrate binary
+      if: inputs.prepared-by == '' && inputs.extra_cli_tag != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: flightctl-migrate-linux-amd64-${{ inputs.extra_cli_tag }}
+        path: artifacts
+
+    - name: Setup migrate binary
+      if: inputs.prepared-by == '' && inputs.extra_cli_tag != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p bin
+        mv artifacts/flightctl-migrate-linux-amd64 bin/flightctl-migrate
+        chmod +x bin/flightctl-migrate
+        echo "Migrate binary ready at bin/flightctl-migrate"
+
     # ========== INITIALIZE KIND CLUSTER ==========
     - name: Create kind cluster
+      if: inputs.prepared-by == ''
       shell: bash
       env:
         KIND_CONFIG: ${{ inputs.kind-config }}
       run: kind create cluster --config "${KIND_CONFIG}"
 
     - name: Setup local DNS (replace external nip.io)
+      if: inputs.prepared-by == ''
       shell: bash
       env:
         BASE_DOMAIN: ${{ inputs.base-domain }}
@@ -128,6 +181,7 @@ runs:
 
     # ========== LOAD IMAGES INTO KIND ==========
     - name: Load backend images into kind
+      if: inputs.prepared-by == ''
       shell: bash
       run: |
         set -euo pipefail
@@ -136,6 +190,7 @@ runs:
         echo "Backend images loaded successfully"
 
     - name: Clean up backend bundle files
+      if: inputs.prepared-by == ''
       shell: bash
       run: |
         set -euo pipefail
@@ -144,6 +199,14 @@ runs:
         rm artifacts/flightctl-images-bundle.tar
         df -h
         echo "::endgroup::"
+
+    # ========== OR WAIT FOR THE STEP THAT DOES ALL OF THIS ==========
+    - name: Wait for the prepared cluster
+      if: inputs.prepared-by != ''
+      shell: bash
+      env:
+        PREPARED_BY: ${{ inputs.prepared-by }}
+      run: test/scripts/background_step.sh wait "${PREPARED_BY}"
 
     # ========== DEPLOY BACKEND ==========
     - name: Deploy FlightCtl backend with Helm
@@ -160,7 +223,10 @@ runs:
         set -euo pipefail
 
         kubectl create namespace "${NAMESPACE_INTERNAL}"
-        ( kubectl get pods --all-namespaces -w | sed 's/^/[cluster] /' ) &
+        # Stop the watch with this step: the runner waits another 5 seconds for
+        # processes that still hold the output of a finished step.
+        kubectl get pods --all-namespaces -w > >(sed -u 's/^/[cluster] /') &
+        trap 'kill %1 2>/dev/null || true' EXIT
 
         # Build optional args
         EXTRA_ARGS=""

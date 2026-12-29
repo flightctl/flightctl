@@ -167,7 +167,7 @@ var _ = Describe("TPM Device Authentication", func() {
 		})
 	})
 
-	Context("real TPM passthrough", func() {
+	Context("real TPM passthrough", Serial, func() {
 		BeforeEach(func() {
 			if !hasRealTPM {
 				Skip(fmt.Sprintf("Skipping real TPM test: %s not available on host", realTPMDevice))

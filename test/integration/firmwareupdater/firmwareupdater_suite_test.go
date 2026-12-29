@@ -403,7 +403,9 @@ func writeRegistriesD(home, registry string, enabled bool) string {
 }
 
 func startRegistry(ctx context.Context, work, password string) string {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	// The registry checks this hash on every request; the password is random and
+	// lives only for this run, so a costly hash would only slow the pulls.
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	Expect(err).NotTo(HaveOccurred())
 	htpasswd := filepath.Join(work, "htpasswd")
 	Expect(os.WriteFile(htpasswd, []byte(registryUser+":"+string(hash)+"\n"), 0o600)).To(Succeed())

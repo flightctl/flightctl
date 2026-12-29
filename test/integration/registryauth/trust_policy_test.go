@@ -246,11 +246,11 @@ func startAnonymousRegistry(ctx context.Context, dir string, caPEM []byte, caKey
 	req := testcontainers.ContainerRequest{
 		Image:        "quay.io/flightctl/e2eregistry:2",
 		ExposedPorts: []string{"5000/tcp"},
-		WaitingFor:   wait.ForHTTP("/v2/").WithPort("5000/tcp"),
+		WaitingFor:   wait.ForHTTP("/v2/").WithPort("5000/tcp").WithPollInterval(containerPollInterval),
 	}
 	if caPEM != nil {
 		configureRegistryTLS(&req, dir, caPEM, caKey)
-		req.WaitingFor = wait.ForHTTP("/v2/").WithPort("5000/tcp").WithTLS(true).WithAllowInsecure(true)
+		req.WaitingFor = wait.ForHTTP("/v2/").WithPort("5000/tcp").WithTLS(true).WithAllowInsecure(true).WithPollInterval(containerPollInterval)
 	}
 	registry, err := containers.GenericStart(ctx, req, false)
 	Expect(err).NotTo(HaveOccurred())

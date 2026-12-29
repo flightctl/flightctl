@@ -29,10 +29,9 @@ GO_E2E_DIRS 			= ./test/e2e/...
 INTEGRATION_TEST_COUNT ?= 1
 # Optional Ginkgo focus regex for suites under test/integration that use Ginkgo (e.g. imagebuilder_worker, agent).
 INTEGRATION_GINKGO_FOCUS ?=
-# Number of parallel test suite processes. Each suite gets its own ephemeral Redis container.
+# Number of parallel test processes per suite. Each process gets its own Redis server.
 # Set to 1 to disable parallel execution. Default: 4.
 INTEGRATION_PROCS ?= 4
-
 GO_UNITTEST_FLAGS 		 = $(GO_TESTING_FLAGS) $(GO_UNITTEST_DIRS)
 ifeq ($(COVERAGE), 1)
 	GO_UNITTEST_FLAGS += -coverprofile=$(REPORTS)/unit-coverage.out
@@ -51,6 +50,17 @@ GO_TEST_FLAGS := 			 --format=$(GO_TEST_FORMAT) --junitfile $(REPORTS)/junit_uni
 KUBECONFIG_PATH = '/home/kni/clusterconfigs/auth/kubeconfig'
 TEMP_SWTPM_CERT_DIR := bin/tmp/swtpm-certs
 
+# Resolve TEST_DIR and the default package pattern to filesystem directories for Ginkgo.
+INTEGRATION_TEST_DIRS = $(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS)))
+
+# One Go command compiles all suites: it loads the packages once, links at most INTEGRATION_PROCS
+# binaries at a time and skips those that are up to date.
+INTEGRATION_BIN_DIR := $(ROOT_DIR)/bin/integration-tests
+INTEGRATION_COMPILE = go test -c -p $(INTEGRATION_PROCS) $(if $(filter 1,$(RACE)),-race) -ldflags="-s -w" -o "$(INTEGRATION_BIN_DIR)/"
+
+# Ginkgo runs a compiled suite in the directory it is given, and specs read files relative to their
+# package. So each package gets a link to its binary; Git ignores these.
+# GORACE: by default every race-enabled process sleeps for one second before it exits.
 _integration_test: $(REPORTS)
 	@go install github.com/onsi/ginkgo/v2/ginkgo
 	@GOBIN=$$(go env GOBIN); \
@@ -58,8 +68,17 @@ _integration_test: $(REPORTS)
 	count="$(INTEGRATION_TEST_COUNT)"; \
 	repeat_flag=""; \
 	if [ "$${count:-1}" -gt 1 ] 2>/dev/null; then repeat_flag="--repeat=$$((count - 1))"; fi; \
-	$$GOBIN/ginkgo run \
-		--race \
+	dirs="$(INTEGRATION_TEST_DIRS)"; \
+	if [ -z "$$dirs" ]; then echo "no integration test packages" >&2; exit 1; fi; \
+	mkdir -p "$(INTEGRATION_BIN_DIR)"; \
+	$(INTEGRATION_COMPILE) $$dirs || exit 1; \
+	suites=""; \
+	for dir in $$dirs; do \
+		suite="$${dir##*/}.test"; \
+		ln -sfn "$(INTEGRATION_BIN_DIR)/$$suite" "$$dir/$$suite" || exit 1; \
+		suites="$$suites $$dir/$$suite"; \
+	done; \
+	GORACE="atexit_sleep_ms=50 $${GORACE:-}" $$GOBIN/ginkgo run \
 		--procs=$(INTEGRATION_PROCS) \
 		--timeout=$(TIMEOUT) \
 		--output-dir=$(REPORTS) \
@@ -70,11 +89,10 @@ _integration_test: $(REPORTS)
 		$(if $(strip $(INTEGRATION_GINKGO_FOCUS)),--focus="$(INTEGRATION_GINKGO_FOCUS)") \
 		$(if $(TESTS),--focus="$(TESTS)") \
 		$${repeat_flag} \
-		$(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS))
+		$$suites
 
 _e2e_test: $(REPORTS)
-	chmod a+x test/scripts/setup_e2e_environment.sh test/scripts/e2e_cleanup.sh test/scripts/e2e_startup.sh
-	test/scripts/setup_e2e_environment.sh
+	chmod a+x test/scripts/e2e_cleanup.sh test/scripts/e2e_startup.sh
 	test/scripts/run_e2e_tests.sh "$(REPORTS)" $(GO_E2E_DIRS)
 
 _unit_test: $(REPORTS)
@@ -90,28 +108,34 @@ unit-test:
 	$(ENV_TRACE_FLAGS) $(MAKE) _unit_test TEST="$(or $(TEST),$(shell go list ./pkg/... ./internal/... ./cmd/... ./deploy/helm/...))"
 
 run-integration-test:
-	$(ENV_TRACE_FLAGS) $(MAKE) _integration_test TEST="$(or $(TEST),$(shell go list $(if $(TEST_DIR),$(TEST_DIR),./test/integration/...)))"
+	$(ENV_TRACE_FLAGS) $(MAKE) _integration_test
 
 BIN_PREFLIGHT := $(ROOT_DIR)/bin/preflight
-PREFLIGHT_SRC := $(wildcard $(ROOT_DIR)/test/integration/preflight/*.go)
+PREFLIGHT_SHA256 := $(ROOT_DIR)/bin/preflight.sha256
 
-$(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
-	@mkdir -p "$(ROOT_DIR)/bin"
-	cd "$(ROOT_DIR)" && go build -o $@ ./test/integration/preflight
-
+# Let go build decide what is stale. A hand-maintained source list cannot cover every package the
+# preflight binary imports, and a cached go build is cheap.
 .PHONY: build-integration-preflight
-build-integration-preflight: $(BIN_PREFLIGHT)
+build-integration-preflight:
+	@mkdir -p "$(ROOT_DIR)/bin"
+	cd "$(ROOT_DIR)" && go build -o "$(BIN_PREFLIGHT)" ./test/integration/preflight && sha256sum "bin/preflight" > "$(PREFLIGHT_SHA256)"
 
-# Start integration testcontainers (Postgres, Alertmanager) and run migrations.
-# Redis is NOT started here - each test suite creates its own ephemeral Redis container for isolation.
+# Start integration testcontainers (Postgres, Alertmanager, Redis) and run migrations.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
-start-integration-services: $(BIN_PREFLIGHT)
+start-integration-services: build-integration-preflight
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" start
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" migrate
 
-# Stop integration testcontainers.
-stop-integration-services: $(BIN_PREFLIGHT)
-	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true
+# Stop integration testcontainers. A binary left by an older revision may not support
+# FLIGHTCTL_INTEGRATION_STACK_NAME and could stop another checkout's stack. Use it only when its
+# checksum matches a build made with stack-name support; otherwise build one, and never run an
+# unverified binary if that build fails.
+stop-integration-services:
+	@if [ -f "$(PREFLIGHT_SHA256)" ] && (cd "$(ROOT_DIR)" && sha256sum -c "bin/preflight.sha256" >/dev/null 2>&1); then \
+		cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true; \
+	else \
+		$(MAKE) -C "$(ROOT_DIR)" build-integration-preflight && cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true; \
+	fi
 
 integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass
 integration-test: export FLIGHTCTL_POSTGRESQL_MASTER_PASSWORD=adminpass
@@ -152,11 +176,16 @@ clean-quadlets-vm:
 	@sudo rm -f /var/lib/libvirt/images/quadlets-vm_src.qcow2 2>/dev/null || true
 	@echo "quadlets-vm cleanup completed"
 
-bin/.e2e-agent-injected: bin/output/qcow2/disk.qcow2 bin/.e2e-agent-certs
-	QCOW=bin/output/qcow2/disk.qcow2 AGENT_DIR=bin/agent/etc/flightctl IPV6_ONLY=${IPV6_ONLY} QUADLET_HOST=${E2E_SSH_HOST} test/scripts/inject_agent_files_into_qcow.sh
+bin/.e2e-agent-injected: bin/output/qcow2/disk.qcow2 bin/.e2e-agent-certs bin/e2e-certs/ca.pem
+	QCOW=bin/output/qcow2/disk.qcow2 AGENT_DIR=bin/agent/etc/flightctl E2E_CA=$${E2E_CA:-bin/e2e-certs/ca.pem} IPV6_ONLY=${IPV6_ONLY} QUADLET_HOST=${E2E_SSH_HOST} test/scripts/inject_agent_files_into_qcow.sh
 	touch bin/.e2e-agent-injected
 
 prepare-e2e-qcow-config: bin/.e2e-agent-injected
+
+# Boot worker 1's VM and create its pristine snapshot ahead of the suite so
+# the first test does not pay the cold boot on the critical path.
+prewarm-e2e-vm: prepare-e2e-qcow-config
+	go run ./test/cmd/prewarm-e2e-vm
 
 prepare-e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
 # Note: deploy-e2e-extras and push-e2e-agent-images removed
@@ -238,6 +267,9 @@ run-test: unit-test run-integration-test
 # Create E2E certificates and SSH keys
 bin/e2e-certs/ca.pem bin/.ssh/id_rsa.pub:
 	test/scripts/create_e2e_certs.sh
+	# create_e2e_certs.sh writes the CA under pki/CA; materialize the
+	# top-level path used by make dependencies so the target is not always stale.
+	cp bin/e2e-certs/pki/CA/ca.pem bin/e2e-certs/ca.pem
 
 prepare-swtpm-certs:
 	@mkdir -p $(TEMP_SWTPM_CERT_DIR)
@@ -311,7 +343,7 @@ stop-aux:
 	go run ./cmd/aux-service stop all
 
 .PHONY: start-registry stop-registry start-git-server stop-git-server start-prometheus stop-prometheus start-tracing stop-tracing start-keycloak stop-keycloak start-trustify stop-trustify start-model-registry stop-model-registry start-aux stop-aux
-.PHONY: unit-test prepare-integration-test integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
+.PHONY: unit-test prepare-integration-test integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test prewarm-e2e-vm deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
 
 # Schemathesis API testing
 SCHEMATHESIS_IMAGE ?= flightctl-schemathesis:latest

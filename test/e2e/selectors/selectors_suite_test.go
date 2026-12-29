@@ -1,7 +1,6 @@
 package selectors
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -21,7 +20,7 @@ const (
 	// Eventually polling timeout/interval constants
 	TIMEOUT      = time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = time.Second
+	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
 )
 
@@ -32,11 +31,9 @@ func init() {
 }
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred())
-	auxFuture.Wait()
 })
 
 var _ = BeforeEach(func() {

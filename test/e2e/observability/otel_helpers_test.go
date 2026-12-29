@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
+	. "github.com/onsi/ginkgo/v2"
 	"github.com/sirupsen/logrus"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -22,8 +23,13 @@ const (
 // otelcol to be active. existingDeviceID must identify a device already prepared
 // by this helper; its collector readiness is checked again before reuse.
 func ensureOTelDevice(ctx context.Context, harness *e2e.Harness, organizationNamespace, registryHost, registryPort, existingDeviceID string) (string, error) {
-	if harness == nil || harness.VM == nil {
+	if harness == nil {
 		return "", fmt.Errorf("OTEL device requires a harness with a VM")
+	}
+	if harness.VM == nil {
+		if _, err := harness.GetVMFromPool(GinkgoParallelProcess()); err != nil {
+			return "", fmt.Errorf("get VM for OTEL device: %w", err)
+		}
 	}
 	if ctx == nil {
 		return "", fmt.Errorf("OTEL device context is nil")

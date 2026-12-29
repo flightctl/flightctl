@@ -21,9 +21,9 @@ import (
 
 const (
 	longPollTimeout = 4 * time.Minute
-	// minPollDelay paces successful / no-content polls so a fast response
+	// defaultMinPollDelay paces successful / no-content polls so a fast response
 	// does not immediately hammer /rendered.
-	minPollDelay = 5 * time.Second
+	defaultMinPollDelay = 5 * time.Second
 
 	errorBaseDelay     = 5 * time.Second
 	errorBackoffFactor = 2.0
@@ -83,6 +83,7 @@ type publisher struct {
 	log                         *log.PrefixLogger
 	pollConfig                  poll.Config
 	errorBackoff                poll.Config
+	minPollDelay                time.Duration
 	deviceNotFoundHandler       func() error
 	onConflictPausedInvalidator LastStatusInvalidator
 	firmwarePolicy              FirmwarePolicyReceiver
@@ -101,6 +102,7 @@ func defaultErrorBackoff() poll.Config {
 func newPublisher(deviceName string,
 	pollConfig poll.Config,
 	errorBackoff poll.Config,
+	minPollDelay time.Duration,
 	lastKnownVersion string,
 	deviceNotFoundHandler func() error,
 	log *log.PrefixLogger) Publisher {
@@ -108,6 +110,7 @@ func newPublisher(deviceName string,
 		deviceName:            deviceName,
 		pollConfig:            pollConfig,
 		errorBackoff:          errorBackoff,
+		minPollDelay:          minPollDelay,
 		lastKnownVersion:      lastKnownVersion,
 		deviceNotFoundHandler: deviceNotFoundHandler,
 		log:                   log,
@@ -370,8 +373,8 @@ func (n *publisher) Run(ctx context.Context) {
 			n.log.Debugf("Poll failed, backing off %v before next poll (attempt %d)", delay, errorTries)
 		} else {
 			errorTries = 0
-			if elapsed < minPollDelay {
-				delay = minPollDelay - elapsed
+			if elapsed < n.minPollDelay {
+				delay = n.minPollDelay - elapsed
 				n.log.Debugf("Poll completed quickly, waiting %v before next poll", delay)
 			}
 		}

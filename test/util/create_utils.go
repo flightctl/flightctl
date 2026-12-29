@@ -3,7 +3,6 @@ package util
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -101,7 +100,7 @@ func ReturnTestDevice(orgId uuid.UUID, name string, owner *string, tv *string, l
 func CreateTestDevice(ctx context.Context, deviceStore devicestore.Store, orgId uuid.UUID, name string, owner *string, tv *string, labels *map[string]string) {
 	resource := ReturnTestDevice(orgId, name, owner, tv, labels)
 	if _, err := deviceStore.Create(ctx, orgId, &resource, nil); err != nil {
-		log.Fatalf("creating device: %v", err)
+		panic(fmt.Sprintf("creating device: %v", err))
 	}
 }
 
@@ -135,7 +134,7 @@ func CreateTestFleet(ctx context.Context, fleetStore fleetstore.Store, orgId uui
 		resource.Spec.Selector = &api.LabelSelector{MatchLabels: selector}
 	}
 	if _, err := fleetStore.Create(ctx, orgId, &resource); err != nil {
-		log.Fatalf("creating fleet: %v", err)
+		panic(fmt.Sprintf("creating fleet: %v", err))
 	}
 }
 
@@ -222,7 +221,7 @@ func CreateTestResourceSyncs(ctx context.Context, numResourceSyncs int, resource
 
 		_, err := resourceSyncStore.Create(ctx, orgId, &resource)
 		if err != nil {
-			log.Fatalf("creating resourcesync: %v", err)
+			panic(fmt.Sprintf("creating resourcesync: %v", err))
 		}
 	}
 }
@@ -275,7 +274,7 @@ func CreateTestAuthProvider(ctx context.Context, authStore authproviderstore.Sto
 	resource := ReturnTestAuthProvider(orgId, name, issuer, labels)
 	_, err := authStore.Create(ctx, orgId, &resource)
 	if err != nil {
-		log.Fatalf("creating auth provider: %v", err)
+		panic(fmt.Sprintf("creating auth provider: %v", err))
 	}
 }
 
@@ -320,7 +319,7 @@ func CreateTestAuthProviderWithStaticOrg(ctx context.Context, authStore authprov
 		OrganizationName: orgName,
 	}
 	if err := assignment.FromAuthStaticOrganizationAssignment(staticAssignment); err != nil {
-		log.Fatalf("failed to create organization assignment: %v", err)
+		panic(fmt.Sprintf("failed to create organization assignment: %v", err))
 	}
 
 	// Create OIDC provider spec
@@ -341,12 +340,12 @@ func CreateTestAuthProviderWithStaticOrg(ctx context.Context, authStore authprov
 		},
 	}
 	if err := provider.Spec.FromOIDCProviderSpec(oidcSpec); err != nil {
-		log.Fatalf("failed to create auth provider spec: %v", err)
+		panic(fmt.Sprintf("failed to create auth provider spec: %v", err))
 	}
 
 	_, err := authStore.Create(ctx, orgId, &provider)
 	if err != nil {
-		log.Fatalf("creating OIDC provider with static org: %v", err)
+		panic(fmt.Sprintf("creating OIDC provider with static org: %v", err))
 	}
 }
 
@@ -358,7 +357,7 @@ func CreateTestAuthProviderWithDynamicOrg(ctx context.Context, authStore authpro
 		ClaimPath: []string{"organization"},
 	}
 	if err := assignment.FromAuthDynamicOrganizationAssignment(dynamicAssignment); err != nil {
-		log.Fatalf("failed to create organization assignment: %v", err)
+		panic(fmt.Sprintf("failed to create organization assignment: %v", err))
 	}
 
 	// Create role assignment
@@ -368,7 +367,7 @@ func CreateTestAuthProviderWithDynamicOrg(ctx context.Context, authStore authpro
 		Roles: []string{api.ExternalRoleViewer},
 	}
 	if err := roleAssignment.FromAuthStaticRoleAssignment(staticRoleAssignment); err != nil {
-		log.Fatalf("failed to create role assignment: %v", err)
+		panic(fmt.Sprintf("failed to create role assignment: %v", err))
 	}
 
 	// Create OIDC provider spec
@@ -390,12 +389,12 @@ func CreateTestAuthProviderWithDynamicOrg(ctx context.Context, authStore authpro
 		},
 	}
 	if err := provider.Spec.FromOIDCProviderSpec(oidcSpec); err != nil {
-		log.Fatalf("failed to create auth provider spec: %v", err)
+		panic(fmt.Sprintf("failed to create auth provider spec: %v", err))
 	}
 
 	_, err := authStore.Create(ctx, orgId, &provider)
 	if err != nil {
-		log.Fatalf("creating OIDC provider with dynamic org: %v", err)
+		panic(fmt.Sprintf("creating OIDC provider with dynamic org: %v", err))
 	}
 }
 
@@ -408,7 +407,7 @@ func CreateTestAuthProviderWithPerUserOrg(ctx context.Context, authStore authpro
 		OrganizationNameSuffix: suffix,
 	}
 	if err := assignment.FromAuthPerUserOrganizationAssignment(perUserAssignment); err != nil {
-		log.Fatalf("failed to create organization assignment: %v", err)
+		panic(fmt.Sprintf("failed to create organization assignment: %v", err))
 	}
 
 	// Create role assignment
@@ -418,7 +417,7 @@ func CreateTestAuthProviderWithPerUserOrg(ctx context.Context, authStore authpro
 		Roles: []string{api.ExternalRoleViewer},
 	}
 	if err := roleAssignment.FromAuthStaticRoleAssignment(staticRoleAssignment); err != nil {
-		log.Fatalf("failed to create role assignment: %v", err)
+		panic(fmt.Sprintf("failed to create role assignment: %v", err))
 	}
 
 	// Create OIDC provider spec
@@ -440,12 +439,12 @@ func CreateTestAuthProviderWithPerUserOrg(ctx context.Context, authStore authpro
 		},
 	}
 	if err := provider.Spec.FromOIDCProviderSpec(oidcSpec); err != nil {
-		log.Fatalf("failed to create auth provider spec: %v", err)
+		panic(fmt.Sprintf("failed to create auth provider spec: %v", err))
 	}
 
 	_, err := authStore.Create(ctx, orgId, &provider)
 	if err != nil {
-		log.Fatalf("creating OIDC provider with per-user org: %v", err)
+		panic(fmt.Sprintf("creating OIDC provider with per-user org: %v", err))
 	}
 }
 

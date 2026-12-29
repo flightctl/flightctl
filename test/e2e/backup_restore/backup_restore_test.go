@@ -36,7 +36,7 @@ var _ = Describe("Service backup and restore", Label("backup-restore"), func() {
 		Eventually(func() error {
 			_, err := login.LoginToAPIWithToken(harness)
 			return err
-		}, testutil.DURATION_TIMEOUT, testutil.POLLING).Should(Succeed(), "API should become responsive for login")
+		}, testutil.DURATION_TIMEOUT, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "API should become responsive for login")
 		br = newBackupRestore(harness, setup.GetDefaultProviders())
 	})
 
@@ -50,14 +50,16 @@ var _ = Describe("Service backup and restore", Label("backup-restore"), func() {
 			By("Setting up 3 VMs and enrollment requests (2 approved with different labels, 1 unapproved)")
 			ctx := harness.GetTestContext()
 
-			// Main harness already has VM from BeforeEach (workerID). Create two more harnesses with
-			// VMs 1001, 1002. Each involves a full cold VM boot + pristine snapshot creation (~110-150s)
-			// keyed on its own worker ID, with no shared state beyond the VM pool's map (see
-			// VMPool.GetVMForWorker in vm_pool.go, which only holds its mutex for the map access, not
-			// for the boot itself) - so run the two setups concurrently instead of paying both costs
-			// sequentially.
-			workerID2 := GinkgoParallelProcess()*100 + 1
-			workerID3 := GinkgoParallelProcess()*100 + 2
+			// Main harness already has its VM from BeforeEach (workerID). Create two
+			// more harnesses with VMs 1001, 1002. Each involves a full cold VM boot
+			// + pristine snapshot creation (~110-150s) keyed on its own worker ID,
+			// with no shared state beyond the VM pool's map (see
+			// VMPool.GetVMForWorker in vm_pool.go, which only holds its mutex for
+			// the map access, not for the boot itself) - so run the two secondary
+			// setups concurrently instead of paying both costs sequentially.
+			workerID := GinkgoParallelProcess()
+			workerID2 := workerID*100 + 1
+			workerID3 := workerID*100 + 2
 			var harness2, harness3 *e2e.Harness
 			g, _ := errgroup.WithContext(ctx)
 			g.Go(func() error {
@@ -149,7 +151,7 @@ var _ = Describe("Service backup and restore", Label("backup-restore"), func() {
 
 			By("Approving third ER (after backup)")
 			harness3.ApproveEnrollment(er3ID, harness3.TestEnrollmentApproval())
-			Eventually(harness3.GetDeviceWithStatusSummary, testutil.TIMEOUT, testutil.POLLING).WithArguments(er3ID).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+			Eventually(harness3.GetDeviceWithStatusSummary, testutil.TIMEOUT, testutil.EVENTUALLY_POLLING_250).WithArguments(er3ID).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
 
 			// --- Step 4: Wait for device to apply new version; verify new RV > rvAtBackup ---
 			By("Step 4: Waiting for device 1 to apply new version (new RV > previous RV) and be UpToDate")
@@ -179,13 +181,13 @@ var _ = Describe("Service backup and restore", Label("backup-restore"), func() {
 			By("Verifying all services were restarted by the restore binary")
 			Eventually(func() error {
 				return br.VerifyAllServicesRunning()
-			}, testutil.TIMEOUT_5M, testutil.POLLING).Should(Succeed(), "All 8 services must be running after restore")
+			}, testutil.TIMEOUT_5M, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "All 8 services must be running after restore")
 
 			By("Waiting for API server to be responsive after restore")
 			Eventually(func() error {
 				_, err := harness.Client.GetDeviceWithResponse(harness.Context, device1ID)
 				return err
-			}, testutil.TIMEOUT_5M, testutil.POLLING).Should(Succeed(), "API server must respond after restore")
+			}, testutil.TIMEOUT_5M, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "API server must respond after restore")
 
 			// --- Step 6: Service RV=rvAtBackup (restored), device RV=rvAfterUpdate (> rvAtBackup) → ConflictPaused ---
 			By("Step 6: Waiting for devices to reach AwaitingReconnect or ConflictPaused or Online")
@@ -359,13 +361,13 @@ var _ = Describe("Service backup and restore", Label("backup-restore"), func() {
 			By("Verifying all services were restarted by the restore binary")
 			Eventually(func() error {
 				return br.VerifyAllServicesRunning()
-			}, testutil.TIMEOUT_5M, testutil.POLLING).Should(Succeed(), "All 8 services must be running after restore")
+			}, testutil.TIMEOUT_5M, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "All 8 services must be running after restore")
 
 			By("Waiting for API server to be responsive after restore")
 			Eventually(func() error {
 				_, err := harness.Client.GetDeviceWithResponse(harness.Context, device1ID)
 				return err
-			}, testutil.TIMEOUT_5M, testutil.POLLING).Should(Succeed(), "API server must respond after restore")
+			}, testutil.TIMEOUT_5M, testutil.EVENTUALLY_POLLING_250).Should(Succeed(), "API server must respond after restore")
 
 			By("84938: Devices should move to AwaitingReconnect then Online (device version <= server, no ConflictPaused)")
 			harness.WaitForDeviceContents(device1ID, "device 1 AwaitingReconnect or Online", func(device *v1beta1.Device) bool {

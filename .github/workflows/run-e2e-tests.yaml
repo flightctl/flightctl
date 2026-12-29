@@ -22,6 +22,16 @@ on:
         required: false
         type: string
         default: "sanity"
+      ginkgo_procs:
+        description: "Number of parallel Ginkgo processes (and VMs) per node"
+        required: false
+        type: number
+        default: 1
+      ginkgo_flake_attempts:
+        description: "Number of times to retry a failed spec (0 fails on the first flake)"
+        required: false
+        type: number
+        default: 2
       tag:
         description: "Image tag"
         required: true
@@ -58,27 +68,22 @@ jobs:
       DOCKER_BUILDKIT: 1
       BUILDKIT_PROGRESS: plain
       FLIGHTCTL_NS: flightctl-external
+      # Per-run marker so the registry is populated once per shard instead of
+      # once per suite process. The shared aux startup writes it; suite
+      # processes see it and skip re-uploading the same bundles.
+      E2E_AUX_SEED_MARKER: /tmp/flightctl-e2e-aux-seeded-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os_id }}-${{ matrix.ginkgo_node }}
+      # Keep external snapshot memory images in tmpfs when there is room.
+      # Snapshot create/revert is memory-bandwidth bound; /tmp is disk-backed.
+      # The namespace is unique per run/OS/shard so concurrent jobs sharing a
+      # host's /dev/shm never use the same memory image.
+      E2E_VM_MEMORY_DIR: /dev/shm/flightctl-e2e
+      E2E_VM_MEMORY_NAMESPACE: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os_id }}-${{ matrix.ginkgo_node }}
     steps:
       # ========== PREPARE ENVIRONMENT ==========
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
-          echo "Started background removal of /usr/local/lib/android (PID: $!)"
-          df -h
-
-      # ========== SETUP DEPENDENCIES ==========
-      - name: Setup dependencies (KVM, libvirt, etc)
-        uses: ./.github/actions/setup-dependencies
-        with:
-          setup_kvm: yes
-          # Custom image (flightctl-ci-ubuntu-24) already has apt packages, KVM,
-          # crun, protoc, and oras. Skipping avoids apt upgrades every job.
-          skip_package_install: 'true'
 
       - name: Compute base domain
         id: base-domain
@@ -88,85 +93,40 @@ jobs:
           echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
           echo "Computed base domain: ${IP}.nip.io"
 
-      # ========== DEPLOY BACKEND WITH HELM ==========
-      - name: Deploy backend with Helm
-        uses: ./.github/actions/deploy-backend-with-helm
-        with:
-          tag: ${{ inputs.tag }}
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
-          auth-type: k8s
-          kind-config: test/scripts/kind_cluster.yaml
-          display-summary: ${{ matrix.ginkgo_node == 1 }}
-          wait: false
-
-      # ========== DOWNLOAD E2E TEST ARTIFACTS ==========
-      - name: Download test artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: agent-*-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: test-artifacts
-          merge-multiple: true
-
-      - name: Stage test artifacts
+      - name: Ensure GitHub CLI
         env:
-          OS_ID: ${{ inputs.os_id }}
+          GH_CLI_VERSION: 2.63.2
         run: |
           set -euo pipefail
-          echo "Downloaded test artifacts:"
-          tree test-artifacts
-
-          # Stage agent bundle
-          mkdir -p bin/agent-artifacts
-          if [ ! -f "test-artifacts/agent-images-bundle-${OS_ID}.tar" ]; then
-            echo "ERROR: Agent bundle not found"
-            exit 1
+          if command -v gh >/dev/null 2>&1; then
+            gh --version
+            exit 0
           fi
-          mv "test-artifacts/agent-images-bundle-${OS_ID}.tar" bin/agent-artifacts/
-          echo "Agent bundle: bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          tmp=$(mktemp -d)
+          trap 'rm -rf "${tmp}"' EXIT
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/gh_${GH_CLI_VERSION}_linux_${arch}.tar.gz" -o "${tmp}/gh.tgz"
+          tar -xzf "${tmp}/gh.tgz" -C "${tmp}"
+          sudo install -m 0755 "${tmp}/gh_${GH_CLI_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh
+          gh --version
 
-          # Stage qcow2
-          mkdir -p bin/output/qcow2
-          if [ ! -f "test-artifacts/disk.qcow2" ]; then
-            echo "ERROR: QCOW2 image not found"
-            exit 1
-          fi
-          mv "test-artifacts/disk.qcow2" bin/output/qcow2/disk.qcow2
-          echo "✓ QCOW2 image: bin/output/qcow2/disk.qcow2"
-
-          # Cleanup
-          rm -rf test-artifacts
-
-          echo "Staged artifacts:"
-          tree bin
-          df -h
-
-      # ========== PREP E2E ENV ==========
-      - name: Wait for API readiness
-        uses: ./.github/actions/wait-for-api-readiness
-        with:
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-
-      - name: Prepare E2E environment
+      # ========== PREPARE THE BACKEND CLUSTER IN PARALLEL WITH SETUP ==========
+      # Its artifacts exist before a shard starts, and it needs none of the
+      # setup below. The deploy step waits for it.
+      - name: Start backend cluster preparation
         env:
-          AGENT_OS_ID: ${{ inputs.os_id }}
+          TAG: ${{ inputs.tag }}
+          HOST_IP: ${{ steps.base-domain.outputs.ip }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # prepare-e2e-test: certs, agent bundle sentinel, qcow inject, CLI.
-          # Registry start + UploadImages run when the e2e process calls auxiliary.Get
-          # (same Go path as make push-e2e-agent-images).
-          make prepare-e2e-test
+          test/scripts/background_step.sh start backend-cluster \
+            test/scripts/prepare_backend_cluster.sh "${TAG}" test/scripts/kind_cluster.yaml "${HOST_IP}"
 
-      # ========== RUN E2E TESTS ==========
-      - name: Restore Go cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
-
+      # ========== DOWNLOAD THE OTHER ARTIFACTS IN PARALLEL WITH SETUP ==========
       - name: Compute label filter hash
         id: compute-hash
         env:
@@ -183,6 +143,122 @@ jobs:
           name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
           path: .
 
+      # The parent workflow starts shards as soon as backend/CLI/chart artifacts
+      # are ready, which can be several minutes before the agent image build
+      # finishes. Each download starts as soon as its artifact exists, while the
+      # steps that do not need it run.
+      - name: Start downloading test binaries and agent artifacts
+        env:
+          OS_ID: ${{ inputs.os_id }}
+          TAG: ${{ inputs.tag }}
+          BINARIES: e2e-binaries-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
+          GINKGO_NODE: ${{ matrix.ginkgo_node }}
+          GH_TOKEN: ${{ github.token }}
+        run: test/scripts/prepare_e2e_shard.sh fetch "${OS_ID}" "${TAG}" "${BINARIES}" "${GINKGO_NODE}"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
+          echo "Started background removal of /usr/local/lib/android (PID: $!)"
+          df -h
+
+      # ========== SETUP DEPENDENCIES ==========
+      - name: Setup dependencies (KVM, libvirt, etc)
+        uses: ./.github/actions/setup-dependencies
+        with:
+          setup_kvm: yes
+          # Custom image (flightctl-ci-ubuntu-24) already has apt packages, KVM,
+          # crun, protoc, and oras. Skipping avoids apt upgrades every job.
+          skip_package_install: 'true'
+
+      # ========== DEPLOY BACKEND WITH HELM ==========
+      - name: Deploy backend with Helm
+        uses: ./.github/actions/deploy-backend-with-helm
+        with:
+          tag: ${{ inputs.tag }}
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
+          auth-type: k8s
+          kind-config: test/scripts/kind_cluster.yaml
+          display-summary: ${{ matrix.ginkgo_node == 1 }}
+          wait: false
+          prepared-by: backend-cluster
+
+      - name: Wait for API readiness
+        uses: ./.github/actions/wait-for-api-readiness
+        with:
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          # This starts right after the Helm install, which does not wait.
+          retries: '300'
+
+      # ========== PREPARE VMS, SERVICES AND IMAGES ==========
+      # The first suite would otherwise cold-boot the VMs and create their
+      # pristine snapshots on the critical path.
+      - name: Start VM prewarm
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
+          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
+        run: test/scripts/prepare_e2e_shard.sh vm
+
+      # The shared services and every suite have to use the same container
+      # engine, or they start second copies of each other's containers. The
+      # package-mode suite needs Podman, so all of them get this Podman API.
+      - name: Start Podman API service
+        id: podman-api
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d /tmp/flightctl-e2e-podman.XXXXXX)"
+          setsid podman system service --time=0 "unix://${dir}/podman.sock" \
+            >"${dir}/service.log" 2>&1 < /dev/null &
+          for _ in $(seq 1 30); do
+            if podman --url "unix://${dir}/podman.sock" info >/dev/null 2>&1; then
+              echo "host=unix://${dir}/podman.sock" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Podman API did not become available"
+          cat "${dir}/service.log"
+          exit 1
+
+      - name: Start auxiliary services
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
+        run: test/scripts/prepare_e2e_shard.sh services
+
+      # Suite processes reuse the services; E2E_AUX_SEED_MARKER prevents
+      # repeated uploads.
+      - name: Upload image bundles to the shared registry
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
+        run: test/scripts/prepare_e2e_shard.sh images "${AGENT_OS_ID}"
+
+      - name: Wait for VM prewarm
+        env:
+          # The inner agent-vm step may wait up to 3600s for the qcow2 and
+          # then run the prewarm. The outer wait must cover both.
+          BACKGROUND_STEP_TIMEOUT_SECONDS: 3900
+        run: |
+          set -euo pipefail
+          if ! test/scripts/background_step.sh wait agent-vm; then
+            # Fail instead of racing the suite when it is still running.
+            test/scripts/background_step.sh finished agent-vm
+            echo "::warning::VM prewarm failed; the suite will cold-boot normally"
+          fi
+
+      - name: Prepare E2E environment
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+        run: |
+          # prepare-e2e-test: certs, agent bundle sentinel, qcow inject, CLI.
+          make E2E_QCOW2_PREBUILT=true prepare-e2e-test
+
+      # ========== RUN E2E TESTS ==========
       - name: Check disk space
         run: df -h
 
@@ -217,13 +293,18 @@ jobs:
 
       - name: Run E2E Test Slice
         env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
           GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
           GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}
           GINKGO_NODE: ${{ matrix.ginkgo_node }}
           GINKGO_KEEP_GOING: "true"
-          GINKGO_FLAKE_ATTEMPTS: "2"
+          GINKGO_FLAKE_ATTEMPTS: ${{ inputs.ginkgo_flake_attempts }}
           DISCOVERY_PATH: discovery.json
           ASSIGNMENTS_PATH: assignments.json
+          E2E_PREBUILT: "true"
           RUNNER_DEBUG: ${{ runner.debug }}
         run: |
           set -euo pipefail
@@ -235,6 +316,10 @@ jobs:
             echo "Debug mode disabled"
           fi
           make -e run-e2e-test
+
+      - name: Stop VM prewarm
+        if: always()
+        run: test/scripts/background_step.sh stop agent-vm
 
       - name: Check disk space after E2E tests
         if: always()

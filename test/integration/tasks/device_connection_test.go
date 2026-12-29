@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"go.uber.org/mock/gomock"
 	"gorm.io/gorm"
@@ -162,6 +163,58 @@ var _ = Describe("DeviceConnection", func() {
 				Expect(*device.Status.Summary.Info).To(ContainSubstring("Device is disconnected"))
 				Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusUnknown))
 			}
+		})
+	})
+
+	Context("when a disconnected device reconnects", func() {
+		const deviceName = "reconnect-device"
+
+		BeforeEach(func() {
+			testutil.CreateTestDevice(ctx, deviceStore, orgId, deviceName, nil, nil, nil)
+
+			device, err := deviceStore.Get(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+
+			device.Status.Summary.Status = api.DeviceSummaryStatusOnline
+			device.Status.Updated.Status = api.DeviceUpdatedStatusUpToDate
+			device.Status.ApplicationsSummary = api.DeviceApplicationsSummaryStatus{
+				Status: api.ApplicationsSummaryStatusHealthy,
+				Info:   lo.ToPtr("Device's application workloads are healthy."),
+			}
+			device.Status.Applications = []api.DeviceApplicationStatus{{Name: "app1", Status: api.ApplicationStatusRunning}}
+			device.Status.AgentStatusVersion = lo.ToPtr(int64(7))
+			_, _, err = deviceStore.UpdateStatus(ctx, orgId, device, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-10*time.Minute))).To(Succeed())
+		})
+
+		It("When a disconnected device reconnects it should restore the agent-reported application summary", func() {
+			workerClient.EXPECT().EmitEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+			connectionTask.Poll(ctx, orgId)
+
+			device, err := deviceStore.Get(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusUnknown))
+			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusUnknown))
+			_, stash, err := deviceStore.GetWithTimestampAndStash(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(stash).ToNot(BeNil())
+			Expect(stash.Summary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
+			Expect(lo.FromPtr(stash.Version)).To(Equal(int64(7)))
+
+			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-1*time.Minute))).To(Succeed())
+			connectionTask.Poll(ctx, orgId)
+
+			device, err = deviceStore.Get(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
+			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
+			Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("Device's application workloads are healthy."))
+			_, stash, err = deviceStore.GetWithTimestampAndStash(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(stash).To(BeNil())
 		})
 	})
 

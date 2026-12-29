@@ -45,6 +45,12 @@ RUN --mount=type=cache,target=/var/cache/dnf \
 # Note: This config is read at staging time by greenboot-grub2-set-counter.service
 RUN echo "GREENBOOT_MAX_BOOT_ATTEMPTS=1" >> /etc/greenboot/greenboot.conf
 
+# Shorten the healthy-agent stability window for E2E. Greenboot-specific
+# tests override these values at runtime; other suites only need boot
+# completion, and the production 60s window adds ~59s to every OS update.
+RUN echo "FLIGHTCTL_HEALTH_STABILITY_WINDOW=1" >> /etc/greenboot/greenboot.conf && \
+    echo "FLIGHTCTL_HEALTH_POLL_INTERVAL=0.1" >> /etc/greenboot/greenboot.conf
+
 # Create test user
 RUN useradd -ms /bin/bash user && \
     echo "user:user" | chpasswd && \
@@ -89,6 +95,7 @@ COPY --from=variant-context e2e-status-value.sh /usr/lib/flightctl/custom-info.d
 RUN chmod 0755 /usr/lib/flightctl/custom-info.d/e2eStatusValue
 
 # Install CA trust, agent config and certs if provided
+COPY --from=project-bin .build-context.hash /tmp/build-context.hash
 RUN --mount=type=bind,from=project-bin,source=.,target=/build-context \
     sh -exc '\
       if [ -n "${TRUST_CA_FROM}" ]; then \

@@ -23,9 +23,9 @@ REGISTRY_HOST=$(get_registry_hostname)
 CERT_DIR="bin/e2e-certs/pki/CA"
 mkdir -p "${CERT_DIR}"
 
-# Generate CA if it doesn't exist
-if [[ -f "${CERT_DIR}/ca.key" ]]; then
-    echo "CA key already exists, skipping CA generation"
+# Generate CA if any of its files are missing
+if [[ -f "${CERT_DIR}/ca.key" && -f "${CERT_DIR}/ca.crt" && -f "${CERT_DIR}/ca.pem" ]]; then
+    echo "CA already exists, skipping CA generation"
 else
     echo "Creating CA for e2e tests..."
     openssl genrsa -out "${CERT_DIR}/ca.key" 2048

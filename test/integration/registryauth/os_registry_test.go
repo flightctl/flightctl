@@ -141,9 +141,21 @@ func prepareOSImage(ctx SpecContext, work string, desired *v1beta1.DeviceSpec, t
 	// Expose the simulated device's native trust files through the host tools' isolated home lookup.
 	home, err := os.UserHomeDir()
 	Expect(err).NotTo(HaveOccurred())
-	configDir := filepath.Join(home, ".config", "containers")
-	Expect(os.MkdirAll(configDir, 0o700)).To(Succeed())
-	Expect(os.Symlink(rw.PathFor(consts.ContainersCertsDir), filepath.Join(configDir, "certs.d"))).To(Succeed())
+	// Podman 5 looks beneath HOME and Podman 6 beneath XDG_CONFIG_HOME; configurePodmanPolicy isolates both.
+	configRoots := []string{filepath.Join(home, ".config")}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && xdg != configRoots[0] {
+		configRoots = append(configRoots, xdg)
+	}
+	for _, dir := range configRoots {
+		configDir := filepath.Join(dir, "containers")
+		Expect(os.MkdirAll(configDir, 0o700)).To(Succeed())
+		certsLink := filepath.Join(configDir, "certs.d")
+		target := rw.PathFor(consts.ContainersCertsDir)
+		if existing, err := os.Readlink(certsLink); err == nil && existing == target {
+			continue
+		}
+		Expect(os.Symlink(target, certsLink)).To(Succeed())
+	}
 	registry := registryconfig.NewManager(factory, dataDir)
 	DeferCleanup(registry.Cleanup)
 	resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(registry))
@@ -227,7 +239,9 @@ func osManagerForPull(logger *log.PrefixLogger, resolver dependency.PullConfigRe
 	case !tc.authored:
 		gomock.InOrder(
 			bootc.EXPECT().Switch(gomock.Any(), desired.Os.Image).Do(func(context.Context, string) { status.Status.Staged = staged }),
-			bootc.EXPECT().Apply(gomock.Any()),
+			// AfterUpdate records the staged full image, so Reboot boots it
+			// directly instead of applying the image again.
+			bootc.EXPECT().RebootStaged(gomock.Any()),
 		)
 	}
 	caps := osprovider.Capabilities{DeltaEligible: tc.deltaTag != "", BootcVersion: "bootc 1.15.0"}

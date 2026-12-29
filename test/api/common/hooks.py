@@ -828,6 +828,10 @@ def mutate_query(ctx, query):
 _RFC1123_RE = re.compile(r'^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')
 
 
+def is_valid_resource_name(name):
+    return bool(_RFC1123_RE.fullmatch(name))
+
+
 @schemathesis.hook("before_call").apply_to(method=["POST", "PUT"])
 def isolate_request_body(ctx, case, **kwargs):
     # Stateful links can merge response objects after map_body. Detach them

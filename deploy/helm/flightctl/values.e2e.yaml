@@ -10,7 +10,7 @@ api:
     GORM_TRACE_ENFORCE_FATAL: "true"
     GORM_TRACE_INCLUDE_QUERY_VARIABLES: "true"
 cliArtifacts:
-  enabled: true
+  enabled: false
 worker:
   clusterLevelSecretAccess: true
   env:

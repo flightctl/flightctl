@@ -17,16 +17,33 @@ type manager struct {
 	download *schedule
 	update   *schedule
 
-	log *log.PrefixLogger
+	nowFn func() time.Time
+	log   *log.PrefixLogger
+}
+
+// ManagerOption configures a policy manager.
+type ManagerOption func(*manager)
+
+// WithClock overrides the clock used to evaluate schedules (default time.Now).
+// This allows tests to open an update window without waiting for it.
+func WithClock(nowFn func() time.Time) ManagerOption {
+	return func(m *manager) {
+		m.nowFn = nowFn
+	}
 }
 
 // NewManager returns a new device policy manager.
 // Note: This manager is designed for sequential operations only and is not
 // thread-safe.
-func NewManager(log *log.PrefixLogger) Manager {
-	return &manager{
-		log: log,
+func NewManager(log *log.PrefixLogger, opts ...ManagerOption) Manager {
+	m := &manager{
+		nowFn: time.Now,
+		log:   log,
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
@@ -45,6 +62,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
 	var syncErr error
 	if desired.UpdatePolicy.DownloadSchedule != nil {
 		schedule := newSchedule(Download)
+		schedule.nowFn = m.nowFn
 		if err := schedule.Parse(m.log, desired.UpdatePolicy.DownloadSchedule); err != nil {
 			syncErr = errors.Join(syncErr, fmt.Errorf("failed to parse download schedule: %w", err))
 		}
@@ -55,6 +73,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
 
 	if desired.UpdatePolicy.UpdateSchedule != nil {
 		schedule := newSchedule(Update)
+		schedule.nowFn = m.nowFn
 		if err := schedule.Parse(m.log, desired.UpdatePolicy.UpdateSchedule); err != nil {
 			syncErr = errors.Join(syncErr, fmt.Errorf("failed to parse update schedule: %w", err))
 		}

@@ -95,11 +95,13 @@ type DeviceLabel struct {
 }
 
 type ServiceConditions struct {
-	Conditions           *[]domain.Condition                      `json:"conditions,omitempty"`
-	EnrollmentCredential *domain.DeviceEnrollmentCredentialStatus `json:"enrollmentCredential,omitempty"`
-	DependencySync       *domain.DependencySyncStatus             `json:"dependencySync,omitempty"`
-	DeltaGeneration      *domain.DeltaGenerationStatus            `json:"deltaGeneration,omitempty"`
-	DeltaEstimates       *DeviceDeltaEstimates                    `json:"deltaEstimates,omitempty"`
+	Conditions                *[]domain.Condition                      `json:"conditions,omitempty"`
+	EnrollmentCredential      *domain.DeviceEnrollmentCredentialStatus `json:"enrollmentCredential,omitempty"`
+	DependencySync            *domain.DependencySyncStatus             `json:"dependencySync,omitempty"`
+	DeltaGeneration           *domain.DeltaGenerationStatus            `json:"deltaGeneration,omitempty"`
+	DeltaEstimates            *DeviceDeltaEstimates                    `json:"deltaEstimates,omitempty"`
+	ApplicationSummary        *domain.DeviceApplicationsSummaryStatus  `json:"applicationSummary,omitempty"`
+	ApplicationSummaryVersion *int64                                   `json:"applicationSummaryVersion,omitempty"`
 }
 
 // DeviceDeltaEstimates stores control-plane size estimates separately from

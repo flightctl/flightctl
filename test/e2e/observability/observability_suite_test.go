@@ -37,18 +37,18 @@ var _ = BeforeSuite(func() {
 
 	var auxFuture *e2e.AuxServicesFuture
 	if providers.Infra.GetEnvironmentType() == infra.EnvironmentKind {
-		auxFuture = e2e.StartAuxServicesAsync(ctx)
+		auxFuture = e2e.StartAuxServicesAsyncWith(ctx, auxiliary.ServiceRegistry, auxiliary.ServicePrometheus)
 	}
 
-	e2e.SetupWorkerHarnessOrAbort()
+	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
+	Expect(err).ToNot(HaveOccurred())
 
 	if auxFuture != nil {
 		auxSvcs = auxFuture.Wait()
 	} else {
-		var err error
 		auxSvcs, err = auxiliary.StartServices(ctx, []auxiliary.Service{
 			auxiliary.ServiceRegistry,
-			auxiliary.ServiceGitServer,
+			auxiliary.ServicePrometheus,
 		})
 		Expect(err).ToNot(HaveOccurred())
 	}

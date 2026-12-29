@@ -730,6 +730,45 @@ func patchEnrollmentHookStatus(conditionPath string, status domain.ConditionStat
 	}
 }
 
+func TestPatchReplacesApplicationSummary(t *testing.T) {
+	tests := []struct {
+		name  string
+		patch domain.PatchRequest
+		want  bool
+	}{
+		{
+			name:  "When a patch replaces the application summary it should report a replacement",
+			patch: domain.PatchRequest{{Op: domain.PatchOpReplace, Path: "/status/applicationsSummary"}},
+			want:  true,
+		},
+		{
+			name:  "When a patch replaces an application summary field it should report a replacement",
+			patch: domain.PatchRequest{{Op: domain.PatchOpReplace, Path: "/status/applicationsSummary/status"}},
+			want:  true,
+		},
+		{
+			name:  "When a patch replaces the whole status it should report a replacement",
+			patch: domain.PatchRequest{{Op: domain.PatchOpReplace, Path: "/status"}},
+			want:  true,
+		},
+		{
+			name:  "When a patch omits the application summary it should not report a replacement",
+			patch: domain.PatchRequest{{Op: domain.PatchOpReplace, Path: "/status/summary"}},
+			want:  false,
+		},
+		{
+			name:  "When a patch removes the application summary it should not report a replacement",
+			patch: domain.PatchRequest{{Op: domain.PatchOpRemove, Path: "/status/applicationsSummary"}},
+			want:  false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, patchReplacesApplicationSummary(tt.patch))
+		})
+	}
+}
+
 func TestPatchDeviceStatusEnrollmentHookOutcome(t *testing.T) {
 	transition := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	tests := []struct {

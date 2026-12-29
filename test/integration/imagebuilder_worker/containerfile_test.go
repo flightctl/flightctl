@@ -54,6 +54,7 @@ func TestImageBuilderWorker(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutilpkg.InitSuiteTracerForGinkgo("Containerfile Generation Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(

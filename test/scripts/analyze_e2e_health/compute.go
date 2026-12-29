@@ -866,6 +866,10 @@ func lptSimulate(timings map[string]specTiming, specs []e2etestutils.SpecInfo, s
 	return dbg.PipelineOverhead + dbg.MaxShardSecs
 }
 
+// sanityProcs is the number of Ginkgo processes per shard in sanity runs. It
+// matches ginkgo_procs in pr-e2e-testing.yaml.
+const sanityProcs = 2
+
 // lptSimulateDebug runs LPT using the discovery spec list and returns both the
 // estimated workflow time and a full per-shard breakdown for the debug popup.
 // Using the discovery spec list (not just JUnit-observed specs) ensures the
@@ -883,14 +887,13 @@ func lptSimulateDebug(timings map[string]specTiming, specs []e2etestutils.SpecIn
 	// This ensures the shard assignment order and per-shard totals are identical to CI.
 	const sigma = 1.0
 	defDuration := e2etestutils.DefaultDuration(specTimings, 60.0)
-	assignments, maxShard := e2etestutils.LPTAssign(specs, specTimings, suiteTimings, shardCount, defDuration, sigma)
+	assignments, maxShard := e2etestutils.LPTAssign(specs, specTimings, suiteTimings, shardCount, defDuration, sigma, sanityProcs)
 
 	dbg.MaxShardSecs = maxShard
 
-	// Build a suite lookup from the discovery spec list.
-	suiteOf := make(map[string]string, len(specs))
+	specOf := make(map[string]e2etestutils.SpecInfo, len(specs))
 	for _, s := range specs {
-		suiteOf[s.Name] = s.Suite
+		specOf[s.Name] = s
 	}
 
 	// Reconstruct per-shard detail from the returned assignments.
@@ -900,7 +903,9 @@ func lptSimulateDebug(timings map[string]specTiming, specs []e2etestutils.SpecIn
 		var sd shardDebug
 		sd.ID = nodeID
 		seenSuites := make(map[string]struct{})
+		shardSpecs := make([]e2etestutils.SpecInfo, 0, len(specNames))
 		for _, name := range specNames {
+			shardSpecs = append(shardSpecs, specOf[name])
 			dur := defDuration
 			if t, ok := specTimings[name]; ok {
 				dur = e2etestutils.EffectiveWeight(t, sigma)
@@ -910,9 +915,8 @@ func lptSimulateDebug(timings map[string]specTiming, specs []e2etestutils.SpecIn
 				DurSecs:  dur,
 				Modified: modifiedSpecs[name],
 			})
-			sd.TestTime += dur
 
-			suite := suiteOf[name]
+			suite := specOf[name].Suite
 			if suite != "" {
 				if _, seen := seenSuites[suite]; !seen {
 					seenSuites[suite] = struct{}{}
@@ -929,7 +933,10 @@ func lptSimulateDebug(timings map[string]specTiming, specs []e2etestutils.SpecIn
 		}
 		// Sort specs within shard by duration descending for readability.
 		sort.Slice(sd.Specs, func(i, j int) bool { return sd.Specs[i].DurSecs > sd.Specs[j].DurSecs })
-		sd.Total = sd.TestTime + sd.SuiteTime
+		// Specs overlap when a shard runs several processes, so the time spent in
+		// tests is less than the sum of their durations.
+		sd.Total = e2etestutils.ShardDuration(shardSpecs, specTimings, suiteTimings, defDuration, sigma, sanityProcs)
+		sd.TestTime = sd.Total - sd.SuiteTime
 		dbg.Shards = append(dbg.Shards, sd)
 	}
 

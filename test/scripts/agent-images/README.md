@@ -117,7 +117,7 @@ The images are built using the `Containerfile` files in the respective directori
 
 The `scripts/` directory contains modular build automation:
 
-- **`build.sh`** - Main build script with options: `--base`, `--variants`, `--apps`
+- **`build.sh`** - Main build script with options: `--prebase` (only the layers that do not need the flightctl RPMs), `--base`, `--variants`, `--apps`
 - **`build_and_qcow2.sh`** - Orchestrates bootc variant, bundle, and QCOW2 builds
 - **`bundle.sh`** - Creates tar bundles of built images for distribution
 - **`qcow2.sh`** - Generates bootable QCOW2 disk images using bootc-image-builder

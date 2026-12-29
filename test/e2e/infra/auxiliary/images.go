@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 )
 
@@ -25,8 +26,8 @@ const (
 	// uploadConcurrency bounds how many images are copied out of a bundle at once.
 	// This is I/O-bound work (reading tar offsets, pushing to a local registry), so
 	// running several in parallel overlaps their I/O wait without oversubscribing the
-	// runner's CPU.
-	uploadConcurrency = 4
+	// runner's CPU. CI runners have enough headroom for 8 concurrent copies.
+	uploadConcurrency = 8
 
 	// perCopyTimeout bounds a single "skopeo copy" invocation. Without it, a hung
 	// copy would pin an uploadConcurrency semaphore slot indefinitely and block aux
@@ -141,17 +142,22 @@ func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 	return lastErr
 }
 
-// UploadImages uploads all image bundles to the registry.
-func (s *Services) UploadImages(ctx context.Context) error {
+// UploadImages uploads all image bundles to the registry. It reports false when
+// there were no bundles to upload.
+func (s *Services) UploadImages(ctx context.Context) (bool, error) {
 	projectRoot, err := getProjectRoot()
 	if err != nil {
-		return fmt.Errorf("failed to get project root: %w", err)
+		return false, fmt.Errorf("failed to get project root: %w", err)
 	}
+	return s.uploadBundles(ctx, projectRoot)
+}
+
+func (s *Services) uploadBundles(ctx context.Context, projectRoot string) (bool, error) {
 	bundles := s.findImageBundles(projectRoot)
 	if len(bundles) == 0 {
 		logrus.Warnf("No image bundles found (bin/agent-artifacts/%s or bin/%s) - skipping image upload",
 			agentBundlePattern, appBundleName)
-		return nil
+		return false, nil
 	}
 	// Each bundle is a .tar file (agent-images-bundle-*.tar and/or app-images-bundle.tar) containing many images.
 	logrus.Infof("Uploading %d bundle file(s) to registry %s (each bundle can contain many images)",
@@ -159,11 +165,11 @@ func (s *Services) UploadImages(ctx context.Context) error {
 	for _, bundle := range bundles {
 		logrus.Infof("Uploading bundle: %s", filepath.Base(bundle))
 		if err := s.uploadBundle(ctx, bundle); err != nil {
-			return fmt.Errorf("failed to upload bundle %s: %w", bundle, err)
+			return false, fmt.Errorf("failed to upload bundle %s: %w", bundle, err)
 		}
 	}
 	logrus.Info("Image bundle upload completed")
-	return nil
+	return true, nil
 }
 
 func (s *Services) findImageBundles(projectRoot string) []string {
@@ -190,6 +196,9 @@ func (s *Services) uploadBundle(ctx context.Context, bundlePath string) error {
 }
 
 func (s *Services) uploadOCIBundle(ctx context.Context, bundlePath string) error {
+	if s.importOCIBundle(ctx, bundlePath) {
+		return nil
+	}
 	dir, err := os.MkdirTemp("", "e2e-oci-bundle-")
 	if err != nil {
 		return err
@@ -198,7 +207,11 @@ func (s *Services) uploadOCIBundle(ctx context.Context, bundlePath string) error
 	if err := extractTar(bundlePath, dir); err != nil {
 		return err
 	}
-	refs, err := parseE2ERefs(filepath.Join(dir, "e2e-refs.tsv"))
+	refsFile, err := os.ReadFile(filepath.Join(dir, "e2e-refs.tsv"))
+	if err != nil {
+		return err
+	}
+	refs, err := parseE2ERefs(refsFile)
 	if err != nil {
 		return err
 	}
@@ -225,8 +238,9 @@ func (s *Services) uploadDockerArchiveBundle(ctx context.Context, bundlePath str
 }
 
 type e2eRef struct {
-	tag string
-	ref string
+	tag    string
+	ref    string
+	digest digest.Digest
 }
 
 func (s *Services) copyRefsParallel(ctx context.Context, refs []e2eRef, copyFn func(context.Context, e2eRef) error) error {
@@ -275,11 +289,15 @@ func (s *Services) copyPreserveDigest(ctx context.Context, src, originalRef stri
 }
 
 func destDockerRef(registryURL, ref string) string {
-	path := ref
-	if idx := strings.Index(ref, "/"); idx != -1 {
-		path = ref[idx+1:]
+	return fmt.Sprintf("docker://%s/%s", registryURL, repositoryPath(ref))
+}
+
+// repositoryPath returns an image reference without its registry.
+func repositoryPath(ref string) string {
+	if _, path, found := strings.Cut(ref, "/"); found {
+		return path
 	}
-	return fmt.Sprintf("docker://%s/%s", registryURL, path)
+	return ref
 }
 
 func (s *Services) skopeoCopy(ctx context.Context, ref, src, dst string, preserveDigests bool) error {
@@ -429,11 +447,7 @@ func tarContains(bundlePath, name string) (bool, error) {
 	}
 }
 
-func parseE2ERefs(path string) ([]e2eRef, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func parseE2ERefs(b []byte) ([]e2eRef, error) {
 	var out []e2eRef
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)

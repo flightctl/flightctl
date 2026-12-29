@@ -1,7 +1,6 @@
 package tpm
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ func TestTPM(t *testing.T) {
 const (
 	TIMEOUT      = time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = time.Second
+	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
 )
 
@@ -32,16 +31,25 @@ func init() {
 	SetDefaultEventuallyPollingInterval(POLLING)
 }
 
-var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+var _ = SynchronizedBeforeSuite(func() []byte {
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
-	auxFuture.Wait()
-
-	suiteCtx := e2e.GetWorkerContext()
 
 	hasRealTPM = e2e.HostHasTPMDevice(realTPMDevice)
 
-	err := InjectTPMCerts(suiteCtx, hasRealTPM)
-	Expect(err).ToNot(HaveOccurred())
+	// The swtpm CA files are produced by the worker's VM pool, so inject them
+	// only after that setup has completed. This runs once per shard, and
+	// Ginkgo starts the per-process setup only after it completes, so no TPM
+	// spec can run while the API is being restarted.
+	Expect(InjectTPMCerts(e2e.GetWorkerContext(), hasRealTPM)).To(Succeed())
+	if hasRealTPM {
+		return []byte("true")
+	}
+	return []byte("false")
+}, func(data []byte) {
+	hasRealTPM = string(data) == "true"
+	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
+	if GinkgoParallelProcess() != 1 {
+		e2e.SetupWorkerHarnessOrAbort()
+	}
 })

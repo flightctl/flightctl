@@ -27,7 +27,12 @@ $(shell rm -f $(QCOW2_DISK) $(E2E_AGENT_IMAGES_SENTINEL))
 endif
 endif
 
+# CI shards download the disk, and use it before the agent image bundle arrives.
+# Without this rule make neither waits for the bundle nor builds the images, and
+# a missing disk is an error.
+ifneq ($(E2E_QCOW2_PREBUILT),true)
 bin/output/qcow2/disk.qcow2: $(E2E_AGENT_IMAGES_SENTINEL)
+endif
 
 ifeq ($(AGENT_OS_ID),fedora-bootc)
 # Fedora onboarding flavor: the onboarding suite (GINKGO_LABEL_FILTER=onboarding)
@@ -55,7 +60,7 @@ $(E2E_AGENT_IMAGES_SENTINEL): e2e-agent-image-bundle-check | bin
 	if [ ! -f "$(AGENT_BUNDLE)" ]; then \
 		bundle_is_current=false; \
 	elif [ "$${needs_enrollment_hook_image}" = true ] && ! ( \
-		tar -xOf "$(AGENT_BUNDLE)" e2e-refs.tsv 2>/dev/null | awk -F '\t' '$$1 == "v13" { found=1 } END { exit !found }' \
+		tar --occurrence=1 -xOf "$(AGENT_BUNDLE)" e2e-refs.tsv 2>/dev/null | awk -F '\t' '$$1 == "v13" { found=1 } END { exit !found }' \
 		|| tar -xOf "$(AGENT_BUNDLE)" manifest.json 2>/dev/null | awk '$$0 ~ /flightctl-device:v13([^[:alnum:]_.-]|$$)/ { found=1 } END { exit !found }' \
 	); then \
 		echo "Device bundle is missing the v13 enrollment-hook fixture; rebuilding $(AGENT_BUNDLE)"; \
@@ -77,6 +82,16 @@ $(E2E_AGENT_IMAGES_SENTINEL): e2e-agent-image-bundle-check | bin
 	fi
 	touch $(E2E_AGENT_IMAGES_SENTINEL)
 endif
+
+# The part of e2e-agent-images that does not need the flightctl RPMs. CI runs it
+# while the RPMs are being built; e2e-agent-images then reuses the results.
+.PHONY: e2e-agent-images-prepare
+e2e-agent-images-prepare: | bin
+	SOURCE_GIT_TAG=$(SOURCE_GIT_TAG) SOURCE_GIT_TREE_STATE=$(SOURCE_GIT_TREE_STATE) SOURCE_GIT_COMMIT=$(SOURCE_GIT_COMMIT) \
+		AGENT_OS_ID=$(AGENT_OS_ID) sudo -E $(ROOT_DIR)/test/scripts/agent-images/scripts/build.sh --prebase
+	$(ROOT_DIR)/test/scripts/agent-images/scripts/qcow2.sh --pull
+	SOURCE_GIT_TAG=$(SOURCE_GIT_TAG) SOURCE_GIT_TREE_STATE=$(SOURCE_GIT_TREE_STATE) SOURCE_GIT_COMMIT=$(SOURCE_GIT_COMMIT) \
+		PUSH_IMAGES=false $(ROOT_DIR)/test/scripts/agent-images/create_application_image.sh
 
 # Convenience alias: build the Fedora onboarding device image + qcow2 directly,
 # regardless of the current AGENT_OS_ID. Equivalent to the fedora-bootc sentinel
@@ -107,12 +122,12 @@ push-e2e-agent-images: e2e-agent-images
 	go run ./test/e2e/infra/cmd/push-e2e-images
 
 bin/.e2e-agent-certs:
-	# Short enrollment-verify interval for e2e speed; wider Cap/Steps so that short
-	# interval cannot exhaust the backoff during pristine VM-pool bootstrap.
+	# Enrollment verification uses the 2s validation floor; wider Cap/Steps keep
+	# that interval from exhausting the backoff during pristine VM-pool bootstrap.
 	./test/scripts/agent-images/prepare_agent_config.sh \
-		--enrollment-verify-interval 0m2s \
+		--enrollment-verify-interval 2s \
 		--enrollment-verify-cap 0m90s \
-		--enrollment-verify-steps 11
+		--enrollment-verify-steps 13
 	touch bin/.e2e-agent-certs
 
 .PHONY: e2e-agent-images

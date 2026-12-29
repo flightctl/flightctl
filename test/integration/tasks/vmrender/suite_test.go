@@ -58,6 +58,7 @@ var _ = SynchronizedBeforeSuite(
 	func(ctx context.Context, binaryPathBytes []byte) {
 		suiteCtx = testutil.InitSuiteTracerForGinkgo("VmRender Suite")
 		Expect(integrationstack.EnsureRunning(ctx)).To(Succeed())
+		DeferCleanup(testdb.ReuseDatabases())
 
 		var err error
 		redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
@@ -70,7 +71,7 @@ var _ = SynchronizedBeforeSuite(
 )
 
 // SynchronizedAfterSuite mirrors the above: per-process cleanup first, then
-// proc-1 teardown (binary container + temp dir) last.
+// proc-1 teardown (binary temp dir) last.
 var _ = SynchronizedAfterSuite(
 	func() {
 		if redisCleanup != nil {
@@ -86,56 +87,44 @@ var _ = SynchronizedAfterSuite(
 
 // extractVmToQuadletBinary pulls the pre-built vm-to-quadlet image and copies
 // the binary out via CopyFileFromContainer into a temp directory. The container
-// is terminated immediately after extraction. Returns the absolute binary path
-// and a cleanup func.
+// is created but never started, and removed after the copy. Returns the
+// absolute binary path and a cleanup func for the temp directory.
 func extractVmToQuadletBinary(ctx context.Context) (string, func(), error) {
 	containers.ConfigureDockerHost()
 
-	req := testcontainers.ContainerRequest{
-		Image: vmToQuadletImage,
-		// Keep the container alive so CopyFileFromContainer can read from it.
-		Cmd: []string{"/bin/sh", "-c", "sleep infinity"},
-	}
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ProviderType:     containers.GetProviderType(),
-		ContainerRequest: req,
-		Started:          true,
+		ContainerRequest: testcontainers.ContainerRequest{Image: vmToQuadletImage},
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("start vm-to-quadlet container from %s (image setup: test/integration/tasks/vmrender/README.md): %w", vmToQuadletImage, err)
+		return "", nil, fmt.Errorf("create vm-to-quadlet container from %s (image setup: test/integration/tasks/vmrender/README.md): %w", vmToQuadletImage, err)
 	}
-	cleanup := func() {
+	defer func() {
 		termCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = c.Terminate(termCtx)
-	}
+	}()
 
 	rc, err := c.CopyFileFromContainer(ctx, "/usr/local/bin/vm-to-quadlet")
 	if err != nil {
-		cleanup()
 		return "", nil, fmt.Errorf("copy binary from container: %w", err)
 	}
 	data, err := io.ReadAll(rc)
 	_ = rc.Close()
 	if err != nil {
-		cleanup()
 		return "", nil, fmt.Errorf("read binary: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "flightctl-vm-to-quadlet-*")
 	if err != nil {
-		cleanup()
 		return "", nil, fmt.Errorf("create temp dir: %w", err)
 	}
-	combinedCleanup := func() {
-		cleanup()
-		_ = os.RemoveAll(tmpDir)
-	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 
 	binaryPath := filepath.Join(tmpDir, "vm-to-quadlet")
 	if err := os.WriteFile(binaryPath, data, 0700); err != nil { //nolint:gosec // executable binary requires execute permission
-		combinedCleanup()
+		cleanup()
 		return "", nil, fmt.Errorf("write binary: %w", err)
 	}
-	return binaryPath, combinedCleanup, nil
+	return binaryPath, cleanup, nil
 }

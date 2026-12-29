@@ -45,7 +45,9 @@ sudo dnf install -y --setopt=install_weak_deps=False flightctl-agent
 ```
 
 This installs the agent binary, systemd unit, and related core files. It does
-not install greenboot health checks or bootc timer masking. See
+not install greenboot health checks or bootc timer masking. It also installs
+the `podman` and `skopeo` runtime dependencies required to deploy container,
+Quadlet, compose, and VM applications. See
 [Integrating with Greenboot](configuring-device-greenboot.md) for the optional
 `flightctl-greenboot` subpackage.
 
@@ -154,7 +156,7 @@ The agent's configuration file `/etc/flightctl/config.yaml` takes the following 
 | `label-from-systeminfo`  | `object` (`string`) | | Maps system information fields to device labels at enrollment time. See [Enrollment-time label mapping](#enrollment-time-label-mapping). Default: `{}` |
 | `system-info`            | `array` (`string`) | | System info that the agent shall include in status updates from built-in collectors. See [Built-in system info collectors](#built-in-system-info-collectors) and [Managed system-info collectors](#managed-system-info-collectors). Default: `["hostname", "kernel", "distroName", "distroVersion", "distroId", "productName", "productUuid", "productSerial", "netInterfaceDefault", "netIpDefault", "netMacDefault", "managementCertNotAfter", "managementCertSerial", "tpmVendorInfo"]` |
 | `system-info-custom`     | `array` (`string`) | | System info that the agent shall include in status updates from user-defined collectors. When absent or `null`, the agent auto-discovers all scripts in the custom info directory. An empty list `[]` disables custom info collection. A wildcard `['*']` is the explicit equivalent of auto-discovery. Specific entries like `['cpu-temp', 'gpu-info']` run only the named scripts. See [Custom system info collectors](#custom-system-info-collectors). Default: `null` (auto-discover) |
-| `system-info-periodic`   | `object`           | | Configuration for periodic re-collection of system info (built-in and custom). Contains an `interval` sub-key that controls how often system info is collected. Falls back to `status-update-interval` if not set. The interval must be greater than or equal to the agent's minimum sync interval. See [Periodic system info collection](#periodic-system-info-collection). Default: interval from `status-update-interval` |
+| `system-info-periodic`   | `object`           | | Configuration for periodic re-collection of system info (built-in and custom). Contains an `interval` sub-key that controls how often system info is collected. Falls back to `status-update-interval` if not set, with a 2-second minimum. The interval must be greater than or equal to 2 seconds. See [Periodic system info collection](#periodic-system-info-collection). Default: interval from `status-update-interval`, but never less than 2 seconds |
 | `system-info-timeout`    | `Duration` | | The timeout for collecting system info. Default: `2m`. Maximum: `2m` |
 | `pull-timeout`           | `Duration` | | The timeout for pulling a single OCI target. Default: `10m` |
 | `log-level`              | `string` | | The level of logging: "panic", "fatal", "error", "warn"/"warning", "info", "debug", or "trace". Default: `info` |
@@ -266,7 +268,7 @@ They reflect the agent lifecycle state and are updated only when the underlying 
 
 ## Periodic system info collection
 
-By default, the agent periodically re-collects all system info (both built-in and custom) on an interval controlled by `system-info-periodic.interval`. If not set, this interval falls back to `status-update-interval`.
+By default, the agent periodically re-collects all system info (both built-in and custom) on an interval controlled by `system-info-periodic.interval`. If not set, this interval falls back to `status-update-interval`, with a minimum of 2 seconds.
 
 To configure a custom collection interval, add the following to the agent's `config.yaml`:
 
@@ -275,7 +277,7 @@ system-info-periodic:
   interval: 5m
 ```
 
-The interval must be greater than or equal to the agent's minimum sync interval. Each collection cycle shuffles the order of sources so that a slow or timing-out collector does not always delay the same set of sources behind it.
+The interval must be greater than or equal to 2 seconds. Each collection cycle shuffles the order of sources so that a slow or timing-out collector does not always delay the same set of sources behind it.
 
 ## Custom system info collectors
 

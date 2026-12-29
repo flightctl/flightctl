@@ -65,7 +65,9 @@ func statusFromResult(result *logsession.Result) domain.Status {
 	if message == "" {
 		message = mapped.description
 	}
-	return domain.NewFailureStatus(mapped.code, mapped.reason, devicelogs.Trim(message))
+	// The agent's terminal message is diagnostic content, not an untrusted
+	// field that needs the short quoting bound used by validation errors.
+	return domain.NewFailureStatus(mapped.code, mapped.reason, message)
 }
 
 func statusCallerGone() domain.Status {

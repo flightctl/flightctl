@@ -20,9 +20,11 @@ func TestResourcesync(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	auxSvcs = auxiliary.Get(context.Background())
+	var err error
+	auxSvcs, err = auxiliary.StartServices(context.Background(), []auxiliary.Service{auxiliary.ServiceGitServer})
+	Expect(err).ToNot(HaveOccurred())
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
-	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
+	_, _, err = e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred())
 })
 

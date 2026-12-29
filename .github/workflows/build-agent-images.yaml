@@ -15,6 +15,11 @@ on:
         description: "Image tag"
         required: true
         type: string
+      start_before_rpms:
+        description: "The RPM job may still be running: build everything that does not need the RPMs first, then wait for them. Requires actions:read."
+        required: false
+        type: boolean
+        default: false
 jobs:
   build-agent-images:
     runs-on: ubuntu-24.04
@@ -30,6 +35,19 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
 
+      # With redirect_dir enabled, the default of this kernel, podman cannot use
+      # the overlay upper directory as the layer diff and compares the whole
+      # multi-GB bootc root filesystem on every commit instead. Podman checks
+      # this once per boot, and something on the runner uses root's podman
+      # before this step, so drop the recorded answer.
+      - name: Enable native overlay diff
+        run: |
+          echo N | sudo tee /sys/module/overlay/parameters/redirect_dir || true
+          sudo find /run/containers/storage/overlay -maxdepth 1 -name 'native-diff*' -print -delete || true
+          if ! sudo podman info | grep -i 'native overlay diff: "true"'; then
+            echo "::warning::Podman does not use native overlay diffs; image commits will be slow"
+          fi
+
       - name: Restore bootc-image-builder cache
         id: cache-bootc-restore
         uses: actions/cache/restore@v4
@@ -39,21 +57,59 @@ jobs:
             bin/osbuild-cache
             dnf-cache
             osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-unified-${{ hashFiles('test/scripts/agent-images/containerfiles/*/Containerfile') }}
+          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}
           restore-keys: |
-            ${{ runner.os }}-bootc-cache-e2e-
-            
+            ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-
+            ${{ runner.os }}-bootc-cache-e2e-unified-
+
       - name: Download RPM artifacts
+        if: ${{ !inputs.start_before_rpms }}
         uses: actions/download-artifact@v4
         with:
           name: rpms-${{ inputs.rpm_suffix }}
           path: bin/rpm
+
+      - name: Log in to quay.io for cache population
+        id: quay-login
+        if: github.ref == 'refs/heads/main'
+        env:
+          QUAY_USER: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${QUAY_USER}" || -z "${QUAY_PASSWORD}" ]]; then
+            echo "Quay credentials unavailable; using the cache read-only"
+            echo "cache_mode=use" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # build.sh and create_bundle run podman through sudo, so authenticate
+          # root's container store (not just the runner user's).
+          echo "${QUAY_PASSWORD}" | sudo podman login -u "${QUAY_USER}" --password-stdin quay.io
+          echo "cache_mode=populate" >> "$GITHUB_OUTPUT"
+
+      - name: Build everything that does not need the RPMs
+        if: ${{ inputs.start_before_rpms }}
+        env:
+          TAG: ${{ inputs.tag }}
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
+        run: make e2e-agent-images-prepare
+
+      - name: Wait for RPM artifacts
+        if: ${{ inputs.start_before_rpms }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RPM_SUFFIX: ${{ inputs.rpm_suffix }}
+        run: test/scripts/fetch_run_artifact.sh "rpms-${RPM_SUFFIX}" "build-rpms (${RPM_SUFFIX})" bin/rpm
 
       - name: Build agent images for flavor
         env:
           TAG: ${{ inputs.tag }}
           AGENT_IMAGE_OUTPUT: bundle
           AGENT_OS_ID: ${{ inputs.os_id }}
+          # Populate the registry layer cache on main so PR builds can reuse
+          # base/variant layers. PRs (and forks without credentials) only read it.
+          CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
         run: |
           mkdir -p bin/rpm
           # Validate that both agent and selinux RPMs are present from the download step
@@ -86,24 +142,6 @@ jobs:
           fi
           echo "::endgroup::"
 
-      - name: Upload agent images bundle (per flavor)
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: bin/agent-artifacts/agent-images-bundle-${{ inputs.os_id }}.tar
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload qcow2 image (per flavor)
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: bin/output/qcow2/disk.qcow2
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
       - name: List bundled agent images
         id: list-agent-images
         env:
@@ -112,7 +150,7 @@ jobs:
           set -euo pipefail
           BUNDLE_FILE="bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
           echo "::group::Listing images in agent bundle"
-          IMAGES=$(tar -xOf "${BUNDLE_FILE}" e2e-refs.tsv | cut -f2)
+          IMAGES=$(tar --occurrence=1 -xOf "${BUNDLE_FILE}" e2e-refs.tsv | cut -f2)
           echo "$IMAGES"
           echo "::endgroup::"
           
@@ -122,6 +160,44 @@ jobs:
             echo "$IMAGES"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+
+      # The layers in the bundle are uncompressed. zstd takes seconds here and
+      # more than halves what every shard has to download.
+      - name: Compress agent images bundle
+        env:
+          OS_ID: ${{ inputs.os_id }}
+        run: zstd -T0 -3 --rm "bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar"
+
+      - name: Upload agent images bundle (per flavor)
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/agent-artifacts/agent-images-bundle-${{ inputs.os_id }}.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload app images bundle (per flavor)
+        uses: actions/upload-artifact@v4
+        with:
+          # The app bundle is built by the e2e-agent-images target. Shipping it
+          # avoids rebuilding the same app images in every shard.
+          name: app-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/app-images-bundle.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload qcow2 image (per flavor)
+        uses: actions/upload-artifact@v4
+        with:
+          # The image is already compact: level 1 saved about 1% and took longer
+          # than the upload itself.
+          compression-level: 0
+          name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/output/qcow2/disk.qcow2
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Generate test artifacts summary
         env:
@@ -155,6 +231,7 @@ jobs:
             echo "# Download artifacts"
             echo "mkdir -p bin/agent-artifacts bin/output/qcow2"
             echo "gh run download ${RUN_ID} -n agent-images-bundle-${OS_ID}-${TAG} -D bin/agent-artifacts"
+            echo "zstd -d --rm bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar.zst"
             echo "gh run download ${RUN_ID} -n agent-qcow2-image-${OS_ID}-${TAG} -D bin/output/qcow2"
             echo ""
             echo "# Run e2e tests"
@@ -175,4 +252,6 @@ jobs:
           path: |
             bin/dnf-cache
             bin/osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-unified-${{ hashFiles('test/scripts/agent-images/containerfiles/*/Containerfile') }}
+            dnf-cache
+            osbuild-cache
+          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}

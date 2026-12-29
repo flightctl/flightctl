@@ -19,6 +19,8 @@ import (
 	"github.com/ccoveille/go-safecast"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/certmanager/provider"
+	"github.com/flightctl/flightctl/internal/agent/device/resource"
+	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -45,8 +47,8 @@ const (
 	TIMEOUT = "60s"
 	POLLING = "250ms"
 
-	// Harness uses 2s for StatusUpdateInterval and SpecFetchInterval (test_harness.go).
-	// After ConflictPaused the agent invalidates lastStatus; the next status sync runs within one interval.
+	// The agent sees ConflictPaused on its next poll, which can wait out one 2s long poll. It then
+	// invalidates lastStatus and pushes status within one status interval (test_harness.go).
 	// Allow several cycles so the test is stable under load (GitHub runners often need >10s).
 	CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT  = "45s"
 	CONFLICT_PAUSED_STATUS_POLL_INTERVAL = "500ms"
@@ -65,9 +67,14 @@ func TestAgent(t *testing.T) {
 	RunSpecs(t, "Agent Suite")
 }
 
-var _ = BeforeSuite(func() {
+// The shared containers are checked and started by one process only: concurrent processes
+// would race to create them.
+var _ = SynchronizedBeforeSuite(func(ctx context.Context) {
+	Expect(integrationstack.EnsureRunning(ctx)).To(Succeed())
+}, func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Agent Suite")
-	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
+	integrationstack.EnsureTestEncryption(flightlog.InitLogs())
+	DeferCleanup(testdb.ReuseDatabases())
 
 	var err error
 	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
@@ -656,25 +663,17 @@ var _ = Describe("Device Agent behavior", func() {
 				return false
 			}, TIMEOUT, POLLING).Should(BeTrue())
 
-			Consistently(func() bool {
-				return getRenderedVersion() == baselineRenderedSpecVersion
-			}, "5s", POLLING).Should(BeTrue())
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			expectStillBlocked := func(g Gomega) {
+				g.Expect(getRenderedVersion()).To(Equal(baselineRenderedSpecVersion))
+				g.Expect(filepath.Join(h.TestDirPath, configPath)).ToNot(BeAnExistingFile())
+			}
+			Consistently(expectStillBlocked, "5s", POLLING).Should(Succeed())
 
 			// Recreate the agent process while the update window is still expired.
 			// The persisted desired spec must not be admitted as ready just because
 			// the in-memory policy manager was recreated.
 			h.RestartAgent()
-			Consistently(func() bool {
-				return getRenderedVersion() == baselineRenderedSpecVersion
-			}, "5s", POLLING).Should(BeTrue())
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			Consistently(expectStillBlocked, "5s", POLLING).Should(Succeed())
 
 			// The blocked device keeps the fleet rollout in progress, so the rollout
 			// controller defers this later revision. Update the fleet, then deliver
@@ -780,7 +779,9 @@ var _ = Describe("Device Agent behavior", func() {
 			baselineRenderedSpecVersion := getRenderedSpecVersion()
 
 			activeDownloadSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "10m")
-			futureUpdateSchedule := oneTimeSchedule(time.Now().UTC().Add(3*time.Minute), "2m")
+			// The update window opens in 2-3 minutes of real time, far beyond the blocked checks below.
+			updateWindowStart := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Minute)
+			futureUpdateSchedule := oneTimeSchedule(updateWindowStart, "2m")
 			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			updatedFleet.Spec.Template.Spec.Config = configProvider("future")
@@ -798,15 +799,65 @@ var _ = Describe("Device Agent behavior", func() {
 
 			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(Equal(baselineRenderedSpecVersion))
 			queuedRenderedSpecVersion := getRenderedSpecVersion()
-			Consistently(getRenderedSpecVersion, "5s", POLLING).Should(Equal(queuedRenderedSpecVersion))
-			Consistently(getRenderedVersion, "5s", POLLING).Should(Equal(baselineRenderedVersion))
-			Consistently(func() bool {
-				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
-				return os.IsNotExist(err)
-			}, "5s", POLLING).Should(BeTrue())
+			Consistently(func(g Gomega) {
+				g.Expect(getRenderedSpecVersion()).To(Equal(queuedRenderedSpecVersion))
+				g.Expect(getRenderedVersion()).To(Equal(baselineRenderedVersion))
+				g.Expect(filepath.Join(h.TestDirPath, configPath)).ToNot(BeAnExistingFile())
+			}, "5s", POLLING).Should(Succeed())
 
-			Eventually(getRenderedVersion, "5m", POLLING).Should(Equal(queuedRenderedSpecVersion))
+			// Move the agent's schedule clock to the moment the window opens.
+			h.SetPolicyTime(updateWindowStart)
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(queuedRenderedSpecVersion))
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("future"), lo.ToPtr(0600))
+		})
+	})
+
+	Context("resource monitoring", func() {
+		It("When usage stays above an alert threshold it should report the alert to the service", func() {
+			alertRule := func(severity v1beta1.ResourceAlertSeverityType, percentage float32) []v1beta1.ResourceAlertRule {
+				return []v1beta1.ResourceAlertRule{{Severity: severity, Percentage: percentage, Duration: "2s"}}
+			}
+			// The agent reports whole percentages and an alert fires only above its threshold, so
+			// nothing can fire on a large host that uses almost none of its memory.
+			var usage resource.MemoryUsage
+			Expect(resource.NewMemoryMonitor(flightlog.NewPrefixLogger("test"), nil).CollectUsage(h.Context, &usage)).To(Succeed())
+			if usage.UsedPercent < 2 {
+				Skip(fmt.Sprintf("needs a host that uses at least 2%% of its memory, not %d%%", usage.UsedPercent))
+			}
+
+			var disk, memory, cpu v1beta1.ResourceMonitor
+			Expect(memory.FromMemoryResourceMonitorSpec(v1beta1.MemoryResourceMonitorSpec{
+				MonitorType: resource.MemoryMonitorType, SamplingInterval: "1s",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 0),
+			})).To(Succeed())
+			// Usage never exceeds 100%, so these two must stay healthy.
+			Expect(disk.FromDiskResourceMonitorSpec(v1beta1.DiskResourceMonitorSpec{
+				MonitorType: resource.DiskMonitorType, SamplingInterval: "1s", Path: "/",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 100),
+			})).To(Succeed())
+			Expect(cpu.FromCpuResourceMonitorSpec(v1beta1.CpuResourceMonitorSpec{
+				MonitorType: resource.CPUMonitorType, SamplingInterval: "1s",
+				AlertRules: alertRule(v1beta1.ResourceAlertSeverityTypeCritical, 100),
+			})).To(Succeed())
+
+			dev := enrollAndWaitForDevice(h, testutil.TestEnrollmentApproval())
+			deviceName := lo.FromPtr(dev.Metadata.Name)
+			ctx := h.AuthenticatedContext(h.Context)
+			dev.Spec = &v1beta1.DeviceSpec{Resources: &[]v1beta1.ResourceMonitor{disk, memory, cpu}}
+			_, status := h.Device.ReplaceDevice(ctx, org.DefaultID, deviceName, *dev, nil, false, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			Eventually(func(g Gomega) {
+				device, status := h.Device.GetDevice(ctx, org.DefaultID, deviceName)
+				g.Expect(status.Code).To(BeEquivalentTo(http.StatusOK))
+				g.Expect(device.Status).ToNot(BeNil())
+				g.Expect(device.Status.Resources).To(Equal(v1beta1.DeviceResourceStatus{
+					Cpu:    v1beta1.DeviceResourceStatusHealthy,
+					Disk:   v1beta1.DeviceResourceStatusHealthy,
+					Memory: v1beta1.DeviceResourceStatusCritical,
+				}))
+				g.Expect(device.Status.Summary.Status).To(Equal(v1beta1.DeviceSummaryStatusError))
+			}, TIMEOUT, POLLING).Should(Succeed())
 		})
 	})
 
@@ -876,18 +927,21 @@ var _ = Describe("Device Agent behavior", func() {
 				return true
 			}, TIMEOUT, POLLING).Should(BeTrue(), "All files in data directory should be deleted during decommissioning")
 
+			Expect(h.WaitForAgentReboot(30*time.Second)).To(Succeed(), "Agent should reboot the device after wiping its data directory")
+
 			// Verify the data directory itself still exists but is empty (or only contains subdirs that are empty)
 			entries, err := os.ReadDir(dataDir)
 			Expect(err).ToNot(HaveOccurred(), "Data directory must exist after decommissioning")
 
-			// Directory should be empty or only contain empty subdirectories
+			// Besides the system info cache, it should be empty or only contain empty subdirectories
 			for _, entry := range entries {
 				if entry.IsDir() {
 					subEntries, subErr := os.ReadDir(filepath.Join(dataDir, entry.Name()))
 					Expect(subErr).ToNot(HaveOccurred())
 					names := lo.Map(subEntries, func(subEntry os.DirEntry, _ int) string { return subEntry.Name() })
 					Expect(names).To(BeEmpty(), "subdirectory %q should be empty after decommissioning, found %v", entry.Name(), names)
-				} else {
+				} else if entry.Name() != systeminfo.ExecutorCacheFileName {
+					// A system info collection already in progress can still write its cache after the wipe.
 					Fail(fmt.Sprintf("Found unexpected file after decommissioning: %s", entry.Name()))
 				}
 			}

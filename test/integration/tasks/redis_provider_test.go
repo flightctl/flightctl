@@ -766,22 +766,21 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			// Give consumer2 time to fully register and start listening
-			// Need to ensure the consumer goroutine is actively polling Redis
-			time.Sleep(1 * time.Second)
-
 			// Now retry failed messages using the SAME retry configuration
-			// that was used when the message was originally failed
-			_, err = provider.RetryFailedMessages(ctx, queueName, queues.RetryConfig{
-				BaseDelay:    100 * time.Millisecond, // Same as provider config
-				MaxRetries:   3,
-				MaxDelay:     500 * time.Millisecond,
-				JitterFactor: 0.0,
-			}, func(entryID string, body []byte, retryCount int) error {
-				// Test handler for permanently failed messages
-				return nil
-			})
-			Expect(err).ToNot(HaveOccurred())
+			// that was used when the message was originally failed. The message is
+			// retried once its backoff has elapsed; it then waits in the consumer
+			// group's stream until consumer2 reads it.
+			Eventually(func() (int, error) {
+				return provider.RetryFailedMessages(ctx, queueName, queues.RetryConfig{
+					BaseDelay:    100 * time.Millisecond, // Same as provider config
+					MaxRetries:   3,
+					MaxDelay:     500 * time.Millisecond,
+					JitterFactor: 0.0,
+				}, func(entryID string, body []byte, retryCount int) error {
+					// Test handler for permanently failed messages
+					return nil
+				})
+			}, 10*time.Second, 50*time.Millisecond).Should(Equal(1))
 
 			// Expect the retried delivery (with longer timeout for exponential backoff)
 			var second []byte

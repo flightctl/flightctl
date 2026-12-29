@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -511,6 +512,106 @@ func TestKubernetesRestoreDeployer_StartServicesAfterChange(t *testing.T) {
 				deployment, err := clientset.AppsV1().Deployments(restoreTestDeployments[name]).Get(ctx, name, metav1.GetOptions{})
 				require.NoError(t, err)
 				require.Equal(t, count, *deployment.Spec.Replicas, name)
+			}
+		})
+	}
+}
+
+// TestKubernetesRestoreDeployer_ScaleConflicts covers other controllers
+// updating a deployment between the read and the write of a scale change.
+func TestKubernetesRestoreDeployer_ScaleConflicts(t *testing.T) {
+	const deploymentName = "flightctl-worker"
+	const namespace = "flightctl"
+
+	tests := []struct {
+		name         string
+		conflicts    int
+		scale        func(*KubernetesRestoreDeployer) error
+		startAt      int32
+		wantReplicas int32
+		wantErr      bool
+	}{
+		{
+			name:      "When scaling down hits a conflict it should retry with the current deployment",
+			conflicts: 1,
+			scale: func(d *KubernetesRestoreDeployer) error {
+				return d.StopServices(context.Background())
+			},
+			startAt:      2,
+			wantReplicas: 0,
+		},
+		{
+			name:      "When scaling up hits a conflict it should retry with the current deployment",
+			conflicts: 1,
+			scale: func(d *KubernetesRestoreDeployer) error {
+				d.originalReplicas[deploymentName] = 2
+				return d.StartServices(context.Background())
+			},
+			startAt:      0,
+			wantReplicas: 2,
+		},
+		{
+			name:      "When scaling up keeps conflicting it should return the conflict",
+			conflicts: 1000,
+			scale: func(d *KubernetesRestoreDeployer) error {
+				d.originalReplicas[deploymentName] = 2
+				return d.StartServices(context.Background())
+			},
+			startAt:      0,
+			wantReplicas: 0,
+			wantErr:      true,
+		},
+		{
+			name:      "When scaling down keeps conflicting it should record the original replica count",
+			conflicts: 1000,
+			scale: func(d *KubernetesRestoreDeployer) error {
+				return d.StopServices(context.Background())
+			},
+			startAt:      2,
+			wantReplicas: 2,
+			wantErr:      true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			var objects []runtime.Object
+			for _, dep := range defaultDeploymentRegistry {
+				objects = append(objects, &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: dep.Name, Namespace: namespace},
+					Spec:       appsv1.DeploymentSpec{Replicas: &tt.startAt},
+				})
+			}
+			clientset := fake.NewSimpleClientset(objects...)
+			remaining := tt.conflicts
+			clientset.PrependReactor("update", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				updated := action.(k8stesting.UpdateAction).GetObject().(*appsv1.Deployment)
+				if updated.Name != deploymentName || remaining == 0 {
+					return false, nil, nil
+				}
+				remaining--
+				return true, nil, apierrors.NewConflict(appsv1.Resource("deployments"), deploymentName, errors.New("the object has been modified"))
+			})
+			log, _ := test.NewNullLogger()
+			d := NewKubernetesRestoreDeployer(log,
+				WithRestoreNamespace(namespace),
+				WithRestoreInternalNamespace(namespace),
+				WithRestoreClientset(clientset),
+				WithRestoreRestConfig(&rest.Config{}),
+			)
+
+			err := tt.scale(d)
+
+			if tt.wantErr {
+				require.True(apierrors.IsConflict(err), "got %v", err)
+			} else {
+				require.NoError(err)
+			}
+			current, err := clientset.AppsV1().Deployments(namespace).Get(context.Background(), deploymentName, metav1.GetOptions{})
+			require.NoError(err)
+			require.Equal(tt.wantReplicas, *current.Spec.Replicas)
+			if tt.startAt != 0 {
+				require.Equal(tt.startAt, d.originalReplicas[deploymentName], "a retry must not record the scaled-down count")
 			}
 		})
 	}

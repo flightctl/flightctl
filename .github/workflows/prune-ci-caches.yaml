@@ -27,7 +27,7 @@ name: "Prune duplicate CI caches"
 
 on:
   workflow_run:
-    workflows: ["E2E testing (Parallel Build)", "Helm upgrade test", "Code Quality"]
+    workflows: ["E2E testing (Parallel Build)", "Helm upgrade test", "Code Quality", "Integration tests"]
     types: [completed]
     branches: [main]
   schedule:
@@ -60,6 +60,7 @@ jobs:
         prefix:
           - "Linux-buildah-"
           - "lint-cache-Linux-"
+          - "Linux-integration-go-"
           - "cache-lychee-"
     steps:
       - name: Prune old caches for ${{ matrix.prefix }}
@@ -109,6 +110,8 @@ jobs:
         # not a step toward cross-branch cache reuse for it.
         prefix:
           - "Linux-go-"
+          - "Linux-gobuild-e2e-"
+          - "Linux-gobuild-rpm-"
           - "Linux-dnf-"
           - "Linux-bootc-cache-smoke-"
           - "Linux-bootc-cache-e2e-unified-"

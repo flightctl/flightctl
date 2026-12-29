@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,7 @@ import (
 
 const (
 	greenbootTimeout      = 2 * time.Minute
-	greenbootPollInterval = 1 * time.Second
+	greenbootPollInterval = 200 * time.Millisecond
 )
 
 // VMPool manages VMs across all test suites
@@ -123,6 +124,37 @@ func (p *VMPool) GetFreshVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	return newVM, nil
 }
 
+// sharedBaseDiskCurrent reports whether dst is a complete copy of src. The
+// fingerprint is written only after the atomic rename that publishes dst, so a
+// crash can cause an extra copy but never a false skip.
+func sharedBaseDiskCurrent(src, dst, metaPath string) bool {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return false
+	}
+	dstInfo, err := os.Stat(dst)
+	if err != nil || dstInfo.Size() != srcInfo.Size() {
+		return false
+	}
+	meta, err := os.ReadFile(metaPath)
+	if err != nil {
+		return false
+	}
+	var size, mtime int64
+	if _, err := fmt.Sscanf(string(meta), "%d %d", &size, &mtime); err != nil {
+		return false
+	}
+	return size == srcInfo.Size() && mtime == srcInfo.ModTime().UnixNano()
+}
+
+// cleanupTempFile removes a temporary file and reports a cleanup failure
+// without hiding the operation's primary error.
+func cleanupTempFile(path string, workerID int) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("⚠️ [VMPool] Worker %d: failed to remove temporary file %s: %v\n", workerID, path, err)
+	}
+}
+
 // createVMForWorker creates a new VM for the specified worker
 func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	vmName := fmt.Sprintf("flightctl-e2e-worker-%d", workerID)
@@ -144,16 +176,78 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	// This saves massive disk space while working around libvirt session mode security restrictions
 	sharedBaseDisk := filepath.Join(p.config.TempDir, "shared-base-disk.qcow2")
 
-	// Use sync.Once to ensure the shared base disk is created exactly once
+	// The file lives in /tmp and is shared by every suite process on the shard.
+	// Copy to a unique temporary file and atomically rename it, so a concurrent
+	// suite can never observe a partially written image. A fingerprint of the
+	// source lets later suite processes skip the copy safely.
 	p.sharedDiskOnce.Do(func() {
+		metaPath := sharedBaseDisk + ".source"
+		if sharedBaseDiskCurrent(p.config.BaseDiskPath, sharedBaseDisk, metaPath) {
+			fmt.Printf("✅ [VMPool] Worker %d: Shared base disk already up to date at %s, skipping copy\n", workerID, sharedBaseDisk)
+			return
+		}
+
 		fmt.Printf("🔄 [VMPool] Worker %d: Creating shared base disk at %s\n", workerID, sharedBaseDisk)
-		cmd := exec.Command("cp", "--sparse=always", p.config.BaseDiskPath, sharedBaseDisk) //nolint:gosec
+		tmp, err := os.CreateTemp(p.config.TempDir, ".shared-base-disk-*.tmp")
+		if err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to create temporary shared base disk: %w", err)
+			return
+		}
+		tmpPath := tmp.Name()
+		if err := tmp.Close(); err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to close temporary shared base disk: %w", err)
+			return
+		}
+		// Best-effort cleanup; the file is renamed on success. Report a
+		// cleanup failure without hiding the copy error.
+		defer cleanupTempFile(tmpPath, workerID)
+
+		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec
 		if output, err := cmd.CombinedOutput(); err != nil {
 			p.sharedDiskError = fmt.Errorf("failed to create shared base disk: %w, output: %s", err, string(output))
 			return
 		}
-		if err := os.Chmod(sharedBaseDisk, 0644); err != nil {
+		if err := os.Chmod(tmpPath, 0644); err != nil {
 			p.sharedDiskError = fmt.Errorf("failed to set permissions on shared base disk: %w", err)
+			return
+		}
+		if err := os.Rename(tmpPath, sharedBaseDisk); err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to publish shared base disk: %w", err)
+			return
+		}
+
+		srcInfo, err := os.Stat(p.config.BaseDiskPath)
+		if err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to stat source base disk: %w", err)
+			return
+		}
+		fingerprint := fmt.Sprintf("%d %d\n", srcInfo.Size(), srcInfo.ModTime().UnixNano())
+		metaFile, err := os.CreateTemp(p.config.TempDir, ".shared-base-disk-source-*.tmp")
+		if err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to create shared base disk fingerprint: %w", err)
+			return
+		}
+		metaTmp := metaFile.Name()
+		if err := metaFile.Chmod(0o600); err != nil {
+			_ = metaFile.Close()   // best-effort; the chmod error is the real failure
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
+			p.sharedDiskError = fmt.Errorf("failed to set fingerprint permissions: %w", err)
+			return
+		}
+		if _, err := metaFile.WriteString(fingerprint); err != nil {
+			_ = metaFile.Close()   // best-effort; the write error is the real failure
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
+			p.sharedDiskError = fmt.Errorf("failed to write shared base disk fingerprint: %w", err)
+			return
+		}
+		if err := metaFile.Close(); err != nil {
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
+			p.sharedDiskError = fmt.Errorf("failed to close shared base disk fingerprint: %w", err)
+			return
+		}
+		if err := os.Rename(metaTmp, metaPath); err != nil {
+			_ = os.Remove(metaTmp) // best-effort; the temp file may already be gone
+			p.sharedDiskError = fmt.Errorf("failed to publish shared base disk fingerprint: %w", err)
 			return
 		}
 		fmt.Printf("✅ [VMPool] Worker %d: Shared base disk created successfully\n", workerID)
@@ -200,7 +294,8 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	// Between e2e packages the libvirt domain may still exist with a dirty guest (e.g. bootc
 	// switch). Revert pristine here (no SSH) before the first SSH wait; BeforeEach revert runs too late.
 	fmt.Printf("🔄 [VMPool] Worker %d: Pristine revert if reusing existing domain (before SSH)\n", workerID)
-	if err := newVM.RevertPristineForPoolBootstrap(); err != nil {
+	atPristine, err := newVM.RevertPristineForPoolBootstrap()
+	if err != nil {
 		return nil, fmt.Errorf("pool bootstrap pristine revert: %w", err)
 	}
 
@@ -217,6 +312,12 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	}
 	if exists {
 		fmt.Printf("✅ [VMPool] Worker %d: Pristine snapshot already exists, skipping creation\n", workerID)
+		// Only skip the first spec's revert when the bootstrap path actually
+		// restored the running guest to pristine. A shut-off/crashed domain may
+		// have booted a dirty overlay, so let the normal setup path revert it.
+		if atPristine {
+			newVM.MarkPristine()
+		}
 		return newVM, nil
 	}
 
@@ -225,7 +326,7 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	// Wait for greenboot-healthcheck to finish while the agent is still running.
 	// If the agent is stopped before the healthcheck completes, the snapshot may
 	// capture a pending reboot.
-	if err := waitForGreenbootHealthcheck(newVM); err != nil {
+	if err := waitForGreenbootHealthcheck(newVM, greenbootTimeout); err != nil {
 		return nil, fmt.Errorf("greenboot-healthcheck failed before snapshot: %w", err)
 	}
 
@@ -246,6 +347,7 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to rotate logs before taking pristine snapshot: %w", err)
 	}
+
 	if err := newVM.CreateSnapshot("pristine"); err != nil {
 		// Clean up on failure
 		_ = newVM.ForceDelete()
@@ -259,23 +361,39 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 
 	// VM stays running - no shutdown
 	// The agent is intentionally left stopped; the first test to use this VM
-	// will revert to the pristine snapshot and start the agent itself.
+	// will start it. The guest is already at the pristine snapshot, so the
+	// first SetupVMFromPool can skip its usual revert.
+	newVM.MarkPristine()
 	fmt.Printf("✅ [VMPool] Worker %d: VM setup completed, VM is running\n", workerID)
 	return newVM, nil
+}
+
+// parseSystemdProperties parses the "Name=value" lines of systemctl show.
+// systemctl prints properties in its own order, not the order of the -p flags,
+// so callers that need several must look them up by name instead of using --value.
+func parseSystemdProperties(output string) map[string]string {
+	properties := make(map[string]string)
+	for _, line := range strings.Split(output, "\n") {
+		if name, value, found := strings.Cut(strings.TrimSpace(line), "="); found {
+			properties[name] = value
+		}
+	}
+	return properties
 }
 
 // waitForGreenbootHealthcheck polls greenboot-healthcheck.service until it
 // reaches a terminal state. It returns nil when the service completed
 // successfully or is not installed, and an error if the service failed,
 // timed out, or could not be queried.
-func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
-	deadline := time.Now().Add(greenbootTimeout)
+func waitForGreenbootHealthcheck(testVM vm.TestVMInterface, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		stdout, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "ActiveState", "--value", "greenboot-healthcheck.service"}, nil)
+		stdout, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "ActiveState", "-p", "Result", "greenboot-healthcheck.service"}, nil)
 		if err != nil {
-			return fmt.Errorf("failed to query greenboot-healthcheck ActiveState: %w", err)
+			return fmt.Errorf("failed to query greenboot-healthcheck state: %w", err)
 		}
-		state := strings.TrimSpace(stdout.String())
+		properties := parseSystemdProperties(stdout.String())
+		state := properties["ActiveState"]
 		if state == "activating" || state == "reloading" {
 			time.Sleep(greenbootPollInterval)
 			continue
@@ -285,18 +403,21 @@ func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
 			return fmt.Errorf("greenboot-healthcheck entered failed state")
 		}
 
-		resultOut, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "Result", "--value", "greenboot-healthcheck.service"}, nil)
-		if err != nil {
-			return fmt.Errorf("failed to query greenboot-healthcheck Result: %w", err)
-		}
-		result := strings.TrimSpace(resultOut.String())
+		result := properties["Result"]
 		if result == "success" || result == "" {
 			return nil
 		}
 
 		return fmt.Errorf("greenboot-healthcheck completed with state=%q result=%q", state, result)
 	}
-	return fmt.Errorf("timed out after %s waiting for greenboot-healthcheck", greenbootTimeout)
+	return fmt.Errorf("timed out after %s waiting for greenboot-healthcheck", timeout)
+}
+
+// WaitForGreenbootHealthcheck waits for the guest's greenboot health check to
+// reach a successful terminal state. Exported for suite fixtures that build
+// their own snapshots, from images whose health checks may take longer.
+func WaitForGreenbootHealthcheck(testVM vm.TestVMInterface, timeout time.Duration) error {
+	return waitForGreenbootHealthcheck(testVM, timeout)
 }
 
 // createFreshVMBase creates a fresh VM with an overlay disk, starts it, waits for SSH,
@@ -372,8 +493,9 @@ func (p *VMPool) createFreshVMBase(workerID int, tpmDevice string) (vm.TestVMInt
 		if attempt == 1 {
 			lastErr = newVM.RunAndWaitForSSH()
 		} else {
-			fmt.Printf("🔄 [VMPool] Worker %d: SSH attempt %d/%d (waiting 60s between attempts)...\n", workerID, attempt, maxRetries)
-			time.Sleep(60 * time.Second)
+			// WaitForSSHToBeReady already waits out a full SSH window; an
+			// additional fixed 60s sleep only lengthens slow nested-VM boots.
+			fmt.Printf("🔄 [VMPool] Worker %d: SSH attempt %d/%d...\n", workerID, attempt, maxRetries)
 			lastErr = newVM.WaitForSSHToBeReady()
 		}
 
@@ -395,7 +517,7 @@ func (p *VMPool) createFreshVMBase(workerID int, tpmDevice string) (vm.TestVMInt
 	// Wait for greenboot-healthcheck to finish while the agent is still running.
 	// If the agent is stopped before the healthcheck completes, greenboot may
 	// detect an unhealthy state and trigger a reboot.
-	if err := waitForGreenbootHealthcheck(newVM); err != nil {
+	if err := waitForGreenbootHealthcheck(newVM, greenbootTimeout); err != nil {
 		_ = newVM.ForceDelete()
 		return nil, fmt.Errorf("greenboot-healthcheck failed before agent cleanup: %w", err)
 	}
@@ -677,6 +799,23 @@ func GetBaseDiskPath() (string, error) {
 		if parts[i] == "test" {
 			topDir = strings.Join(parts[:i], "/")
 			break
+		}
+	}
+
+	if topDir == "" {
+		// Commands such as the VM prewarm target run from the repository root,
+		// where no path component is named "test". Fall back to the module root.
+		dir := currentWorkDirectory
+		for {
+			if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
+				topDir = dir
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
 		}
 	}
 

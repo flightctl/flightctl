@@ -89,6 +89,14 @@ create_bundle() {
   local bundle_tar="${ARTIFACTS_OUTPUT_DIR}/agent-images-bundle-${OS_ID}.tar"
   local listing
   local -a refs=()
+  local -A bundle_tags=([base]=1)
+  local ref tag variant
+  # E2E resolves plain tags only. Keep those refs and omit the duplicate
+  # <tag>-<os>, <tag>-<version>, and <tag>-<os>-<version> aliases from the
+  # transport bundle. Custom VARIANTS remain supported.
+  for variant in ${VARIANTS:-v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 package}; do
+    bundle_tags["${variant}"]=1
+  done
   printf '%s\n' "----------" "Creating bundle" "----------"
 
   listing="$(sudo podman images --format '{{.Repository}}:{{.Tag}}' \
@@ -100,13 +108,22 @@ create_bundle() {
     [ -n "${line}" ] || continue
     [ "${line}" = "<none>:<none>" ] && continue
     case "${line}" in
-      "${IMAGE_REPO}:"*) refs+=("${line}") ;;
+      "${IMAGE_REPO}:"*)
+        tag="${line##*:}"
+        if [[ -n "${bundle_tags[${tag}]:-}" ]]; then
+          refs+=("${line}")
+        fi
+        ;;
     esac
   done <<< "${listing}"
 
   mapfile -t refs < <(printf '%s\n' "${refs[@]}" | sort -u)
   if [ "${#refs[@]}" -eq 0 ] || [ -z "${refs[0]:-}" ]; then
     echo "::error::No ${OS_ID}/package device images found to bundle" | tee -a "${variants_log}"
+    exit 1
+  fi
+  if [[ " ${refs[*]} " != *" ${IMAGE_REPO}:base "* ]]; then
+    echo "::error::Base image ${IMAGE_REPO}:base is missing from the bundle refs" | tee -a "${variants_log}"
     exit 1
   fi
   {
@@ -120,7 +137,6 @@ create_bundle() {
   local staging="${BUNDLE_STAGING_DIR}"
   mkdir -p "${staging}/oci"
   : > "${staging}/e2e-refs.tsv"
-  local ref tag
   for ref in "${refs[@]}"; do
     tag="${ref##*:}"
     sudo skopeo copy --preserve-digests \
@@ -129,7 +145,7 @@ create_bundle() {
   done
   rm -f "${bundle_tar}"
   sudo chown -R "$(id -un)":"$(id -gn)" "${staging}"
-  tar -C "${staging}" -cf "${bundle_tar}" oci e2e-refs.tsv
+  tar -C "${staging}" -cf "${bundle_tar}" e2e-refs.tsv oci
   rm -rf "${staging}"
   BUNDLE_STAGING_DIR=""
   sudo chown -R "$(id -un)":"$(id -gn)" "${ARTIFACTS_OUTPUT_DIR}" || true

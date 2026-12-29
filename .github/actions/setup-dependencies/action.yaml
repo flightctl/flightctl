@@ -6,12 +6,28 @@ inputs:
     description: 'Setup kvm in the VM'
     required: false
     default: ''
+  unit_tests:
+    description: 'Install dependencies required by unit tests'
+    required: false
+    default: 'false'
   skip_package_install:
     description: >-
       Skip apt installs and tool downloads already baked into the custom
       runner image (flightctl-ci-runner). Use on workflows that run on that
       image so apt does not pull package upgrades every job. Leave false on
       stock GitHub-hosted runners (e.g. ubuntu-24.04 Smoke).
+    required: false
+    default: 'false'
+  go_cache:
+    description: >-
+      Use setup-go's built-in cache. Defaults to 'false' because PRs must not
+      write caches: callers restore the explicit main-populated entries
+      themselves. Set to 'true' only where a cache write is allowed.
+    required: false
+    default: 'false'
+  minimal:
+    description: >-
+      Install only what integration tests need. Skips libvirt, protoc and oras.
     required: false
     default: 'false'
 runs:
@@ -33,6 +49,7 @@ runs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
+          cache: ${{ inputs.go_cache == 'true' }}
           cache-dependency-path: go.sum
 
       - name: Prepare apt cache directory
@@ -91,7 +108,11 @@ runs:
         run: |
           echo "::group::Installing general dependencies"
           sudo apt ${APT_OPTS} update -y
-          sudo apt ${APT_OPTS} -o Dir::Cache::Archives="${APT_CACHE_DIR}" install -y make python3-pip podman podman-compose libvirt-dev libpam0g-dev
+          packages="make podman podman-compose libpam0g-dev"
+          if [ "${{ inputs.minimal }}" != "true" ]; then
+            packages="${packages} python3-pip libvirt-dev"
+          fi
+          sudo apt ${APT_OPTS} -o Dir::Cache::Archives="${APT_CACHE_DIR}" install -y ${packages}
 
           # Ubuntu noble ships crun 1.14.1 which rejects OCI runtime spec v1.2.1
           # version strings emitted by Podman 4.9+, causing "unknown version specified"
@@ -126,23 +147,25 @@ runs:
           podman --version
           /usr/bin/crun --version
 
-          if [ "$(uname -m)" = "x86_64" ]; then
-            PROTOC_ARCH=x86_64
-            PROTOC_SHA256=3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
-          else
-            PROTOC_ARCH=aarch_64
-            PROTOC_SHA256=6427349140e01f06e049e707a58709a4f221ae73ab9a0425bc4a00c8d0e1ab32
-          fi
-          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
-            -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-${PROTOC_ARCH}.zip"
-          echo "${PROTOC_SHA256}  protoc.zip" | sha256sum -c -
-          sudo unzip -q -o protoc.zip bin/protoc -d /usr/local
-          sudo chmod a+x /usr/local/bin/protoc
-          protoc --version
-          rm -rf protoc.zip
+          if [ "${{ inputs.minimal }}" != "true" ]; then
+            if [ "$(uname -m)" = "x86_64" ]; then
+              PROTOC_ARCH=x86_64
+              PROTOC_SHA256=3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+            else
+              PROTOC_ARCH=aarch_64
+              PROTOC_SHA256=6427349140e01f06e049e707a58709a4f221ae73ab9a0425bc4a00c8d0e1ab32
+            fi
+            curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+              -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-${PROTOC_ARCH}.zip"
+            echo "${PROTOC_SHA256}  protoc.zip" | sha256sum -c -
+            sudo unzip -q -o protoc.zip bin/protoc -d /usr/local
+            sudo chmod a+x /usr/local/bin/protoc
+            protoc --version
+            rm -rf protoc.zip
 
-          go install oras.land/oras/cmd/oras@v1.3.0
-          oras version
+            go install oras.land/oras/cmd/oras@v1.3.0
+            oras version
+          fi
           echo "::endgroup::"
 
       # Custom runner image already has apt packages, crun, protoc, oras, Go, and KVM.
@@ -174,12 +197,14 @@ runs:
             echo "ERROR: /usr/bin/crun is ${CRUN_GOT}, need >= ${CRUN_MIN}" >&2
             exit 1
           fi
-          protoc --version
-          if ! command -v oras >/dev/null 2>&1; then
-            echo "ERROR: oras not found on PATH (expected under GOPATH/bin from the custom image)" >&2
-            exit 1
+          if [ "${{ inputs.minimal }}" != "true" ]; then
+            protoc --version
+            if ! command -v oras >/dev/null 2>&1; then
+              echo "ERROR: oras not found on PATH (expected under GOPATH/bin from the custom image)" >&2
+              exit 1
+            fi
+            oras version
           fi
-          oras version
           echo "::endgroup::"
       
       - name: Install bubblewrap for unit tests
@@ -197,6 +222,14 @@ runs:
           sudo rm -rf /var/lib/containers/storage || true
           sudo mkdir -p /etc/containers
           echo -e "[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\ngraphroot = \"/var/lib/containers/storage\"" | sudo tee /etc/containers/storage.conf
+
+      - name: Fix apt cache permissions
+        if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          # apt runs as root and leaves root-owned partial/lock files in the
+          # runner-owned cache dir; actions/cache cannot archive those.
+          sudo chown -R "$(id -u):$(id -g)" "${APT_CACHE_DIR}"
 
       - name: Save apt cache
         if: ${{ inputs.skip_package_install != 'true' && github.ref == 'refs/heads/main' && steps.restore-apt-cache.outputs.cache-hit != 'true' }}

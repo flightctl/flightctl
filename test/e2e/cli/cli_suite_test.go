@@ -29,8 +29,13 @@ const (
 	// Eventually polling timeout/interval constants
 	TIMEOUT      = time.Minute
 	LONG_TIMEOUT = 10 * time.Minute
-	POLLING      = time.Second
+	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
+
+	// An idle device reports activity only when it starts a rendered spec
+	// request, which the service holds for up to 2 minutes. The service then
+	// saves the activity in batches every 15 seconds.
+	DEVICE_ACTIVITY_TIMEOUT = 3 * time.Minute
 
 	preparedAgentConfigPath = "bin/agent/etc/flightctl/config.yaml"
 	preparedAgentCertsPath  = "bin/agent/etc/flightctl/certs"
@@ -56,7 +61,7 @@ var (
 )
 
 var _ = BeforeSuite(func() {
-	auxFuture := e2e.StartAuxServicesAsync(context.Background())
+	auxFuture := e2e.StartAuxServicesAsyncWith(context.Background(), auxiliary.ServiceRegistry)
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred())

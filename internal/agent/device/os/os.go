@@ -119,7 +119,11 @@ type manager struct {
 	activeDeltaTargetKey string
 	lastAttemptedImage   string
 	stagedDeltaImage     string
-	observedResults      map[string]v1beta1.DeviceDeltaApplyStatus
+	// stagedImage is set after a full-image AfterUpdate successfully staged
+	// the desired image. Reboot uses it to boot the staged deployment directly
+	// instead of asking bootc to resolve/apply the image again.
+	stagedImage     string
+	observedResults map[string]v1beta1.DeviceDeltaApplyStatus
 }
 
 func (m *manager) Status(ctx context.Context, status *v1beta1.DeviceStatus, _ ...status.CollectorOpt) error {
@@ -326,6 +330,9 @@ func (m *manager) startImageAttempt(osSpec *v1beta1.DeviceOsSpec) {
 	if m.stagedDeltaImage != "" && m.stagedDeltaImage != osImage {
 		m.stagedDeltaImage = ""
 	}
+	if m.stagedImage != "" && m.stagedImage != osImage {
+		m.stagedImage = ""
+	}
 	m.mu.Unlock()
 }
 
@@ -473,6 +480,11 @@ func (m *manager) AfterUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) 
 	if err := m.client.Switch(ctx, desired.Os.Image); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	if m.activeDeltaTargetKey == targetKey {
+		m.stagedImage = desired.Os.Image
+	}
+	m.mu.Unlock()
 	m.recordStagedOSResult(ctx, targetKey, desired.Os.Image)
 	return nil
 }
@@ -526,8 +538,9 @@ func (m *manager) Reboot(ctx context.Context, desired *v1beta1.DeviceSpec) error
 	}
 	m.mu.Lock()
 	deltaStaged := m.stagedDeltaImage == desired.Os.Image
+	fullImageStaged := m.stagedImage != "" && m.stagedImage == desired.Os.Image
 	m.mu.Unlock()
-	if deltaStaged {
+	if deltaStaged || fullImageStaged {
 		return m.client.RebootStaged(ctx)
 	}
 	return m.client.Apply(ctx)

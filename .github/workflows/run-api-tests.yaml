@@ -48,12 +48,39 @@ jobs:
           base-domain: ${{ steps.base-domain.outputs.base_domain }}
           auth-type: k8s
           additional-values-files: test/api/values.api-tests.yaml
+          wait: false
+
+      - name: Wait for API readiness
+        uses: ./.github/actions/wait-for-api-readiness
+        with:
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
 
       # ========== PREPARE API TEST ENVIRONMENT ==========
       - name: Login to FlightCtl
         run: |
           source test/scripts/functions
           try_login
+
+      - name: Wait for imagebuilder readiness
+        run: |
+          set -euo pipefail
+          server=$(awk '
+            /^imageBuilderService:/ { found=1; next }
+            found && /server:/ { sub(/.*server: */, ""); print; exit }
+          ' "${HOME}/.config/flightctl/client.yaml")
+          if [[ -z "${server}" ]]; then
+            echo "Could not determine imagebuilder server URL"
+            exit 1
+          fi
+          for _ in $(seq 1 120); do
+            if curl -kfsS --max-time 2 "${server}/readyz" >/dev/null 2>&1; then
+              echo "Imagebuilder is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Timed out waiting for imagebuilder at ${server}/readyz"
+          exit 1
 
       - name: Prepare agent config
         run: make prepare-agent-config
