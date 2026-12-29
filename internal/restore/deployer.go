@@ -22,6 +22,7 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/backup"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/yaml"
 )
 
@@ -1272,6 +1274,27 @@ const (
 	renameRetryInterval = 500 * time.Millisecond
 )
 
+// scaleDeployment sets the replica count of a deployment and returns the count
+// it read before writing, or nil if the deployment could not be read. The count
+// is returned with a write error too, because that write may have taken effect.
+// The deployment controller updates the same object while pods come and go, so a
+// write conflict is resolved by reading the deployment again.
+func scaleDeployment(ctx context.Context, clientset kubernetes.Interface, namespace, name string, replicas int32) (*int32, error) {
+	var previous *int32
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		deployment, err := clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		// Kubernetes runs one replica when the count is unset.
+		previous = lo.ToPtr(lo.FromPtrOr(deployment.Spec.Replicas, 1))
+		deployment.Spec.Replicas = &replicas
+		_, err = clientset.AppsV1().Deployments(namespace).Update(ctx, deployment, metav1.UpdateOptions{})
+		return err
+	})
+	return previous, err
+}
+
 // StopServices scales FlightCtl deployments to zero replicas, recording the
 // original counts so StartServices can restore them, then waits until each
 // deployment has no running pods before returning.
@@ -1287,19 +1310,12 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	k.log.Infof("Scaling down FlightCtl deployments: %v", names)
 	for _, dep := range defaultDeploymentRegistry {
 		ns := k.namespaceFor(dep)
-		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
+		previous, err := scaleDeployment(ctx, clientset, ns, dep.Name, 0)
+		if previous != nil {
+			k.originalReplicas[dep.Name] = *previous
+		}
 		if err != nil {
-			return fmt.Errorf("failed to get deployment %q in namespace %q: %w", dep.Name, ns, err)
-		}
-		if deployment.Spec.Replicas != nil {
-			k.originalReplicas[dep.Name] = *deployment.Spec.Replicas
-		} else {
-			k.originalReplicas[dep.Name] = 1
-		}
-		zero := int32(0)
-		deployment.Spec.Replicas = &zero
-		if _, err := clientset.AppsV1().Deployments(ns).Update(ctx, deployment, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("failed to scale down deployment %q: %w", dep.Name, err)
+			return fmt.Errorf("failed to scale down deployment %q in namespace %q: %w", dep.Name, ns, err)
 		}
 
 		k.log.Infof("Waiting for deployment %q to reach zero replicas", dep.Name)
@@ -1344,17 +1360,7 @@ func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
-		if err != nil {
-			k.log.Warnf("Failed to get deployment %q for scale-up (manual restart required): %v", dep.Name, err)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		r := replicas
-		deployment.Spec.Replicas = &r
-		if _, err := clientset.AppsV1().Deployments(ns).Update(ctx, deployment, metav1.UpdateOptions{}); err != nil {
+		if _, err := scaleDeployment(ctx, clientset, ns, dep.Name, replicas); err != nil {
 			k.log.Warnf("Failed to scale deployment %q back to %d replicas (manual restart required): %v", dep.Name, replicas, err)
 			if firstErr == nil {
 				firstErr = err
