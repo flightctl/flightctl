@@ -271,6 +271,7 @@ func (o *GetOptions) Validate(args []string) error {
 		func() error { return o.validateVulnerabilityFlags(kind) },
 		func() error { return o.validateCveId(kind, names) },
 		func() error { return o.validateLabelSyncMapping(kind, names) },
+		func() error { return o.validateParentConnection(kind, names) },
 	}
 
 	for _, v := range validators {
@@ -369,6 +370,19 @@ func (o *GetOptions) validateSingleResourceRestrictions(kind ResourceKind, names
 	default:
 		return nil
 	}
+}
+
+func (o *GetOptions) validateParentConnection(kind ResourceKind, names []string) error {
+	if kind != ParentConnectionKind {
+		return nil
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("parentconnection does not accept resource names")
+	}
+	if o.LabelSelector != "" || o.FieldSelector != "" {
+		return fmt.Errorf("parentconnection does not support label or field selectors")
+	}
+	return nil
 }
 
 // validateLimit checks limit-related constraints.

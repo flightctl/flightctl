@@ -555,6 +555,27 @@ func TestGetOptionsValidation(t *testing.T) {
 			options:     &GetOptions{LabelSelector: "app=test"},
 			expectError: false,
 		},
+		{
+			name:          "parentconnection_with_resource_name",
+			args:          []string{"parentconnection", "child"},
+			options:       &GetOptions{},
+			expectError:   true,
+			errorContains: "parentconnection does not accept resource names",
+		},
+		{
+			name:          "parentconnection_with_label_selector",
+			args:          []string{"parentconnection"},
+			options:       &GetOptions{LabelSelector: "app=test"},
+			expectError:   true,
+			errorContains: "parentconnection does not support label or field selectors",
+		},
+		{
+			name:          "parentconnection_with_field_selector",
+			args:          []string{"parentconnection"},
+			options:       &GetOptions{FieldSelector: "metadata.name=child"},
+			expectError:   true,
+			errorContains: "parentconnection does not support label or field selectors",
+		},
 
 		// Summary validation tests
 		{
