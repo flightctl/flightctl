@@ -122,10 +122,10 @@ push-e2e-agent-images: e2e-agent-images
 	go run ./test/e2e/infra/cmd/push-e2e-images
 
 bin/.e2e-agent-certs:
-	# Short enrollment-verify interval for e2e speed; wider Cap/Steps so that short
-	# interval cannot exhaust the backoff during pristine VM-pool bootstrap.
+	# Enrollment verification uses the 2s validation floor; wider Cap/Steps keep
+	# that interval from exhausting the backoff during pristine VM-pool bootstrap.
 	./test/scripts/agent-images/prepare_agent_config.sh \
-		--enrollment-verify-interval 500ms \
+		--enrollment-verify-interval 2s \
 		--enrollment-verify-cap 0m90s \
 		--enrollment-verify-steps 13
 	touch bin/.e2e-agent-certs
