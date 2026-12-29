@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,7 +254,18 @@ func TestConfig_String_RedactsInstanceReportingSecrets(t *testing.T) {
 	require.NotContains(t, result, bootstrapKey)
 	require.NotContains(t, result, bootstrapCertificate)
 	require.NotContains(t, result, caBundle)
-	require.Contains(t, result, "[REDACTED]")
+
+	var decoded struct {
+		InstanceReporting struct {
+			CABundle             string `json:"caBundle"`
+			BootstrapCertificate string `json:"bootstrapCertificate"`
+			BootstrapKey         string `json:"bootstrapKey"`
+		} `json:"instanceReporting"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(result), &decoded))
+	require.Equal(t, "[REDACTED]", decoded.InstanceReporting.CABundle)
+	require.Equal(t, "[REDACTED]", decoded.InstanceReporting.BootstrapCertificate)
+	require.Equal(t, "[REDACTED]", decoded.InstanceReporting.BootstrapKey)
 
 	require.Equal(t, caBundle, cfg.InstanceReporting.CABundle)
 	require.Equal(t, bootstrapCertificate, cfg.InstanceReporting.BootstrapCertificate)
