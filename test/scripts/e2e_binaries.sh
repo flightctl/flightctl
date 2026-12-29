@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Compile the e2e binaries once per CI run instead of once per shard.
+#
+# Usage: e2e_binaries.sh pack <discovery.json> <assignments.json> <directory>
+#        e2e_binaries.sh unpack <discovery.json> <assignments.json> <node> <directory>
+#
+# "pack" writes the test helpers and all assigned suites to the directory. It
+# expects the suites where "ginkgo build" puts them. "unpack" restores the
+# helpers and the suites of one node to the same places.
+set -euo pipefail
+
+action="${1:?pack or unpack is required}"
+discovery="${2:?discovery file is required}"
+assignments="${3:?assignments file is required}"
+shift 3
+
+cd "$(dirname "$(readlink -f "$0")")/../.."
+helpers=(bin/ginkgo bin/aux-service bin/prewarm-e2e-vm)
+
+# suites <node>: the binaries of the suites with specs for the node, or for any
+# node when it is empty. Same suite selection as run_e2e_tests.sh.
+suites() {
+    jq -r --arg node "$1" --arg root "${PWD}/" --slurpfile assignments "${assignments}" '
+        (if $node == "" then [$assignments[0][][]] else $assignments[0][$node] // [] end) as $wanted |
+        [ .[] | .SuitePath as $suite_path | .SpecReports[]? |
+          select(.LeafNodeType == "It") |
+          ([.ContainerHierarchyTexts[], .LeafNodeText] | join(" ")) as $name |
+          select($wanted | index($name)) | $suite_path
+        ] | unique[] | ltrimstr($root) | "\(.)/\(split("/") | last).test"
+    ' "${discovery}"
+}
+
+case "${action}" in
+pack)
+    directory="${1:?directory is required}"
+    go build -ldflags="-s -w" -o bin/ github.com/onsi/ginkgo/v2/ginkgo ./cmd/aux-service ./test/cmd/prewarm-e2e-vm
+    list="$(suites "")"
+    mapfile -t files <<< "${list}"
+    for file in "${helpers[@]}" "${files[@]}"; do
+        mkdir -p "${directory}/$(dirname "${file}")"
+        zstd -q -T0 -3 -o "${directory}/${file}.zst" "${file}"
+    done
+    du -sh "${directory}"
+    ;;
+unpack)
+    node="${1:?node number is required}"
+    directory="${2:?directory is required}"
+    list="$(suites "${node}")"
+    files=()
+    [[ -z "${list}" ]] || mapfile -t files <<< "${list}"
+    for file in "${helpers[@]}" "${files[@]}"; do
+        mkdir -p "$(dirname "${file}")"
+        zstd -q -d -f -o "${file}" "${directory}/${file}.zst"
+        chmod +x "${file}"
+        echo "Unpacked ${file}"
+    done
+    ;;
+*)
+    echo "Unknown action: ${action}" >&2
+    exit 1
+    ;;
+esac
