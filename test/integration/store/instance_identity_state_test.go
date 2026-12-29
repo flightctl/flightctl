@@ -1,4 +1,4 @@
-package instance_test
+package store_test
 
 import (
 	"context"
