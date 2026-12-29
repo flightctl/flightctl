@@ -452,6 +452,7 @@ jobs:
       needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os_id: cs9-bootc
