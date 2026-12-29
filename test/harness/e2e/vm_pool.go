@@ -189,7 +189,8 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 			p.sharedDiskError = fmt.Errorf("failed to close temporary shared base disk: %w", err)
 			return
 		}
-		defer os.Remove(tmpPath)
+		// Best-effort cleanup; the file is renamed on success.
+		defer func() { _ = os.Remove(tmpPath) }()
 
 		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec
 		if output, err := cmd.CombinedOutput(); err != nil {

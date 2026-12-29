@@ -25,7 +25,11 @@ func writeBundle(t *testing.T, files []bundleFile) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer out.Close()
+	defer func() {
+		if err := out.Close(); err != nil {
+			t.Fatalf("close bundle: %v", err)
+		}
+	}()
 	writer := tar.NewWriter(out)
 	for _, file := range files {
 		if err := writer.WriteHeader(&tar.Header{Name: file.name, Mode: 0o600, Size: int64(len(file.content))}); err != nil {
