@@ -596,12 +596,14 @@ jobs:
 
       - name: Compute test assignments
         working-directory: test/scripts
+        env:
+          GINKGO_PROCS: ${{ needs.select-e2e.outputs.ginkgo_procs }}
         run: |
           go run ./compute_test_assignments \
             --discovery ../../discovery.json \
             --timings test-timings.json \
             --nodes ${{ matrix.ginkgo_total_nodes }} \
-            --procs ${{ needs.select-e2e.outputs.ginkgo_procs }} \
+            --procs "${GINKGO_PROCS}" \
             --output ../../assignments.json
 
       # The shards run these binaries instead of compiling the suites again.
