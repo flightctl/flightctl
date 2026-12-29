@@ -32,6 +32,11 @@ const (
 	POLLING      = 250 * time.Millisecond
 	LONG_POLLING = 10 * time.Second
 
+	// An idle device reports activity only when it starts a rendered spec
+	// request, which the service holds for up to 2 minutes. The service then
+	// saves the activity in batches every 15 seconds.
+	DEVICE_ACTIVITY_TIMEOUT = 3 * time.Minute
+
 	preparedAgentConfigPath = "bin/agent/etc/flightctl/config.yaml"
 	preparedAgentCertsPath  = "bin/agent/etc/flightctl/certs"
 	vmAgentConfigPath       = "/etc/flightctl/config.yaml"

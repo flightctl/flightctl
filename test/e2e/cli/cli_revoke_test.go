@@ -317,7 +317,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 				return false, fmt.Errorf("unexpected lastSeen status %d", lastSeenResp.StatusCode())
 			}
 			return summary == v1beta1.DeviceSummaryStatusOnline && lastSeenResp.JSON200.LastSeen.After(firstOverride.OverriddenAt), nil
-		}, TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
+		}, DEVICE_ACTIVITY_TIMEOUT, POLLING).Should(BeTrue(), "device should remain online and report activity after the dismissal")
 
 		By("keeping the original CSR revocation and rejecting new enrollment")
 		csrResp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, csrName)
