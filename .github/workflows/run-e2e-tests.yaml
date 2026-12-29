@@ -27,6 +27,11 @@ on:
         required: false
         type: number
         default: 1
+      ginkgo_flake_attempts:
+        description: "Number of times to retry a failed spec (0 fails on the first flake)"
+        required: false
+        type: number
+        default: 2
       tag:
         description: "Image tag"
         required: true
@@ -292,7 +297,7 @@ jobs:
           GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}
           GINKGO_NODE: ${{ matrix.ginkgo_node }}
           GINKGO_KEEP_GOING: "true"
-          GINKGO_FLAKE_ATTEMPTS: "2"
+          GINKGO_FLAKE_ATTEMPTS: ${{ inputs.ginkgo_flake_attempts }}
           DISCOVERY_PATH: discovery.json
           ASSIGNMENTS_PATH: assignments.json
           E2E_PREBUILT: "true"
