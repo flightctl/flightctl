@@ -28,6 +28,17 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
+      # The RPMs are compiled with the FIPS-validated Go toolset of the builder
+      # image, which cannot use the objects of the shared Go cache above. Its
+      # own cache is kept in a separate directory, so that it only has those.
+      - name: Restore RPM Go build cache
+        id: rpm-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build-rpm
+          key: ${{ runner.os }}-gobuild-rpm-${{ hashFiles('**/go.sum', 'hack/Containerfile.packit_builder') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-rpm-
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
       - name: Build RPMs
@@ -36,6 +47,13 @@ jobs:
           # These RPMs are only installed into test images of the same run.
           RPM_FAST_COMPRESSION: "true"
         run: |
+          export GOCACHE="${HOME}/.cache/go-build-rpm"
+          mkdir -p "${GOCACHE}"
+          # Go deletes objects that were not used for five days, at most once a
+          # day. The first go command would empty an older copy of this cache.
+          date +%s > "${GOCACHE}/trim.txt"
+          # Inside the mock chroot another user compiles and fills this cache.
+          chmod -R a+rwX "${GOCACHE}"
           make rpm
       - name: Upload RPM artifacts
         uses: actions/upload-artifact@v4
@@ -60,3 +78,11 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+      # Main only, for the same reason. The matrix entries share the key: all
+      # objects except the few cgo ones are the same for every mock root.
+      - name: Save RPM Go build cache
+        if: ${{ github.ref == 'refs/heads/main' && steps.rpm-build-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/go-build-rpm
+          key: ${{ steps.rpm-build-cache.outputs.cache-primary-key }}

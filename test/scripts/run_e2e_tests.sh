@@ -209,7 +209,9 @@ preload_package_mode_image() {
 # Run discovery and save to file
 run_discovery() {
     echo "Running test discovery..."
-    DISCOVER_CMD=("${GOBIN}/ginkgo" "run" "--dry-run" "--json-report" "${DISCOVERY_PATH}")
+    # Every suite is linked into its own binary, which takes longer than running
+    # it. Nobody debugs these dry-run binaries, so link them without debug info.
+    DISCOVER_CMD=("${GOBIN}/ginkgo" "run" "--dry-run" "--ldflags=-s -w" "--json-report" "${DISCOVERY_PATH}")
 
     if [[ -n "${GINKGO_FOCUS}" ]]; then
         DISCOVER_CMD+=("--focus" "${GINKGO_FOCUS}")

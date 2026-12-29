@@ -497,6 +497,25 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      # The shared Go cache above only has the objects of the CLI build. Compiling
+      # the dependencies of the e2e suites takes most of this job, and those only
+      # change with go.sum or the Go version.
+      - name: Restore e2e Go build cache
+        id: e2e-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gobuild-e2e-${{ hashFiles('**/go.sum', '.github/actions/setup-dependencies/action.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-e2e-
+
+      # Go deletes objects that were not used for five days, at most once a day.
+      # The first go command would empty an older copy, so mark it as trimmed.
+      - name: Keep the restored build cache
+        run: |
+          mkdir -p ~/.cache/go-build
+          date +%s > ~/.cache/go-build/trim.txt
+
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
 
@@ -556,6 +575,14 @@ jobs:
             --nodes ${{ matrix.ginkgo_total_nodes }} \
             --procs ${{ needs.select-e2e.outputs.label_filter == 'sanity' && 2 || 1 }} \
             --output ../../assignments.json
+
+      # Main only, like every other CI cache: PRs just restore this copy.
+      - name: Save e2e Go build cache
+        if: github.ref == 'refs/heads/main' && steps.e2e-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.e2e-build-cache.outputs.cache-primary-key }}
 
       - name: Upload discovery artifact
         uses: actions/upload-artifact@v4
