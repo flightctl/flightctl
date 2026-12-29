@@ -5,7 +5,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
-	"testing"
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -23,160 +22,168 @@ import (
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	"github.com/flightctl/flightctl/test/util/testdb"
+	. "github.com/onsi/ginkgo/v2"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	"k8s.io/utils/clock"
 )
 
-func TestReporterRegistersApprovesAndReports(t *testing.T) {
-	ctx := context.Background()
-	require.NoError(t, integrationstack.EnsureRunning(ctx))
-	server := reportertest.NewServer(t)
-	instanceStore := newInstanceStore(t, ctx)
+var _ = Describe("Instance reporter", func() {
+	It("TestReporterRegistersApprovesAndReports", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		server := reportertest.NewServer(t)
+		instanceStore := newInstanceStore(t, ctx)
 
-	bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
-	reporterUnderTest := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
-	stop := startReporter(t, reporterUnderTest)
-	defer stop()
+		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
+		reporterUnderTest := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		stop := startReporter(t, reporterUnderTest)
+		defer stop()
 
-	identity := waitForIdentity(t, ctx, instanceStore)
-	require.Eventually(t, func() bool {
-		return server.HasRegistration(identity.InstanceID.String())
-	}, 10*time.Second, 20*time.Millisecond)
+		identity := waitForIdentity(t, ctx, instanceStore)
+		require.Eventually(t, func() bool {
+			return server.HasRegistration(identity.InstanceID.String())
+		}, 10*time.Second, 20*time.Millisecond)
 
-	server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
-	require.Eventually(t, func() bool {
-		return len(server.Reports()) > 0
-	}, 10*time.Second, 20*time.Millisecond)
-	stop()
+		server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
+		require.Eventually(t, func() bool {
+			return len(server.Reports()) > 0
+		}, 10*time.Second, 20*time.Millisecond)
+		stop()
 
-	state, err := instanceStore.GetExportState(ctx)
-	require.NoError(t, err)
-	require.NotNil(t, state)
-	require.Equal(t, domain.ParentConnectionStateConnected, state.State)
-	require.NotNil(t, state.LastReportTime)
-	require.Empty(t, state.LastErrorReason)
-
-	// After approval the bootstrap material is no longer needed.
-	restarted := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), nil, nil, 50*time.Millisecond)
-	reportsBefore := len(server.Reports())
-	stopRestarted := startReporter(t, restarted)
-	defer stopRestarted()
-	require.Eventually(t, func() bool {
-		return len(server.Reports()) > reportsBefore
-	}, 10*time.Second, 20*time.Millisecond)
-	stopRestarted()
-
-	restartedIdentity, err := instanceStore.GetIdentity(ctx)
-	require.NoError(t, err)
-	require.Equal(t, identity.InstanceID, restartedIdentity.InstanceID)
-	require.Equal(t, identity.PrivateKey, restartedIdentity.PrivateKey)
-	require.Equal(t, identity.CSR, restartedIdentity.CSR)
-}
-
-func TestReporterBootstrapReplacementKeepsIdentity(t *testing.T) {
-	ctx := context.Background()
-	require.NoError(t, integrationstack.EnsureRunning(ctx))
-	server := reportertest.NewServer(t)
-	instanceStore := newInstanceStore(t, ctx)
-
-	firstCert, firstKey := server.NewClientCertificate(t, "bootstrap:first")
-	first := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), firstCert, firstKey, 50*time.Millisecond)
-	stopFirst := startReporter(t, first)
-	identity := waitForIdentity(t, ctx, instanceStore)
-	require.Eventually(t, func() bool {
-		return server.HasRegistration(identity.InstanceID.String())
-	}, 10*time.Second, 20*time.Millisecond)
-	stopFirst()
-
-	secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
-	second := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
-	stopSecond := startReporter(t, second)
-	defer stopSecond()
-	require.Eventually(t, func() bool {
-		return server.HasRegistration(identity.InstanceID.String())
-	}, 10*time.Second, 20*time.Millisecond)
-
-	server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
-	require.Eventually(t, func() bool {
-		return len(server.Reports()) > 0
-	}, 10*time.Second, 20*time.Millisecond)
-	stopSecond()
-
-	replacementIdentity, err := instanceStore.GetIdentity(ctx)
-	require.NoError(t, err)
-	require.Equal(t, identity.InstanceID, replacementIdentity.InstanceID)
-	require.Equal(t, identity.PrivateKey, replacementIdentity.PrivateKey)
-	require.Equal(t, identity.CSR, replacementIdentity.CSR)
-}
-
-func TestReporterEmptyDatabaseRegistersNewIdentity(t *testing.T) {
-	ctx := context.Background()
-	require.NoError(t, integrationstack.EnsureRunning(ctx))
-	server := reportertest.NewServer(t)
-
-	firstStore := newInstanceStore(t, ctx)
-	bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:first")
-	first := newIntegrationReporter(t, firstStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
-	stopFirst := startReporter(t, first)
-	firstIdentity := waitForIdentity(t, ctx, firstStore)
-	require.Eventually(t, func() bool {
-		return server.HasRegistration(firstIdentity.InstanceID.String())
-	}, 10*time.Second, 20*time.Millisecond)
-	stopFirst()
-
-	secondStore := newInstanceStore(t, ctx)
-	secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
-	second := newIntegrationReporter(t, secondStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
-	stopSecond := startReporter(t, second)
-	defer stopSecond()
-	secondIdentity := waitForIdentity(t, ctx, secondStore)
-	require.Eventually(t, func() bool {
-		return server.HasRegistration(secondIdentity.InstanceID.String())
-	}, 10*time.Second, 20*time.Millisecond)
-	stopSecond()
-
-	require.NotEqual(t, firstIdentity.InstanceID, secondIdentity.InstanceID)
-	require.True(t, server.HasRegistration(firstIdentity.InstanceID.String()), "the parent keeps the old instance registration")
-}
-
-func TestReporterUnreachableParentRecordsErrorAndKeepsRetrying(t *testing.T) {
-	ctx := context.Background()
-	require.NoError(t, integrationstack.EnsureRunning(ctx))
-	server := reportertest.NewServer(t)
-	instanceStore := newInstanceStore(t, ctx)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	unreachableURL := "https://" + listener.Addr().String()
-	require.NoError(t, listener.Close())
-
-	bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
-	reporterUnderTest := newIntegrationReporter(t, instanceStore, unreachableURL, server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- reporterUnderTest.Run(runCtx)
-	}()
-
-	require.Eventually(t, func() bool {
 		state, err := instanceStore.GetExportState(ctx)
-		return err == nil && state != nil && state.LastErrorReason != ""
-	}, 10*time.Second, 20*time.Millisecond)
+		require.NoError(t, err)
+		require.NotNil(t, state)
+		require.Equal(t, domain.ParentConnectionStateConnected, state.State)
+		require.NotNil(t, state.LastReportTime)
+		require.Empty(t, state.LastErrorReason)
 
-	select {
-	case err := <-done:
-		t.Fatalf("reporter stopped instead of retrying: %v", err)
-	default:
-	}
+		// After approval the bootstrap material is no longer needed.
+		restarted := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), nil, nil, 50*time.Millisecond)
+		reportsBefore := len(server.Reports())
+		stopRestarted := startReporter(t, restarted)
+		defer stopRestarted()
+		require.Eventually(t, func() bool {
+			return len(server.Reports()) > reportsBefore
+		}, 10*time.Second, 20*time.Millisecond)
+		stopRestarted()
 
-	cancel()
-	require.NoError(t, <-done)
-}
+		restartedIdentity, err := instanceStore.GetIdentity(ctx)
+		require.NoError(t, err)
+		require.Equal(t, identity.InstanceID, restartedIdentity.InstanceID)
+		require.Equal(t, identity.PrivateKey, restartedIdentity.PrivateKey)
+		require.Equal(t, identity.CSR, restartedIdentity.CSR)
+	})
 
-func newInstanceStore(t *testing.T, ctx context.Context) instancestore.Store {
+	It("TestReporterBootstrapReplacementKeepsIdentity", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		server := reportertest.NewServer(t)
+		instanceStore := newInstanceStore(t, ctx)
+
+		firstCert, firstKey := server.NewClientCertificate(t, "bootstrap:first")
+		first := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), firstCert, firstKey, 50*time.Millisecond)
+		stopFirst := startReporter(t, first)
+		identity := waitForIdentity(t, ctx, instanceStore)
+		require.Eventually(t, func() bool {
+			return server.HasRegistration(identity.InstanceID.String())
+		}, 10*time.Second, 20*time.Millisecond)
+		stopFirst()
+
+		secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
+		second := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
+		stopSecond := startReporter(t, second)
+		defer stopSecond()
+		require.Eventually(t, func() bool {
+			return server.HasRegistration(identity.InstanceID.String())
+		}, 10*time.Second, 20*time.Millisecond)
+
+		server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
+		require.Eventually(t, func() bool {
+			return len(server.Reports()) > 0
+		}, 10*time.Second, 20*time.Millisecond)
+		stopSecond()
+
+		replacementIdentity, err := instanceStore.GetIdentity(ctx)
+		require.NoError(t, err)
+		require.Equal(t, identity.InstanceID, replacementIdentity.InstanceID)
+		require.Equal(t, identity.PrivateKey, replacementIdentity.PrivateKey)
+		require.Equal(t, identity.CSR, replacementIdentity.CSR)
+	})
+
+	It("TestReporterEmptyDatabaseRegistersNewIdentity", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		server := reportertest.NewServer(t)
+
+		firstStore := newInstanceStore(t, ctx)
+		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:first")
+		first := newIntegrationReporter(t, firstStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		stopFirst := startReporter(t, first)
+		firstIdentity := waitForIdentity(t, ctx, firstStore)
+		require.Eventually(t, func() bool {
+			return server.HasRegistration(firstIdentity.InstanceID.String())
+		}, 10*time.Second, 20*time.Millisecond)
+		stopFirst()
+
+		secondStore := newInstanceStore(t, ctx)
+		secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
+		second := newIntegrationReporter(t, secondStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
+		stopSecond := startReporter(t, second)
+		defer stopSecond()
+		secondIdentity := waitForIdentity(t, ctx, secondStore)
+		require.Eventually(t, func() bool {
+			return server.HasRegistration(secondIdentity.InstanceID.String())
+		}, 10*time.Second, 20*time.Millisecond)
+		stopSecond()
+
+		require.NotEqual(t, firstIdentity.InstanceID, secondIdentity.InstanceID)
+		require.True(t, server.HasRegistration(firstIdentity.InstanceID.String()), "the parent keeps the old instance registration")
+	})
+
+	It("TestReporterUnreachableParentRecordsErrorAndKeepsRetrying", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		server := reportertest.NewServer(t)
+		instanceStore := newInstanceStore(t, ctx)
+
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		unreachableURL := "https://" + listener.Addr().String()
+		require.NoError(t, listener.Close())
+
+		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
+		reporterUnderTest := newIntegrationReporter(t, instanceStore, unreachableURL, server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- reporterUnderTest.Run(runCtx)
+		}()
+
+		require.Eventually(t, func() bool {
+			state, err := instanceStore.GetExportState(ctx)
+			return err == nil && state != nil && state.LastErrorReason != ""
+		}, 10*time.Second, 20*time.Millisecond)
+
+		select {
+		case err := <-done:
+			t.Fatalf("reporter stopped instead of retrying: %v", err)
+		default:
+		}
+
+		cancel()
+		require.NoError(t, <-done)
+	})
+
+})
+
+func newInstanceStore(t reportertest.TestHelper, ctx context.Context) instancestore.Store {
 	t.Helper()
 	log := flightlog.InitLogs()
 	cfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "instance_reporter_", store.InitDB)
@@ -189,7 +196,7 @@ func newInstanceStore(t *testing.T, ctx context.Context) instancestore.Store {
 	return instanceStore
 }
 
-func newIntegrationReporter(t *testing.T, instanceStore instancestore.Store, parentURL string, caBundle, bootstrapCert, bootstrapKey []byte, reportInterval time.Duration) *reporter.Reporter {
+func newIntegrationReporter(t reportertest.TestHelper, instanceStore instancestore.Store, parentURL string, caBundle, bootstrapCert, bootstrapKey []byte, reportInterval time.Duration) *reporter.Reporter {
 	t.Helper()
 	raw := config.InstanceReportingConfig{
 		Enabled:        true,
@@ -234,7 +241,7 @@ func newIntegrationReporter(t *testing.T, instanceStore instancestore.Store, par
 	return reporterUnderTest
 }
 
-func startReporter(t *testing.T, reporterUnderTest *reporter.Reporter) func() {
+func startReporter(t reportertest.TestHelper, reporterUnderTest *reporter.Reporter) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -252,7 +259,7 @@ func startReporter(t *testing.T, reporterUnderTest *reporter.Reporter) func() {
 	return stop
 }
 
-func waitForIdentity(t *testing.T, ctx context.Context, instanceStore instancestore.Store) *model.InstanceIdentity {
+func waitForIdentity(t reportertest.TestHelper, ctx context.Context, instanceStore instancestore.Store) *model.InstanceIdentity {
 	t.Helper()
 	var identity *model.InstanceIdentity
 	require.Eventually(t, func() bool {
