@@ -11,15 +11,32 @@ option go_package = "github.com/flightctl/flightctl/api/grpc/instance/v1;instanc
 service InstanceService {
   // Register creates a pending instance from a CSR.
   // Client certificate: the instance bootstrap certificate.
+  // Status codes: INVALID_ARGUMENT for an invalid request or CSR;
+  // UNAUTHENTICATED for a missing or invalid bootstrap certificate;
+  // ALREADY_EXISTS when the instance ID is registered with a different active
+  // CSR; UNIMPLEMENTED when the requested API version is not served.
+  // UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+  // retry with backoff.
   rpc Register(RegisterRequest) returns (RegisterResponse);
 
   // GetRegistration returns the approval state and, once approved, the signed
   // certificate. Client certificate: the instance bootstrap certificate.
+  // Status codes: UNAUTHENTICATED for a missing or invalid bootstrap
+  // certificate; NOT_FOUND when the instance has no registration;
+  // UNIMPLEMENTED when the requested API version is not served.
+  // UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+  // retry with backoff.
   rpc GetRegistration(GetRegistrationRequest) returns (GetRegistrationResponse);
 
   // InstanceChannel is the single child-initiated stream for reports,
   // acknowledgements, repair checks, renewal, and future commands.
   // Client certificate: the instance certificate. Metadata: flightctl-api-version.
+  // Status codes: INVALID_ARGUMENT for an invalid message;
+  // UNAUTHENTICATED for a missing or invalid instance certificate;
+  // PERMISSION_DENIED when the instance is not approved or its certificate or
+  // hello does not match the approved registration; UNIMPLEMENTED when the
+  // requested API version is not served. UNAVAILABLE and DEADLINE_EXCEEDED are
+  // transient failures that callers may retry with backoff.
   rpc InstanceChannel(stream InstanceChannelMessage) returns (stream InstanceChannelMessage);
 }
 

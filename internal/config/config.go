@@ -2186,8 +2186,16 @@ func (cfg *Config) sanitizeForLogging() *Config {
 		sanitized.DeltaGeneration.DefaultRepository.CaCrt = &redacted
 	}
 
-	if sanitized.InstanceReporting != nil && sanitized.InstanceReporting.BootstrapKey != "" {
-		sanitized.InstanceReporting.BootstrapKey = "[REDACTED]"
+	if sanitized.InstanceReporting != nil {
+		if sanitized.InstanceReporting.CABundle != "" {
+			sanitized.InstanceReporting.CABundle = "[REDACTED]"
+		}
+		if sanitized.InstanceReporting.BootstrapCertificate != "" {
+			sanitized.InstanceReporting.BootstrapCertificate = "[REDACTED]"
+		}
+		if sanitized.InstanceReporting.BootstrapKey != "" {
+			sanitized.InstanceReporting.BootstrapKey = "[REDACTED]"
+		}
 	}
 
 	return &sanitized

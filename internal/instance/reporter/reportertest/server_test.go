@@ -5,6 +5,8 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -122,9 +124,10 @@ func TestServerRejectsBootstrapCertificateForChannel(t *testing.T) {
 	client := instancev1.NewInstanceServiceClient(conn)
 	stream, err := client.InstanceChannel(ctx)
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
+	err = stream.Send(&instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: &instancev1.Hello{InstanceId: instanceID}},
-	}))
+	})
+	require.True(t, err == nil || errors.Is(err, io.EOF), "send hello: %v", err)
 	_, err = stream.Recv()
 	require.Error(t, err)
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
@@ -143,9 +146,10 @@ func TestServerRejectsUnregisteredInstanceCertificateForChannel(t *testing.T) {
 	client := instancev1.NewInstanceServiceClient(conn)
 	stream, err := client.InstanceChannel(ctx)
 	require.NoError(t, err)
-	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
+	err = stream.Send(&instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: &instancev1.Hello{InstanceId: uuid.NewString()}},
-	}))
+	})
+	require.True(t, err == nil || errors.Is(err, io.EOF), "send hello: %v", err)
 	_, err = stream.Recv()
 	require.Error(t, err)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))

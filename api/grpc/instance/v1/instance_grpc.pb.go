@@ -33,13 +33,30 @@ const (
 type InstanceServiceClient interface {
 	// Register creates a pending instance from a CSR.
 	// Client certificate: the instance bootstrap certificate.
+	// Status codes: INVALID_ARGUMENT for an invalid request or CSR;
+	// UNAUTHENTICATED for a missing or invalid bootstrap certificate;
+	// ALREADY_EXISTS when the instance ID is registered with a different active
+	// CSR; UNIMPLEMENTED when the requested API version is not served.
+	// UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+	// retry with backoff.
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	// GetRegistration returns the approval state and, once approved, the signed
 	// certificate. Client certificate: the instance bootstrap certificate.
+	// Status codes: UNAUTHENTICATED for a missing or invalid bootstrap
+	// certificate; NOT_FOUND when the instance has no registration;
+	// UNIMPLEMENTED when the requested API version is not served.
+	// UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+	// retry with backoff.
 	GetRegistration(ctx context.Context, in *GetRegistrationRequest, opts ...grpc.CallOption) (*GetRegistrationResponse, error)
 	// InstanceChannel is the single child-initiated stream for reports,
 	// acknowledgements, repair checks, renewal, and future commands.
 	// Client certificate: the instance certificate. Metadata: flightctl-api-version.
+	// Status codes: INVALID_ARGUMENT for an invalid message;
+	// UNAUTHENTICATED for a missing or invalid instance certificate;
+	// PERMISSION_DENIED when the instance is not approved or its certificate or
+	// hello does not match the approved registration; UNIMPLEMENTED when the
+	// requested API version is not served. UNAVAILABLE and DEADLINE_EXCEEDED are
+	// transient failures that callers may retry with backoff.
 	InstanceChannel(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[InstanceChannelMessage, InstanceChannelMessage], error)
 }
 
@@ -93,13 +110,30 @@ type InstanceService_InstanceChannelClient = grpc.BidiStreamingClient[InstanceCh
 type InstanceServiceServer interface {
 	// Register creates a pending instance from a CSR.
 	// Client certificate: the instance bootstrap certificate.
+	// Status codes: INVALID_ARGUMENT for an invalid request or CSR;
+	// UNAUTHENTICATED for a missing or invalid bootstrap certificate;
+	// ALREADY_EXISTS when the instance ID is registered with a different active
+	// CSR; UNIMPLEMENTED when the requested API version is not served.
+	// UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+	// retry with backoff.
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	// GetRegistration returns the approval state and, once approved, the signed
 	// certificate. Client certificate: the instance bootstrap certificate.
+	// Status codes: UNAUTHENTICATED for a missing or invalid bootstrap
+	// certificate; NOT_FOUND when the instance has no registration;
+	// UNIMPLEMENTED when the requested API version is not served.
+	// UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+	// retry with backoff.
 	GetRegistration(context.Context, *GetRegistrationRequest) (*GetRegistrationResponse, error)
 	// InstanceChannel is the single child-initiated stream for reports,
 	// acknowledgements, repair checks, renewal, and future commands.
 	// Client certificate: the instance certificate. Metadata: flightctl-api-version.
+	// Status codes: INVALID_ARGUMENT for an invalid message;
+	// UNAUTHENTICATED for a missing or invalid instance certificate;
+	// PERMISSION_DENIED when the instance is not approved or its certificate or
+	// hello does not match the approved registration; UNIMPLEMENTED when the
+	// requested API version is not served. UNAVAILABLE and DEADLINE_EXCEEDED are
+	// transient failures that callers may retry with backoff.
 	InstanceChannel(grpc.BidiStreamingServer[InstanceChannelMessage, InstanceChannelMessage]) error
 	mustEmbedUnimplementedInstanceServiceServer()
 }

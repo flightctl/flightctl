@@ -237,15 +237,25 @@ func TestInstanceReportingConfigLoadBootstrapCertificate(t *testing.T) {
 	})
 }
 
-func TestConfig_String_RedactsInstanceReportingBootstrapKey(t *testing.T) {
-	const secret = "instance-bootstrap-key-secret"
+func TestConfig_String_RedactsInstanceReportingSecrets(t *testing.T) {
+	const bootstrapKey = "instance-bootstrap-key-secret"
+	const bootstrapCertificate = "-----BEGIN CERTIFICATE-----\nbootstrap-certificate-secret\n-----END CERTIFICATE-----"
+	const caBundle = "-----BEGIN CERTIFICATE-----\nca-bundle-secret\n-----END CERTIFICATE-----"
 	cfg := &Config{
 		InstanceReporting: &InstanceReportingConfig{
-			BootstrapKey: api.SecureString(secret),
+			CABundle:             caBundle,
+			BootstrapCertificate: bootstrapCertificate,
+			BootstrapKey:         api.SecureString(bootstrapKey),
 		},
 	}
 
 	result := cfg.String()
-	require.NotContains(t, result, secret)
+	require.NotContains(t, result, bootstrapKey)
+	require.NotContains(t, result, bootstrapCertificate)
+	require.NotContains(t, result, caBundle)
 	require.Contains(t, result, "[REDACTED]")
+
+	require.Equal(t, caBundle, cfg.InstanceReporting.CABundle)
+	require.Equal(t, bootstrapCertificate, cfg.InstanceReporting.BootstrapCertificate)
+	require.Equal(t, bootstrapKey, cfg.InstanceReporting.BootstrapKey.Value())
 }

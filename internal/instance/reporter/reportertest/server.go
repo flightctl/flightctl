@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -37,6 +38,7 @@ type Server struct {
 	listener          net.Listener
 	grpcServer        *grpc.Server
 	served            chan struct{}
+	serveErr          chan error
 	caCert            *x509.Certificate
 	caKey             *ecdsa.PrivateKey
 	caPEM             []byte
@@ -94,6 +96,7 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 		t:             t,
 		listener:      listener,
 		served:        make(chan struct{}),
+		serveErr:      make(chan error, 1),
 		caCert:        caCert,
 		caKey:         caKey,
 		caPEM:         caPEM,
@@ -109,13 +112,16 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 
 	go func() {
 		defer close(s.served)
-		_ = s.grpcServer.Serve(listener)
+		s.serveErr <- s.grpcServer.Serve(listener)
 	}()
 
 	t.Cleanup(func() {
 		s.grpcServer.Stop()
 		select {
 		case <-s.served:
+			if err := <-s.serveErr; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				t.Errorf("test instance server failed: %v", err)
+			}
 		case <-time.After(10 * time.Second):
 			t.Error("test instance server did not stop")
 		}
@@ -329,6 +335,7 @@ func (s *Server) checkVersion(ctx context.Context) error {
 		SupportedVersions: append([]string(nil), s.supportedVersions...),
 	}))
 	if err != nil {
+		// The plain status is the intended fallback when details cannot be attached.
 		return st.Err()
 	}
 	return withDetails.Err()
