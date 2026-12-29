@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -189,8 +190,13 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 			p.sharedDiskError = fmt.Errorf("failed to close temporary shared base disk: %w", err)
 			return
 		}
-		// Best-effort cleanup; the file is renamed on success.
-		defer func() { _ = os.Remove(tmpPath) }()
+		// Best-effort cleanup; the file is renamed on success. Report a
+		// cleanup failure without hiding the copy error.
+		defer func() {
+			if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("⚠️ [VMPool] Worker %d: failed to remove temporary shared base disk %s: %v\n", workerID, tmpPath, err)
+			}
+		}()
 
 		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec
 		if output, err := cmd.CombinedOutput(); err != nil {
