@@ -45,5 +45,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	return []byte("false")
 }, func(data []byte) {
 	hasRealTPM = string(data) == "true"
+	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 })

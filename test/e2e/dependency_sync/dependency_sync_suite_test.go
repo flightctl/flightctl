@@ -75,6 +75,8 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	return []byte(originalConfigYAML)
 }, func(data []byte) {
 	originalConfigYAML = string(data)
+	// The function above runs in the first process only; every process needs providers.
+	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
 	e2e.SetupWorkerHarnessOrAbort()
 })
 

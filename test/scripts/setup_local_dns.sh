@@ -69,8 +69,9 @@ if ! sudo kill -0 "${COREDNS_PID}" 2>/dev/null; then
 fi
 
 # 6. Point /etc/resolv.conf at the host CoreDNS (127.0.0.1)
-sudo rm -f /etc/resolv.conf
-echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+#    in one step, because other setup may be downloading at the same time.
+echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf.new
+sudo mv -f /etc/resolv.conf.new /etc/resolv.conf
 
 # 7. Spot-check: verify nip.io resolves via the host CoreDNS
 getent hosts "api.${IP}.nip.io" || { echo "ERROR: api.${IP}.nip.io did not resolve" >&2; exit 1; }
