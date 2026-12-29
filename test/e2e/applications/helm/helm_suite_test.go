@@ -31,12 +31,6 @@ var _ = BeforeSuite(func() {
 	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
 	auxSvcs = auxFuture.Wait()
 	Expect(err).ToNot(HaveOccurred())
-
-	// Prepare the microshift precondition once per shard. The OS update is not
-	// what these tests assert, so doing it per test would just repeat it.
-	workerID := GinkgoParallelProcess()
-	harness := e2e.GetWorkerHarness()
-	Expect(ensureMicroshiftSnapshot(harness, workerID)).To(Succeed())
 })
 
 // microshiftSnapshot is stable for a CI run/shard (E2E_VM_MEMORY_NAMESPACE)
@@ -62,7 +56,7 @@ var microshiftSnapshot = func() string {
 
 // ensureMicroshiftSnapshot prepares a VM snapshot with the microshift OS image
 // already booted. The OS update is a precondition for the helm tests, not the
-// behavior under test, so it is done once per suite instead of once per test.
+// behavior under test, so it is done once per VM instead of once per test.
 func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 	if _, err := harness.GetVMFromPool(workerID); err != nil {
 		return err
@@ -146,6 +140,11 @@ var _ = BeforeEach(func() {
 	snapshot := microshiftSnapshot
 	if CurrentSpecReport().LeafNodeText == "should validate helm application error handling across multiple failure scenarios" {
 		snapshot = "pristine"
+	}
+	if snapshot == microshiftSnapshot {
+		// Not in BeforeSuite: that runs in every process, also in those that get
+		// none of the specs, and two booting microshift VMs slow each other down.
+		Expect(ensureMicroshiftSnapshot(harness, workerID)).To(Succeed())
 	}
 	err := harness.SetupVMFromSnapshotAndStartAgent(workerID, snapshot)
 	Expect(err).ToNot(HaveOccurred())
