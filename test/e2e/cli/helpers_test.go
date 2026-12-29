@@ -25,6 +25,26 @@ func deleteEnrollmentPolicyViaCLI(harness *e2e.Harness, policyName string) {
 	}
 }
 
+// waitForPolicyEvaluation waits until the service has recorded the first policy
+// evaluation of a pending enrollment request. The evaluation runs in the
+// background and updates the request, so a decision or a replacement submitted
+// before it completes can correctly fail with a conflict. Do not use it for
+// requests with an unfinished TPM challenge, which are not evaluated yet.
+func waitForPolicyEvaluation(harness *e2e.Harness, name string) error {
+	_, err := harness.WaitForEnrollmentRequestCondition(
+		name,
+		api.ConditionTypeEnrollmentRequestAutoApprovalPending,
+		api.ConditionStatusTrue,
+		"",
+		TIMEOUT,
+		POLLING,
+	)
+	if err != nil {
+		return fmt.Errorf("waiting for policy evaluation of enrollment request %s: %w", name, err)
+	}
+	return nil
+}
+
 // CreateTestERAndWriteToTempFile returns a minimal, valid EnrollmentRequest resource for use in tests.
 func CreateTestERAndWriteToTempFile() (string, error) {
 	er, err := CreateTestER()
