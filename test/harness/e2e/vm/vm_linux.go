@@ -758,12 +758,38 @@ func (v *VMInLibvirt) snapshotMemoryPath(name string) string {
 	return filepath.Join(filepath.Dir(v.TestVM.MemoryFilePath), filename)
 }
 
+// tmpfsMemoryDir returns the per-run tmpfs directory when it has room for
+// another memory image and is writable, or false to use the disk path.
+func (v *VMInLibvirt) tmpfsMemoryDir() (string, bool) {
+	dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR"))
+	if dir == "" {
+		return "", false
+	}
+	dir = filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+	if !hasMemoryFileRoom(dir, v.TestVM.MemoryMiB) {
+		return "", false
+	}
+	probe, err := os.CreateTemp(dir, ".write-probe-")
+	if err != nil {
+		return "", false
+	}
+	name := probe.Name()
+	if err := probe.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", false
+	}
+	if err := os.Remove(name); err != nil {
+		return "", false
+	}
+	return dir, true
+}
+
 // memoryImagePathLock serializes the tmpfs admission check with the snapshot
 // write. Without it, two processes can both see room for their image and then
 // overrun tmpfs when both writes land.
 func (v *VMInLibvirt) memoryImagePathLock() string {
-	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
-		return filepath.Join(dir, memoryNamespace(v.TestVM.TestDir), ".memory-image.lock")
+	if dir, ok := v.tmpfsMemoryDir(); ok {
+		return filepath.Join(dir, ".memory-image.lock")
 	}
 	return filepath.Join(v.TestVM.TestDir, ".memory-image.lock")
 }
@@ -784,17 +810,22 @@ func withMemoryImageLock(path string, fn func() error) error {
 	return fn()
 }
 
-// snapshotMemoryPathAtWrite re-checks tmpfs room while the caller holds the
-// memory image lock. The path chosen at VM creation may no longer fit after
-// another process wrote its image.
+// snapshotMemoryPathAtWrite re-checks tmpfs room and writability while the
+// caller holds the memory image lock. The path chosen at VM creation may no
+// longer fit after another process wrote its image.
 func (v *VMInLibvirt) snapshotMemoryPathAtWrite(name string) string {
 	path := v.snapshotMemoryPath(name)
-	dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR"))
-	if dir == "" {
+	nominalTmpfs := ""
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		nominalTmpfs = filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
+	}
+	if dir, ok := v.tmpfsMemoryDir(); ok {
+		if nominalTmpfs != "" && filepath.Dir(path) == nominalTmpfs {
+			return filepath.Join(dir, filepath.Base(path))
+		}
 		return path
 	}
-	tmpfsDir := filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))
-	if filepath.Dir(path) == tmpfsDir && !hasMemoryFileRoom(tmpfsDir, v.TestVM.MemoryMiB) {
+	if nominalTmpfs != "" && filepath.Dir(path) == nominalTmpfs {
 		return filepath.Join(v.TestVM.TestDir, filepath.Base(path))
 	}
 	return path

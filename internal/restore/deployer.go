@@ -1307,7 +1307,7 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 		}
 	}
 
-	g := &errgroup.Group{}
+	g, gctx := errgroup.WithContext(ctx)
 	for _, dep := range defaultDeploymentRegistry {
 		g.Go(func() (retErr error) {
 			defer func() {
@@ -1319,13 +1319,13 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 			k.log.Infof("Waiting for deployment %q to reach zero replicas", dep.Name)
 			deadline := time.Now().Add(stopWaitTimeout)
 			for {
-				if err := ctx.Err(); err != nil {
+				if err := gctx.Err(); err != nil {
 					return fmt.Errorf("context cancelled waiting for deployment %q to scale down: %w", dep.Name, err)
 				}
 				if time.Now().After(deadline) {
 					return fmt.Errorf("timed out after %s waiting for deployment %q to reach zero replicas", stopWaitTimeout, dep.Name)
 				}
-				current, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
+				current, err := clientset.AppsV1().Deployments(ns).Get(gctx, dep.Name, metav1.GetOptions{})
 				if err != nil {
 					return fmt.Errorf("failed to poll deployment %q status: %w", dep.Name, err)
 				}
@@ -1333,7 +1333,11 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 					break
 				}
 				k.log.Debugf("Deployment %q still has %d replica(s), waiting...", dep.Name, current.Status.Replicas)
-				time.Sleep(stopWaitInterval)
+				select {
+				case <-time.After(stopWaitInterval):
+				case <-gctx.Done():
+					return fmt.Errorf("context cancelled waiting for deployment %q to scale down: %w", dep.Name, gctx.Err())
+				}
 			}
 			k.log.Infof("Deployment %q scaled to zero", dep.Name)
 			return nil
