@@ -534,6 +534,7 @@ jobs:
           GINKGO_LABEL_FILTER: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
           DISCOVERY_ONLY: "true"
           DISCOVERY_PATH: discovery.json
+          DISCOVERY_KEEP_BINARIES: "true"
         run: |
           mkdir -p reports
           test/scripts/run_e2e_tests.sh reports ./test/e2e/...
@@ -575,6 +576,19 @@ jobs:
             --nodes ${{ matrix.ginkgo_total_nodes }} \
             --procs ${{ needs.select-e2e.outputs.label_filter == 'sanity' && 2 || 1 }} \
             --output ../../assignments.json
+
+      # The shards run these binaries instead of compiling the suites again.
+      - name: Pack test binaries
+        run: test/scripts/e2e_binaries.sh pack discovery.json assignments.json e2e-binaries
+
+      - name: Upload test binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-binaries-${{ steps.compute-hash.outputs.hash }}-${{ needs.compute-tag.outputs.tag }}
+          path: e2e-binaries
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
       # Main only, like every other CI cache: PRs just restore this copy.
       - name: Save e2e Go build cache

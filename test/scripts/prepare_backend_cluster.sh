@@ -46,6 +46,8 @@ cli_pids=()
 for cli in flightctl flightctl-restore flightctl-backup flightctl-migrate; do
     fetch_cli "${cli}" & cli_pids+=("$!")
 done
+# The tests build the simulator themselves when it is missing.
+fetch "devicesimulator" & cli_pids+=("$!")
 kind create cluster --config "${kind_config}"
 
 phase "Cluster created"
@@ -63,5 +65,7 @@ wait "${dns_pid}"
 for pid in "${cli_pids[@]}"; do
     wait "${pid}"
 done
+chmod +x artifacts/devicesimulator
+mv artifacts/devicesimulator bin/devicesimulator
 wait "${pull_pid}" || echo "::warning::Could not pull all external images ahead of the deployment"
 phase "Cluster is ready for the deployment"

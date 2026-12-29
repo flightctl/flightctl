@@ -50,17 +50,23 @@ GINKGO_FLAKE_ATTEMPTS=${GINKGO_FLAKE_ATTEMPTS:-0}
 # sees the test process, not the deployed services, and compiling every suite
 # with --race costs several minutes per shard. Unit tests already run with race.
 GINKGO_RACE=${GINKGO_RACE:-false}
+# Use the binaries that e2e_binaries.sh unpacked instead of compiling the suites.
+E2E_PREBUILT=${E2E_PREBUILT:-false}
 # Suite directories derived from this node's assignment. Empty means "use
 # GO_E2E_DIRS" (single-node/local runs).
 NODE_SUITE_DIRS=()
 FOCUS_FLAG=""
 
 
-go install github.com/onsi/ginkgo/v2/ginkgo
+if [[ "${E2E_PREBUILT}" == "true" ]]; then
+    GOBIN="${PWD}/bin"
+else
+    go install github.com/onsi/ginkgo/v2/ginkgo
 
-GOBIN=$(go env GOBIN)
-if [ -z "$GOBIN" ]; then
-    GOBIN=$(go env GOPATH)/bin
+    GOBIN=$(go env GOBIN)
+    if [ -z "$GOBIN" ]; then
+        GOBIN=$(go env GOPATH)/bin
+    fi
 fi
 
 should_preload_package_mode_image() {
@@ -209,9 +215,7 @@ preload_package_mode_image() {
 # Run discovery and save to file
 run_discovery() {
     echo "Running test discovery..."
-    # Every suite is linked into its own binary, which takes longer than running
-    # it. Nobody debugs these dry-run binaries, so link them without debug info.
-    DISCOVER_CMD=("${GOBIN}/ginkgo" "run" "--dry-run" "--ldflags=-s -w" "--json-report" "${DISCOVERY_PATH}")
+    DISCOVER_CMD=("${GOBIN}/ginkgo" "run" "--dry-run" "--json-report" "${DISCOVERY_PATH}")
 
     if [[ -n "${GINKGO_FOCUS}" ]]; then
         DISCOVER_CMD+=("--focus" "${GINKGO_FOCUS}")
@@ -221,7 +225,16 @@ run_discovery() {
         DISCOVER_CMD+=("--label-filter" "${GINKGO_LABEL_FILTER}")
     fi
 
-    DISCOVER_CMD+=("${GO_E2E_DIRS[@]}")
+    if [[ "${DISCOVERY_KEEP_BINARIES:-false}" == "true" ]]; then
+        # Leave the binaries next to their suites, for e2e_binaries.sh to pack.
+        # Without debug info they are smaller and link faster; stack traces do
+        # not need it.
+        "${GOBIN}/ginkgo" build "--ldflags=-s -w" "${GO_E2E_DIRS[@]}"
+        mapfile -t suite_binaries < <(find test/e2e -name '*.test' -type f | LC_ALL=C sort)
+        DISCOVER_CMD+=("${suite_binaries[@]}")
+    else
+        DISCOVER_CMD+=("${GO_E2E_DIRS[@]}")
+    fi
 
     # Run discovery - fail if ginkgo fails (compilation errors, etc.)
     if ! "${DISCOVER_CMD[@]}"; then
@@ -482,7 +495,14 @@ fi
 # Add the test directories last. In sharded CI runs this is only the suites
 # that contain assigned specs; otherwise it is the caller-provided list.
 if [[ ${#NODE_SUITE_DIRS[@]} -gt 0 ]]; then
-    CMD+=("${NODE_SUITE_DIRS[@]}")
+    for suite_dir in "${NODE_SUITE_DIRS[@]}"; do
+        suite_binary="${suite_dir}/${suite_dir##*/}.test"
+        if [[ "${E2E_PREBUILT}" == "true" && -x "${suite_binary}" ]]; then
+            CMD+=("${suite_binary}")
+        else
+            CMD+=("${suite_dir}")
+        fi
+    done
 else
     CMD+=("${GO_E2E_DIRS[@]}")
 fi

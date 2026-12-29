@@ -3,11 +3,15 @@
 #
 # Usage: background_step.sh start <name> <command> [args...]
 #        background_step.sh wait <name>
+#        background_step.sh finished <name>
+#        background_step.sh stop <name>
 #
-# "wait" prints the output of the command and exits with its status.
+# "wait" prints the output of the command and exits with its status. "finished"
+# succeeds when the command ended, with any status. "stop" ends a command that
+# still runs, and does nothing otherwise.
 set -euo pipefail
 
-action="${1:?start or wait is required}"
+action="${1:?action is required}"
 name="${2:?name is required}"
 shift 2
 
@@ -57,6 +61,14 @@ wait)
         exit 1
     fi
     exit "$(<"${status}")"
+    ;;
+finished)
+    [[ -f "${status}" ]]
+    ;;
+stop)
+    if [[ -f "${pid}" && ! -f "${status}" ]]; then
+        kill -TERM -- "-$(<"${pid}")" 2>/dev/null || true
+    fi
     ;;
 *)
     echo "Unknown action: ${action}" >&2
