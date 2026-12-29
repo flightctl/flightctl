@@ -19,7 +19,10 @@ kubectl patch configmap coredns -n kube-system --type=merge \
 
 # 2. Restart in-cluster CoreDNS so it loads the new config
 kubectl rollout restart deploy/coredns -n kube-system
-kubectl rollout status deploy/coredns -n kube-system --timeout=60s
+# A loaded runner can take well over a minute to roll the two CoreDNS pods.
+# The rollout returns as soon as it is ready, so a generous timeout only
+# affects the failure case.
+kubectl rollout status deploy/coredns -n kube-system --timeout=180s
 
 # 3. Download the standalone CoreDNS binary for the host
 COREDNS_VERSION="1.14.7"
