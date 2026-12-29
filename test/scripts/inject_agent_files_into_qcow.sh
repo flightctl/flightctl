@@ -147,7 +147,8 @@ find_linux_partition() {
   echo "$best"
 }
 
-# Pick a partition with a Linux fs, prefer the largest
+# Pick a partition with a Linux fs, prefer the largest. These are
+# best-effort; the partition scan below retries until devices settle.
 sudo udevadm settle || true
 sudo partprobe "$NBD_DEV" >/dev/null 2>&1 || true
 sudo partx -u "$NBD_DEV"   >/dev/null 2>&1 || true

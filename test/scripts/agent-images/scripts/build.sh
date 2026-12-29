@@ -227,6 +227,7 @@ echo "  Variants to build: ${variants_list:-none}"
 
     build_context_hash > "${ROOT_DIR}/bin/.build-context.hash"
     if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+      # Best-effort ownership fix for rootless builds.
       chown "${SUDO_UID}:${SUDO_GID}" "${ROOT_DIR}/bin/.build-context.hash" || true
     fi
 
