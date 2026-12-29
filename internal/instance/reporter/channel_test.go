@@ -165,8 +165,16 @@ func TestRunSendsHeartbeatsAndMarksConnected(t *testing.T) {
 		return state != nil && state.State == domain.ParentConnectionStateConnected && state.LastReportTime != nil
 	}, 2*time.Second, time.Millisecond)
 
-	fakeClock.Step(20 * time.Millisecond)
-	secondReport := nextChannelMessage(t, stream.sent)
+	var secondReport *instancev1.InstanceChannelMessage
+	require.Eventually(t, func() bool {
+		fakeClock.Step(20 * time.Millisecond)
+		select {
+		case secondReport = <-stream.sent:
+			return true
+		default:
+			return false
+		}
+	}, 2*time.Second, time.Millisecond)
 	require.NotNil(t, secondReport.GetReport())
 	require.NotEqual(t, report.GetReport().GetReportId(), secondReport.GetReport().GetReportId())
 
