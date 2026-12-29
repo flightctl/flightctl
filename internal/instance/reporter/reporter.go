@@ -283,8 +283,9 @@ func (r *Reporter) WaitForApproval(ctx context.Context) (*instancev1.GetRegistra
 				attempt = 0
 				continue
 			case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Aborted, codes.FailedPrecondition:
-				// recordRPCError persists the failure; retry the original error.
-				r.recordRPCError(ctx, err)
+				if recordErr := r.recordRPCError(ctx, err); recordErr != nil {
+					r.deps.Log.WithError(recordErr).Debug("Recorded transient registration RPC failure; retrying")
+				}
 				continue
 			default:
 				return nil, r.recordRPCError(ctx, err)
