@@ -441,10 +441,15 @@ jobs:
     with:
       root: ${{ matrix.root }}
 
+  # Intentionally does NOT need build-rpms: most of the base image does not
+  # contain the RPMs. The job builds that part first and then waits for them.
   build-agent-images-unified:
-    needs: [compute-tag, build-rpms, select-e2e]
+    needs: [compute-tag, reuse-e2e, select-e2e]
     if: |
+      !cancelled() &&
+      needs.compute-tag.result == 'success' &&
       needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     strategy:
       matrix:
@@ -458,6 +463,7 @@ jobs:
       rpm_suffix: ${{ matrix.rpm_suffix }}
       os_id: ${{ matrix.os_id }}
       tag: ${{ needs.compute-tag.outputs.tag }}
+      start_before_rpms: true
     secrets: inherit
 
   discover-e2e-tests:
@@ -548,6 +554,7 @@ jobs:
             --discovery ../../discovery.json \
             --timings test-timings.json \
             --nodes ${{ matrix.ginkgo_total_nodes }} \
+            --procs ${{ needs.select-e2e.outputs.label_filter == 'sanity' && 2 || 1 }} \
             --output ../../assignments.json
 
       - name: Upload discovery artifact

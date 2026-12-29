@@ -141,17 +141,22 @@ func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 	return lastErr
 }
 
-// UploadImages uploads all image bundles to the registry.
-func (s *Services) UploadImages(ctx context.Context) error {
+// UploadImages uploads all image bundles to the registry. It reports false when
+// there were no bundles to upload.
+func (s *Services) UploadImages(ctx context.Context) (bool, error) {
 	projectRoot, err := getProjectRoot()
 	if err != nil {
-		return fmt.Errorf("failed to get project root: %w", err)
+		return false, fmt.Errorf("failed to get project root: %w", err)
 	}
+	return s.uploadBundles(ctx, projectRoot)
+}
+
+func (s *Services) uploadBundles(ctx context.Context, projectRoot string) (bool, error) {
 	bundles := s.findImageBundles(projectRoot)
 	if len(bundles) == 0 {
 		logrus.Warnf("No image bundles found (bin/agent-artifacts/%s or bin/%s) - skipping image upload",
 			agentBundlePattern, appBundleName)
-		return nil
+		return false, nil
 	}
 	// Each bundle is a .tar file (agent-images-bundle-*.tar and/or app-images-bundle.tar) containing many images.
 	logrus.Infof("Uploading %d bundle file(s) to registry %s (each bundle can contain many images)",
@@ -159,11 +164,11 @@ func (s *Services) UploadImages(ctx context.Context) error {
 	for _, bundle := range bundles {
 		logrus.Infof("Uploading bundle: %s", filepath.Base(bundle))
 		if err := s.uploadBundle(ctx, bundle); err != nil {
-			return fmt.Errorf("failed to upload bundle %s: %w", bundle, err)
+			return false, fmt.Errorf("failed to upload bundle %s: %w", bundle, err)
 		}
 	}
 	logrus.Info("Image bundle upload completed")
-	return nil
+	return true, nil
 }
 
 func (s *Services) findImageBundles(projectRoot string) []string {

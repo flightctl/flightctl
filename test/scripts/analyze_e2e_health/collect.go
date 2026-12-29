@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flightctl/flightctl/test/scripts/pkg/e2etestutils"
 	"github.com/google/go-github/v72/github"
 )
 
@@ -304,6 +305,7 @@ func parseJUnitFile(path string) ([]junitResult, error) {
 		return nil, fmt.Errorf("parse xml: %w", err)
 	}
 	var results []junitResult
+	var overheads e2etestutils.SuiteOverheads
 	for _, suite := range suites.TestSuites {
 		// Determine suite name: prefer the suite-level name attr; fall back to
 		// classname of the first testcase (Ginkgo sets classname = suite description).
@@ -313,32 +315,18 @@ func parseJUnitFile(path string) ([]junitResult, error) {
 		}
 
 		for _, tc := range suite.TestCases {
-			// [BeforeSuite] carries per-suite setup overhead used by the LPT simulator.
-			// Store it with the "__suite__:SuiteName" key so computeTimings picks it up.
-			if tc.Name == "[BeforeSuite]" {
-				name := tc.ClassName
-				if name == "" {
-					name = suiteName
-				}
-				if name != "" && tc.Time > 0 {
-					results = append(results, junitResult{
-						SpecName:    suiteOverheadPrefix + name,
-						Suite:       name,
-						Passed:      true,
-						DurationSec: tc.Time,
-					})
-				}
+			// Use classname as the suite identifier (matches compute_test_assignments).
+			suite := tc.ClassName
+			if suite == "" {
+				suite = suiteName
+			}
+			if overheads.Add(tc.Name, suite, tc.Time) {
 				continue
 			}
 
 			specName := junitSpecName(tc.Name)
 			if specName == "" {
 				continue
-			}
-			// Use classname as the suite identifier (matches compute_test_assignments).
-			suite := tc.ClassName
-			if suite == "" {
-				suite = suiteName
 			}
 			r := junitResult{
 				SpecName:    specName,
@@ -357,6 +345,16 @@ func parseJUnitFile(path string) ([]junitResult, error) {
 			}
 			results = append(results, r)
 		}
+	}
+	// Store suite setup and teardown under the "__suite__:SuiteName" key so that
+	// computeTimings feeds them to the LPT simulator.
+	for suite, seconds := range overheads.Totals() {
+		results = append(results, junitResult{
+			SpecName:    suiteOverheadPrefix + suite,
+			Suite:       suite,
+			Passed:      true,
+			DurationSec: seconds,
+		})
 	}
 	return results, nil
 }

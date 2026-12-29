@@ -491,6 +491,7 @@ run_build_in_container() {
     -e GOCACHE="${container_gocache}" \
     -e GITHUB_ACTIONS \
     -e MOCK_CLEANUP \
+    -e RPM_FAST_COMPRESSION \
     -e SOURCE_GIT_TAG \
     -e SOURCE_GIT_TREE_STATE \
     -e SOURCE_GIT_COMMIT \

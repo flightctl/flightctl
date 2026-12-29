@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -21,6 +22,7 @@ type SpecReport struct {
 	LeafNodeText                string         `json:"LeafNodeText"`
 	ContainerHierarchyTexts     []string       `json:"ContainerHierarchyTexts"`
 	ContainerHierarchyLocations []CodeLocation `json:"ContainerHierarchyLocations"`
+	LeafNodeLocation            CodeLocation   `json:"LeafNodeLocation"`
 	IsInOrderedContainer        bool           `json:"IsInOrderedContainer"`
 	State                       string         `json:"State"`
 }
@@ -69,6 +71,8 @@ func LoadDiscovery(path string) ([]SpecInfo, error) {
 			if isOrderedSpec(sr, sourceCache) {
 				spec.OrderedGroup = suite.SuiteDescription
 			}
+			spec.OrderedContainer = orderedContainer(sr, sourceCache)
+			spec.Serial = isSerialSpec(sr, sourceCache)
 			specs = append(specs, spec)
 		}
 	}
@@ -87,29 +91,74 @@ func isOrderedSpec(sr SpecReport, sourceCache map[string][]string) bool {
 	return sourceLocationContainsOrdered(location, sourceCache)
 }
 
-func sourceLocationContainsOrdered(location CodeLocation, sourceCache map[string][]string) bool {
-	if location.FileName == "" || location.LineNumber < 1 {
-		return false
+// orderedContainer identifies the outermost Ordered container around a spec, or
+// returns "" when there is none.
+func orderedContainer(sr SpecReport, sourceCache map[string][]string) string {
+	for _, location := range sr.ContainerHierarchyLocations {
+		if declarationContains(location, "Ordered", sourceCache) {
+			return fmt.Sprintf("%s:%d", location.FileName, location.LineNumber)
+		}
 	}
-	lines, ok := sourceCache[location.FileName]
-	if !ok {
-		data, err := os.ReadFile(location.FileName)
-		if err != nil {
-			sourceCache[location.FileName] = nil
+	return ""
+}
+
+// isSerialSpec reports whether the spec or one of its containers is decorated
+// with Serial. Ginkgo's JSON report leaves the decorator out, so it is read from
+// the source.
+func isSerialSpec(sr SpecReport, sourceCache map[string][]string) bool {
+	if declarationContains(sr.LeafNodeLocation, "Serial", sourceCache) {
+		return true
+	}
+	for _, location := range sr.ContainerHierarchyLocations {
+		if declarationContains(location, "Serial", sourceCache) {
+			return true
+		}
+	}
+	return false
+}
+
+// declarationContains reports whether the node declared at location carries the
+// decorator. It reads up to the start of the node's body.
+func declarationContains(location CodeLocation, decorator string, sourceCache map[string][]string) bool {
+	lines := sourceLines(location, sourceCache)
+	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(decorator) + `\b`)
+	for _, line := range lines[:min(10, len(lines))] {
+		declaration, _, body := strings.Cut(line, "func(")
+		if pattern.MatchString(declaration) {
+			return true
+		}
+		if body {
 			return false
 		}
-		lines = strings.Split(string(data), "\n")
-		sourceCache[location.FileName] = lines
 	}
-	if len(lines) == 0 || location.LineNumber > len(lines) {
-		return false
-	}
-	start := location.LineNumber - 1
-	end := min(start+5, len(lines))
-	for _, line := range lines[start:end] {
+	return false
+}
+
+func sourceLocationContainsOrdered(location CodeLocation, sourceCache map[string][]string) bool {
+	lines := sourceLines(location, sourceCache)
+	for _, line := range lines[:min(5, len(lines))] {
 		if strings.Contains(line, "Ordered") {
 			return true
 		}
 	}
 	return false
+}
+
+// sourceLines returns the lines of the file from location onwards, or nil when
+// the source is not available.
+func sourceLines(location CodeLocation, sourceCache map[string][]string) []string {
+	if location.FileName == "" || location.LineNumber < 1 {
+		return nil
+	}
+	lines, ok := sourceCache[location.FileName]
+	if !ok {
+		if data, err := os.ReadFile(location.FileName); err == nil {
+			lines = strings.Split(string(data), "\n")
+		}
+		sourceCache[location.FileName] = lines
+	}
+	if location.LineNumber > len(lines) {
+		return nil
+	}
+	return lines[location.LineNumber-1:]
 }

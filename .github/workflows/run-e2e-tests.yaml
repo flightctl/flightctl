@@ -127,8 +127,8 @@ jobs:
       # ========== DOWNLOAD AGENT ARTIFACTS IN PARALLEL WITH DEPLOY ==========
       # The parent workflow starts shards as soon as backend/CLI/chart artifacts
       # are ready, which can be several minutes before the agent image build
-      # finishes. Wait for the agent artifacts and download them in a detached
-      # process while kind+Helm deploys, then join in the staging step.
+      # finishes. Detached processes fetch each agent artifact as soon as it
+      # exists, while the steps that do not need them run.
       - name: Ensure GitHub CLI
         env:
           GH_CLI_VERSION: 2.63.2
@@ -155,57 +155,27 @@ jobs:
           OS_ID: ${{ inputs.os_id }}
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-          REPO: ${{ github.repository }}
+          # Every shard polls for three artifacts.
+          ARTIFACT_POLL_SECONDS: "20"
         run: |
           set -euo pipefail
           rm -f /tmp/agent-artifact-download.done /tmp/agent-artifact-download.failed
           mkdir -p test-artifacts
           cat > /tmp/agent-artifact-download.sh <<'SCRIPT'
           set -euo pipefail
-          trap 'touch /tmp/agent-artifact-download.failed' ERR
-          echo "Waiting for agent artifacts for ${OS_ID}-${TAG}..."
-          count=0
-          # Every shard polls with the same repository token, whose hourly
-          # request budget is shared with all other workflows. Use full pages
-          # and a random start offset, and look at the job list only every
-          # fourth attempt.
-          sleep $((RANDOM % 30))
-          for attempt in $(seq 1 90); do
-            names=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
-              --jq "[.artifacts[] | select(.expired == false) | select(.name | contains(\"${OS_ID}-${TAG}\")) | .name] | unique | .[]" || true)
-            count=$(printf '%s\n' "${names}" | sed '/^$/d' | wc -l)
-            if [[ "${count}" -ge 3 ]]; then
-              echo "Agent artifacts ready (attempt ${attempt})"
-              break
-            fi
-            # Fail fast when the agent build for this OS has already failed,
-            # instead of leaving every shard waiting for artifacts that will
-            # never arrive.
-            if (( attempt % 4 == 0 )); then
-              failed=$(gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
-                --jq "[.jobs[] | select(.name | contains(\"build-agent-images-unified\")) | select(.name | contains(\"${OS_ID}\")) | select(.status == \"completed\") | select(.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\" or .conclusion == \"skipped\" or .conclusion == \"action_required\")] | length" || true)
-              if [[ "${failed:-0}" =~ ^[0-9]+$ ]] && [[ "${failed}" -gt 0 ]]; then
-                echo "Agent image build for ${OS_ID} failed; aborting artifact wait"
-                exit 1
-              fi
-            fi
-            sleep 30
-          done
-          if [[ "${count}" -lt 3 ]]; then
-            echo "Timed out waiting for agent artifacts"
-            exit 1
-          fi
-          # The bundle, qcow2, and app bundle are independent artifacts; fetch
-          # them concurrently so the slowest transfer is not serialized behind
-          # the others.
+          # EXIT rather than ERR, which an explicit "exit 1" does not trigger.
+          trap '[[ -f /tmp/agent-artifact-download.done ]] || touch /tmp/agent-artifact-download.failed' EXIT
+          fetch() {
+            test/scripts/fetch_run_artifact.sh "$1-${OS_ID}-${TAG}" "build-agent-images-unified (${OS_ID}" test-artifacts
+          }
+          fetch_bundle() {
+            fetch agent-images-bundle &&
+              zstd -d --rm "test-artifacts/agent-images-bundle-${OS_ID}.tar.zst"
+          }
           pids=()
-          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
-            --name "agent-images-bundle-${OS_ID}-${TAG}" & pids+=("$!")
-          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
-            --name "agent-qcow2-image-${OS_ID}-${TAG}" & pids+=("$!")
-          gh run download "${RUN_ID}" --repo "${REPO}" --dir test-artifacts \
-            --name "app-images-bundle-${OS_ID}-${TAG}" & pids+=("$!")
+          fetch_bundle & pids+=("$!")
+          fetch agent-qcow2-image & pids+=("$!")
+          fetch app-images-bundle & pids+=("$!")
           download_status=0
           for pid in "${pids[@]}"; do
             wait "${pid}" || download_status=1
@@ -214,17 +184,6 @@ jobs:
             echo "One or more agent artifact downloads failed"
             exit 1
           fi
-          bundle=$(find test-artifacts -type f -name "agent-images-bundle-${OS_ID}.tar" | head -n1)
-          qcow=$(find test-artifacts -type f -name "disk.qcow2" | head -n1)
-          app_bundle=$(find test-artifacts -type f -name "app-images-bundle.tar" | head -n1)
-          test -n "${bundle}" && test -n "${qcow}" && test -n "${app_bundle}"
-          rm -rf /tmp/agent-artifacts-flat
-          mkdir -p /tmp/agent-artifacts-flat
-          mv "${bundle}" /tmp/agent-artifacts-flat/agent-images-bundle-${OS_ID}.tar
-          mv "${qcow}" /tmp/agent-artifacts-flat/disk.qcow2
-          mv "${app_bundle}" /tmp/agent-artifacts-flat/app-images-bundle.tar
-          rm -rf test-artifacts
-          mv /tmp/agent-artifacts-flat test-artifacts
           touch /tmp/agent-artifact-download.done
           SCRIPT
           setsid bash /tmp/agent-artifact-download.sh >/tmp/agent-artifact-download.log 2>&1 < /dev/null &
@@ -242,6 +201,59 @@ jobs:
           display-summary: ${{ matrix.ginkgo_node == 1 }}
           wait: false
           extra_cli_tag: ${{ inputs.tag }}
+
+      # ========== PREPARE WHILE THE AGENT IMAGES ARE BUILT ==========
+      - name: Wait for API readiness
+        uses: ./.github/actions/wait-for-api-readiness
+        with:
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          # This starts right after the Helm install, which does not wait.
+          retries: '300'
+
+      - name: Compute label filter hash
+        id: compute-hash
+        env:
+          GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
+        run: |
+          HASH=$(printf '%s' "${GINKGO_LABEL_FILTER}" | sha256sum | cut -c1-8)
+          echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
+          echo "Label filter: ${GINKGO_LABEL_FILTER}"
+          echo "Hash: ${HASH}"
+
+      - name: Download test discovery
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
+          path: .
+
+      # The shared services and every suite have to use the same container
+      # engine, or they start second copies of each other's containers. The
+      # package-mode suite needs Podman, so all of them get this Podman API.
+      - name: Start Podman API service
+        id: podman-api
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d /tmp/flightctl-e2e-podman.XXXXXX)"
+          setsid podman system service --time=0 "unix://${dir}/podman.sock" \
+            >"${dir}/service.log" 2>&1 < /dev/null &
+          for _ in $(seq 1 30); do
+            if podman --url "unix://${dir}/podman.sock" info >/dev/null 2>&1; then
+              echo "host=unix://${dir}/podman.sock" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Podman API did not become available"
+          cat "${dir}/service.log"
+          exit 1
+
+      - name: Prepare what does not need the agent images
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
+          GINKGO_NODE: ${{ matrix.ginkgo_node }}
+        run: test/scripts/prepare_e2e_shard.sh discovery.json assignments.json "${GINKGO_NODE}"
 
       # ========== STAGE E2E TEST ARTIFACTS ==========
       - name: Stage test artifacts
@@ -307,12 +319,6 @@ jobs:
           tree bin
           df -h
 
-      # ========== PREP E2E ENV ==========
-      - name: Wait for API readiness
-        uses: ./.github/actions/wait-for-api-readiness
-        with:
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-
       # ========== PREWARM VM IN PARALLEL WITH PREPARE ==========
       # The first suite would otherwise cold-boot worker 1's VM and create its
       # pristine snapshot on the critical path. Do it now, while the remaining
@@ -329,7 +335,9 @@ jobs:
           setsid bash -c '
             set -euo pipefail
             trap "touch /tmp/e2e-vm-prewarm.failed" ERR
-            go run ./test/cmd/prewarm-e2e-vm
+            date -u "+%T prewarm started"
+            bin/prewarm-e2e-vm
+            date -u "+%T prewarm finished"
             touch /tmp/e2e-vm-prewarm.done
           ' >/tmp/e2e-vm-prewarm.log 2>&1 < /dev/null &
           echo $! > /tmp/e2e-vm-prewarm.pgid
@@ -342,31 +350,16 @@ jobs:
           # prepare-e2e-test: certs, agent bundle sentinel, qcow inject, CLI.
           make prepare-e2e-test
 
-      # Start the shared registry/git/prometheus once for this shard. Suite
+      # The services are already running; this uploads the image bundles. Suite
       # processes reuse them; E2E_AUX_SEED_MARKER prevents repeated uploads.
-      - name: Start shared auxiliary services
+      - name: Upload image bundles to the shared registry
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
-        run: |
-          go run ./cmd/aux-service start all
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
+        run: bin/aux-service start all
 
       # ========== RUN E2E TESTS ==========
-      - name: Compute label filter hash
-        id: compute-hash
-        env:
-          GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
-        run: |
-          HASH=$(printf '%s' "${GINKGO_LABEL_FILTER}" | sha256sum | cut -c1-8)
-          echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
-          echo "Label filter: ${GINKGO_LABEL_FILTER}"
-          echo "Hash: ${HASH}"
-
-      - name: Download test discovery
-        uses: actions/download-artifact@v4
-        with:
-          name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
-          path: .
-
       - name: Check disk space
         run: df -h
 
@@ -410,6 +403,7 @@ jobs:
             fi
             if [[ -f /tmp/e2e-vm-prewarm.done ]]; then
               echo "VM prewarm completed"
+              cat /tmp/e2e-vm-prewarm.log || true
               exit 0
             fi
             sleep 2
@@ -425,6 +419,8 @@ jobs:
       - name: Run E2E Test Slice
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
+          DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
+          CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
           GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
           GINKGO_LABEL_FILTER: ${{ inputs.ginkgo_label_filter }}
           GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}

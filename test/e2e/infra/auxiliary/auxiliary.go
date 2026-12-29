@@ -115,7 +115,8 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 		logrus.Infof("Auxiliary registry already seeded for this run (%s); skipping image/chart upload", seedMarkerPath())
 		return nil
 	}
-	if err := s.UploadImages(ctx); err != nil {
+	uploaded, err := s.UploadImages(ctx)
+	if err != nil {
 		return fmt.Errorf("failed to upload images: %w", err)
 	}
 	if err := s.UploadCharts(); err != nil {
@@ -130,6 +131,11 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 		}
 	} else {
 		logrus.Info("Skipping quadlet/external upload (registry container was reused)")
+	}
+	if !uploaded {
+		// CI starts the services while the image bundles are still being built.
+		// Without the marker, the next start uploads them.
+		return nil
 	}
 	if err := markRegistrySeeded(); err != nil {
 		logrus.Warnf("Failed to write auxiliary seed marker %s: %v", seedMarkerPath(), err)

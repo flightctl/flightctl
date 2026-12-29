@@ -379,7 +379,7 @@ func TestLptAssign(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assignments, _ := e2etestutils.LPTAssign(tt.specs, tt.specTimings, tt.suiteTimings, tt.nNodes, tt.defDuration, 0)
+			assignments, _ := e2etestutils.LPTAssign(tt.specs, tt.specTimings, tt.suiteTimings, tt.nNodes, tt.defDuration, 0, 1)
 
 			// Common invariants for every case.
 			require.Len(t, assignments, tt.nNodes, "number of nodes in result must equal nNodes")
@@ -399,6 +399,51 @@ func TestLptAssign(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShardDuration(t *testing.T) {
+	specTimings := map[string]specTiming{"a": {Avg: 100}, "b": {Avg: 60}, "c": {Avg: 40}, "other": {Avg: 30}}
+	suiteTimings := map[string]specTiming{"Suite": {Avg: 20}}
+	spec := func(name string) specInfo { return specInfo{Name: name, Suite: "Suite"} }
+	serial := func(name string) specInfo { return specInfo{Name: name, Suite: "Suite", Serial: true} }
+	ordered := func(name string) specInfo {
+		return specInfo{Name: name, Suite: "Suite", OrderedContainer: "file.go:1"}
+	}
+	for _, tt := range []struct {
+		name  string
+		specs []specInfo
+		procs int
+		want  float64
+	}{
+		{"When there are no specs it should take no time", nil, 2, 0},
+		{"When there is one process it should add up setup and specs", []specInfo{spec("a"), spec("b"), spec("c")}, 1, 220},
+		{"When specs can run in parallel it should split them between processes", []specInfo{spec("a"), spec("b"), spec("c")}, 2, 20 + 200.0/2 + 100.0/2},
+		{"When there is a single spec it should not get faster with more processes", []specInfo{spec("a")}, 2, 120},
+		{"When specs are serial it should not split them", []specInfo{serial("a"), serial("b"), serial("c")}, 2, 220},
+		{"When specs share an ordered container it should not split them", []specInfo{ordered("a"), ordered("b"), ordered("c")}, 2, 220},
+		{"When a shard has two suites it should run them one after another", []specInfo{spec("a"), {Name: "other", Suite: "Other"}}, 2, 150},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.InDelta(t, tt.want, e2etestutils.ShardDuration(tt.specs, specTimings, suiteTimings, 60, 0, tt.procs), 1e-9)
+		})
+	}
+}
+
+func TestLptAssignWithProcesses(t *testing.T) {
+	t.Run("When serial specs exist it should balance estimated wall time instead of total duration", func(t *testing.T) {
+		specs := []specInfo{{Name: "serial", Suite: "Serial", Serial: true}}
+		timings := map[string]specTiming{"serial": {Avg: 100}}
+		for _, name := range []string{"p1", "p2", "p3", "p4"} {
+			specs = append(specs, specInfo{Name: name, Suite: "Parallel"})
+			timings[name] = specTiming{Avg: 50}
+		}
+		// Four 50s specs take 125s at most on two processes, so all of them fit
+		// next to the 100s serial spec on their own shard.
+		assignments, longest := e2etestutils.LPTAssign(specs, timings, nil, 2, 60, 0, 2)
+		require.Equal(t, []string{"serial"}, assignments["1"])
+		require.ElementsMatch(t, []string{"p1", "p2", "p3", "p4"}, assignments["2"])
+		require.InDelta(t, 125, longest, 1e-9)
+	})
 }
 
 func writeDiscoveryJSON(t *testing.T, dir string, suites []suiteReport) string {
@@ -611,6 +656,73 @@ var _ = Describe("Package-mode device scenarios", Ordered, func() {
 		require.Equal(t, "Package Mode E2E Suite", byName["Package-mode device scenarios second"].OrderedGroup)
 		require.Empty(t, byName["Regular block plain"].OrderedGroup)
 	})
+}
+
+func TestLoadDiscoveryDecorators(t *testing.T) {
+	source := `package suite
+
+var _ = Describe("Serial container", Label("x"), Serial, func() {
+	It("runs alone", func() {
+		serialNumber := "Serial"
+	})
+})
+
+var _ = Describe("Ordered container", Ordered, func() {
+	Context("nested", func() {
+		It("runs in order", func() {})
+	})
+})
+
+var _ = Describe("Plain container", func() {
+	It("runs in parallel", func() {
+		expect("Serial and Ordered")
+	})
+	It("is serial itself", Serial, func() {})
+})
+`
+	dir := t.TempDir()
+	path := writeGoSourceFile(t, dir, "suite_test.go", source)
+	at := func(line int) e2etestutils.CodeLocation {
+		return e2etestutils.CodeLocation{FileName: path, LineNumber: line}
+	}
+	report := func(text string, leaf int, containers ...int) specReport {
+		r := specReport{LeafNodeType: "It", LeafNodeText: text, LeafNodeLocation: at(leaf)}
+		for _, line := range containers {
+			r.ContainerHierarchyTexts = append(r.ContainerHierarchyTexts, "c")
+			r.ContainerHierarchyLocations = append(r.ContainerHierarchyLocations, at(line))
+		}
+		return r
+	}
+	specs, err := loadDiscovery(writeDiscoveryJSON(t, dir, []suiteReport{{SuiteDescription: "Suite", SpecReports: []specReport{
+		report("runs alone", 4, 3),
+		report("runs in order", 11, 9, 10),
+		report("runs in parallel", 16, 15),
+		report("is serial itself", 19, 15),
+	}}}))
+	require.NoError(t, err)
+	got := make(map[string]specInfo, len(specs))
+	for _, s := range specs {
+		got[s.Name] = s
+	}
+
+	for _, tt := range []struct {
+		name      string
+		spec      string
+		serial    bool
+		container string
+	}{
+		{"When a container is Serial it should mark its specs", "c runs alone", true, ""},
+		{"When a nested spec is in an Ordered container it should name that container", "c c runs in order", false, path + ":9"},
+		{"When only the body mentions the decorators it should ignore them", "c runs in parallel", false, ""},
+		{"When the spec itself is Serial it should mark it", "c is serial itself", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec, ok := got[tt.spec]
+			require.True(t, ok)
+			require.Equal(t, tt.serial, spec.Serial)
+			require.Equal(t, tt.container, spec.OrderedContainer)
+		})
+	}
 }
 
 func TestLoadTimings(t *testing.T) {
