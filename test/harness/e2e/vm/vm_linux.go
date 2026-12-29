@@ -771,11 +771,12 @@ func (v *VMInLibvirt) tmpfsMemoryDir() (string, bool) {
 	}
 	probe, err := os.CreateTemp(dir, ".write-probe-")
 	if err != nil {
+		logrus.Warnf("Tmpfs memory directory %s is not writable, using disk: %v", dir, err)
 		return "", false
 	}
 	name := probe.Name()
 	if err := probe.Close(); err != nil {
-		_ = os.Remove(name)
+		_ = os.Remove(name) // best-effort; the probe already failed
 		return "", false
 	}
 	if err := os.Remove(name); err != nil {
@@ -804,10 +805,12 @@ func withMemoryImageLock(path string, fn func() error) error {
 	if err != nil {
 		return fmt.Errorf("open memory image lock: %w", err)
 	}
+	// Closing the descriptor releases the lock.
 	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock memory image path: %w", err)
 	}
+	// Best-effort unlock; closing the descriptor also releases the flock.
 	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	return fn()
 }
