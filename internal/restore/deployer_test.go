@@ -267,6 +267,16 @@ func TestKubernetesRestoreDeployer_ScaleConflicts(t *testing.T) {
 			wantReplicas: 0,
 			wantErr:      true,
 		},
+		{
+			name:      "When scaling down keeps conflicting it should record the original replica count",
+			conflicts: 1000,
+			scale: func(d *KubernetesRestoreDeployer) error {
+				return d.StopServices(context.Background())
+			},
+			startAt:      2,
+			wantReplicas: 2,
+			wantErr:      true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
