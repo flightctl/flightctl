@@ -159,7 +159,6 @@ var _ = Describe("Encryption migration", func() {
 		runUntilComplete(migrator, domain.DeviceKind, orgId)
 		runUntilComplete(migrator, domain.EnrollmentHookPolicyKind, orgId)
 		runUntilComplete(migrator, model.EnrollmentHookNotifySecretKind, orgId)
-		runUntilComplete(migrator, model.InstanceIdentityKind, orgId)
 
 		var repo model.Repository
 		Expect(db.WithContext(ctx).First(&repo, "org_id = ? AND name = ?", orgId, "repo-plain").Error).To(Succeed())
@@ -187,6 +186,25 @@ var _ = Describe("Encryption migration", func() {
 		for _, item := range work {
 			Expect(item.OrgID).ToNot(Equal(orgId), "migrated org should not remain incomplete")
 		}
+	})
+
+	It("When the instance identity private key is plaintext it should migrate it to the active key", func() {
+		const privateKey = "instance-private-key"
+		identity := &model.InstanceIdentity{
+			ID:         model.InstanceIdentityRowID,
+			InstanceID: uuid.New(),
+			PrivateKey: privateKey,
+			CSR:        []byte("csr"),
+		}
+		Expect(db.WithContext(ctx).Create(identity).Error).To(Succeed())
+		migrator := newMigrator()
+
+		runUntilComplete(migrator, model.InstanceIdentityKind, uuid.Nil)
+
+		var stored model.InstanceIdentity
+		Expect(db.WithContext(ctx).First(&stored, model.InstanceIdentityRowID).Error).To(Succeed())
+		Expect(stored.PrivateKey).To(ContainSubstring("enc:v1:default:"))
+		Expect(decryptString(stored.PrivateKey)).To(Equal(privateKey))
 	})
 
 	It("When Device rendered fields are plaintext it should migrate them to the active key", func() {
