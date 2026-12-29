@@ -87,31 +87,35 @@ func seedMarkerPath() string {
 }
 
 // registryAlreadySeeded reports whether another process already populated the
-// registry for this run. Callers must also check Registry.Reused: a marker
-// left behind by a registry that has since been recreated must not skip the
-// upload.
-func registryAlreadySeeded() bool {
+// registry instance for this run. The marker contains the container ID, so a
+// registry recreated after the marker was written is seeded again instead of
+// being mistaken for the populated instance.
+func registryAlreadySeeded(instance string) bool {
 	path := seedMarkerPath()
-	if path == "" {
+	if path == "" || instance == "" {
 		return false
 	}
-	_, err := os.Stat(path)
-	return err == nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == instance
 }
 
-func markRegistrySeeded() error {
+func markRegistrySeeded(instance string) error {
 	path := seedMarkerPath()
-	if path == "" {
+	if path == "" || instance == "" {
 		return nil
 	}
-	return os.WriteFile(path, []byte("seeded\n"), 0o600)
+	return os.WriteFile(path, []byte(instance+"\n"), 0o600)
 }
 
 // seedRegistry populates the registry once per run. It is called under the
 // seed lock when E2E_AUX_SEED_MARKER is set so concurrent suite processes do
 // not duplicate uploads.
 func (s *Services) seedRegistry(ctx context.Context) error {
-	if registryAlreadySeeded() && s.Registry.Reused {
+	instance := s.Registry.instanceID()
+	if s.Registry.Reused && registryAlreadySeeded(instance) {
 		logrus.Infof("Auxiliary registry already seeded for this run (%s); skipping image/chart upload", seedMarkerPath())
 		return nil
 	}
@@ -137,7 +141,7 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 		// Without the marker, the next start uploads them.
 		return nil
 	}
-	if err := markRegistrySeeded(); err != nil {
+	if err := markRegistrySeeded(instance); err != nil {
 		logrus.Warnf("Failed to write auxiliary seed marker %s: %v", seedMarkerPath(), err)
 	}
 	return nil

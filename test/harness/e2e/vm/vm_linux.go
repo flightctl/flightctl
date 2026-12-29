@@ -598,6 +598,11 @@ func (v *VMInLibvirt) removeMemoryFiles() {
 	if v.TestVM.TestDir != "" {
 		dirs[v.TestVM.TestDir] = struct{}{}
 	}
+	// Named snapshots may have been placed in the per-run tmpfs namespace
+	// even when the base image fell back to the test directory.
+	if dir := strings.TrimSpace(os.Getenv("E2E_VM_MEMORY_DIR")); dir != "" {
+		dirs[filepath.Join(dir, memoryNamespace(v.TestVM.TestDir))] = struct{}{}
+	}
 	for dir := range dirs {
 		_ = os.Remove(filepath.Join(dir, v.TestVM.VMName+".mem"))
 		matches, _ := filepath.Glob(filepath.Join(dir, v.TestVM.VMName+"-*.mem"))

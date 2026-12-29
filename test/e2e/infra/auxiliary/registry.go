@@ -135,6 +135,15 @@ type Registry struct {
 	container testcontainers.Container
 }
 
+// instanceID returns the ID of the running registry container, or "" when the
+// registry has not been started in this process.
+func (r *Registry) instanceID() string {
+	if r == nil || r.container == nil {
+		return ""
+	}
+	return r.container.GetContainerID()
+}
+
 // getContainerLogs fetches combined stdout/stderr logs for a container by name,
 // trying podman first and falling back to docker.
 func getContainerLogs(name string) (string, error) {
@@ -468,7 +477,9 @@ func ensureRegistryCerts() (string, error) {
 	// valid certificate instead of rewriting it in every process.
 	lockPath := filepath.Join(certDir, ".registry-cert.lock")
 	if err := withFileLock(lockPath, func() error {
-		if fileExists(registryKeyPath) && fileExists(registryCertPath) && registryCertMatchesHost(registryCertPath, GetHostIP()) {
+		if fileExists(registryKeyPath) && fileExists(registryCertPath) &&
+			registryCertMatchesHost(registryCertPath, GetHostIP()) &&
+			registryCertSignedByCA(registryCertPath, caCertPath) {
 			logrus.Info("Reusing existing registry certificate")
 			return nil
 		}
@@ -573,14 +584,42 @@ func registryCertMatchesHost(certPath, hostIP string) bool {
 	return false
 }
 
+// registryCertSignedByCA reports whether the registry leaf certificate is
+// signed by the current e2e CA. A CA regenerated after the leaf was created
+// must not keep using the old leaf.
+func registryCertSignedByCA(certPath, caCertPath string) bool {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return false
+	}
+	caPEM, err := os.ReadFile(caCertPath)
+	if err != nil {
+		return false
+	}
+	certBlock, _ := pem.Decode(certPEM)
+	caBlock, _ := pem.Decode(caPEM)
+	if certBlock == nil || caBlock == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil {
+		return false
+	}
+	ca, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return false
+	}
+	return cert.CheckSignatureFrom(ca) == nil
+}
+
 func withFileLock(path string, fn func() error) error {
 	lockFile, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return fn()
+		return fmt.Errorf("open lock file %s: %w", path, err)
 	}
 	defer lockFile.Close()
 	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
-		return fn()
+		return fmt.Errorf("lock file %s: %w", path, err)
 	}
 	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
 	return fn()

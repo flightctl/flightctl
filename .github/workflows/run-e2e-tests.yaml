@@ -239,6 +239,10 @@ jobs:
         run: test/scripts/prepare_e2e_shard.sh images "${AGENT_OS_ID}"
 
       - name: Wait for VM prewarm
+        env:
+          # The inner agent-vm step may wait up to 3600s for the qcow2 and
+          # then run the prewarm. The outer wait must cover both.
+          BACKGROUND_STEP_TIMEOUT_SECONDS: 3900
         run: |
           set -euo pipefail
           if ! test/scripts/background_step.sh wait agent-vm; then

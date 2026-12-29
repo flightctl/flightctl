@@ -117,13 +117,21 @@ func isSerialSpec(sr SpecReport, sourceCache map[string][]string) bool {
 	return false
 }
 
+var stringLiteralPattern = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|`[^`]*`")
+
+// stripStringLiterals removes quoted text so decorator matching does not see
+// spec titles such as "Serial console access" or "Ordered backup restore".
+func stripStringLiterals(line string) string {
+	return stringLiteralPattern.ReplaceAllString(line, "")
+}
+
 // declarationContains reports whether the node declared at location carries the
 // decorator. It reads up to the start of the node's body.
 func declarationContains(location CodeLocation, decorator string, sourceCache map[string][]string) bool {
 	lines := sourceLines(location, sourceCache)
 	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(decorator) + `\b`)
 	for _, line := range lines[:min(10, len(lines))] {
-		declaration, _, body := strings.Cut(line, "func(")
+		declaration, _, body := strings.Cut(stripStringLiterals(line), "func(")
 		if pattern.MatchString(declaration) {
 			return true
 		}
@@ -137,7 +145,7 @@ func declarationContains(location CodeLocation, decorator string, sourceCache ma
 func sourceLocationContainsOrdered(location CodeLocation, sourceCache map[string][]string) bool {
 	lines := sourceLines(location, sourceCache)
 	for _, line := range lines[:min(5, len(lines))] {
-		if strings.Contains(line, "Ordered") {
+		if strings.Contains(stripStringLiterals(line), "Ordered") {
 			return true
 		}
 	}

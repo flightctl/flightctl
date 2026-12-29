@@ -14,7 +14,7 @@
 # The output of the command goes to stderr.
 #
 # Usage: retry_transient_build.sh <command> [args...]
-set -uo pipefail
+set -euo pipefail
 
 attempts="${BUILD_RETRY_ATTEMPTS:-4}"
 delay="${BUILD_RETRY_SECONDS:-15}"
@@ -22,10 +22,13 @@ transient='Failed to download metadata for repo|^Error: .*layer not known'
 
 for ((attempt = 1; ; attempt++)); do
   # First line: number of transient errors. Second line: status of the command.
+  # The probe must survive both a failed build and grep finding no matches, so
+  # the subshell opts out of -e and the assignment is guarded.
   result="$(
+    set +e
     "$@" 2>&1 | tee >(cat >&2) | grep -cE "${transient}"
-    echo "${PIPESTATUS[0]}"
-  )"
+    printf '%s\n' "${PIPESTATUS[0]}"
+  )" || true
   errors="${result%%$'\n'*}"
   status="${result##*$'\n'}"
   if ((status == 0 || errors == 0 || attempt >= attempts)); then
