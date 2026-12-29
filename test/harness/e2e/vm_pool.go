@@ -312,7 +312,7 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 	// Wait for greenboot-healthcheck to finish while the agent is still running.
 	// If the agent is stopped before the healthcheck completes, the snapshot may
 	// capture a pending reboot.
-	if err := waitForGreenbootHealthcheck(newVM); err != nil {
+	if err := waitForGreenbootHealthcheck(newVM, greenbootTimeout); err != nil {
 		return nil, fmt.Errorf("greenboot-healthcheck failed before snapshot: %w", err)
 	}
 
@@ -371,8 +371,8 @@ func parseSystemdProperties(output string) map[string]string {
 // reaches a terminal state. It returns nil when the service completed
 // successfully or is not installed, and an error if the service failed,
 // timed out, or could not be queried.
-func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
-	deadline := time.Now().Add(greenbootTimeout)
+func waitForGreenbootHealthcheck(testVM vm.TestVMInterface, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		stdout, err := testVM.RunSSH([]string{"systemctl", "show", "-p", "ActiveState", "-p", "Result", "greenboot-healthcheck.service"}, nil)
 		if err != nil {
@@ -396,14 +396,14 @@ func waitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
 
 		return fmt.Errorf("greenboot-healthcheck completed with state=%q result=%q", state, result)
 	}
-	return fmt.Errorf("timed out after %s waiting for greenboot-healthcheck", greenbootTimeout)
+	return fmt.Errorf("timed out after %s waiting for greenboot-healthcheck", timeout)
 }
 
 // WaitForGreenbootHealthcheck waits for the guest's greenboot health check to
 // reach a successful terminal state. Exported for suite fixtures that build
-// their own snapshots.
-func WaitForGreenbootHealthcheck(testVM vm.TestVMInterface) error {
-	return waitForGreenbootHealthcheck(testVM)
+// their own snapshots, from images whose health checks may take longer.
+func WaitForGreenbootHealthcheck(testVM vm.TestVMInterface, timeout time.Duration) error {
+	return waitForGreenbootHealthcheck(testVM, timeout)
 }
 
 // createFreshVMBase creates a fresh VM with an overlay disk, starts it, waits for SSH,
@@ -503,7 +503,7 @@ func (p *VMPool) createFreshVMBase(workerID int, tpmDevice string) (vm.TestVMInt
 	// Wait for greenboot-healthcheck to finish while the agent is still running.
 	// If the agent is stopped before the healthcheck completes, greenboot may
 	// detect an unhealthy state and trigger a reboot.
-	if err := waitForGreenbootHealthcheck(newVM); err != nil {
+	if err := waitForGreenbootHealthcheck(newVM, greenbootTimeout); err != nil {
 		_ = newVM.ForceDelete()
 		return nil, fmt.Errorf("greenboot-healthcheck failed before agent cleanup: %w", err)
 	}

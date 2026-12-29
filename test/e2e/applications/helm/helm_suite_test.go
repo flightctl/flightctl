@@ -22,6 +22,8 @@ func TestHelm(t *testing.T) {
 	RunSpecs(t, "Helm E2E Suite")
 }
 
+const microshiftHealthTimeout = 10 * time.Minute
+
 var auxSvcs *auxiliary.Services
 
 var _ = BeforeSuite(func() {
@@ -80,9 +82,13 @@ func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 	if err := harness.RebootVMAndWaitForSSH(15*time.Second, 5); err != nil {
 		return err
 	}
-	if err := e2e.WaitForGreenbootHealthcheck(harness.VM); err != nil {
+	// On its first boot, microshift pulls the images of its own workloads, and
+	// its greenboot check waits for all of them to run.
+	start := time.Now()
+	if err := e2e.WaitForGreenbootHealthcheck(harness.VM, microshiftHealthTimeout); err != nil {
 		return err
 	}
+	GinkgoWriter.Printf("Microshift was healthy %s after the reboot\n", time.Since(start).Round(time.Second))
 	// Verify the booted image before capturing it; a failed switch must not
 	// produce a snapshot that later tests silently reuse.
 	statusOut, err := harness.VM.RunSSH([]string{"sudo", "bootc", "status", "--json"}, nil)
