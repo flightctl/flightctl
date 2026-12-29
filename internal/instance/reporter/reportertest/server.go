@@ -17,7 +17,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
@@ -31,10 +30,17 @@ import (
 	"google.golang.org/protobuf/protoadapt"
 )
 
+type TestHelper interface {
+	Helper()
+	Cleanup(func())
+	Error(args ...any)
+	Errorf(format string, args ...any)
+	FailNow()
+}
+
 type Server struct {
 	instancev1.UnimplementedInstanceServiceServer
 
-	t                 *testing.T
 	listener          net.Listener
 	grpcServer        *grpc.Server
 	served            chan struct{}
@@ -78,7 +84,7 @@ func WithRegistrationState(state instancev1.RegistrationState) Option {
 	}
 }
 
-func NewServer(t *testing.T, opts ...Option) *Server {
+func NewServer(t TestHelper, opts ...Option) *Server {
 	t.Helper()
 
 	caCert, caKey, caPEM, err := newCA()
@@ -93,7 +99,6 @@ func NewServer(t *testing.T, opts ...Option) *Server {
 	require.True(t, clientCAs.AppendCertsFromPEM(caPEM))
 
 	s := &Server{
-		t:             t,
 		listener:      listener,
 		served:        make(chan struct{}),
 		serveErr:      make(chan error, 1),
@@ -138,7 +143,7 @@ func (s *Server) CABundle() []byte {
 	return append([]byte(nil), s.caPEM...)
 }
 
-func (s *Server) NewClientCertificate(t *testing.T, commonName string) ([]byte, []byte) {
+func (s *Server) NewClientCertificate(t TestHelper, commonName string) ([]byte, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := newClientCertificate(s.caCert, s.caKey, commonName)
 	require.NoError(t, err)
