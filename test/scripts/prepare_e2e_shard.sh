@@ -63,7 +63,7 @@ vm)
     "${background}" start agent-vm bash -euc '
         BACKGROUND_STEP_TIMEOUT_SECONDS=3600 "$0" wait agent-qcow2
         "$0" wait e2e-binaries
-        make prepare-e2e-qcow-config
+        make E2E_QCOW2_PREBUILT=true prepare-e2e-qcow-config
         printf "%(%T)T prewarm started\n" -1
         bin/prewarm-e2e-vm
     ' "${background}"

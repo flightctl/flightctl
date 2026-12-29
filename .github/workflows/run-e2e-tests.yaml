@@ -247,7 +247,7 @@ jobs:
           AGENT_OS_ID: ${{ inputs.os_id }}
         run: |
           # prepare-e2e-test: certs, agent bundle sentinel, qcow inject, CLI.
-          make prepare-e2e-test
+          make E2E_QCOW2_PREBUILT=true prepare-e2e-test
 
       # ========== RUN E2E TESTS ==========
       - name: Check disk space
