@@ -97,6 +97,11 @@ func registryAlreadySeeded(instance string) bool {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		// A missing marker means this run has not seeded the registry yet.
+		// Any other read error must stay visible in CI logs.
+		if !errors.Is(err, os.ErrNotExist) {
+			logrus.Warnf("Failed to read registry seed marker %s: %v", path, err)
+		}
 		return false
 	}
 	return strings.TrimSpace(string(data)) == instance
