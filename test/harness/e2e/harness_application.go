@@ -1429,6 +1429,7 @@ func (h *Harness) RebootVMAndWaitForSSH(waitInterval time.Duration, maxAttempts 
 		defer cancel()
 		out, err := h.VM.RunSSHContext(ctx, []string{"cat", "/proc/sys/kernel/random/boot_id"}, nil)
 		if err != nil {
+			logrus.Debugf("Failed to read boot ID: %v", err)
 			return ""
 		}
 		return strings.TrimSpace(out.String())
