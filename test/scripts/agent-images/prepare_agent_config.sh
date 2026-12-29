@@ -42,7 +42,7 @@ while true; do
   esac
 done
 
-# - Enforce the agent to fetch the spec and update status every 2 seconds to improve the E2E test speed
+# - Enforce the agent to fetch the spec and update status every 500ms to improve the E2E test speed
 # - Include the custom system info collectors that were defined in the container image
 # - Enrollment-verify-* are appended only when explicitly passed (e2e agent-images.mk), so
 #   prepare-agent-config for local/kind deploy keeps production enrollment backoff defaults.
@@ -52,7 +52,8 @@ spec-fetch-interval: $spec_fetch_interval
 status-update-interval: $status_update_interval
 # E2E agents should reconnect quickly after a service restart/restore instead
 # of backing off to the production 5m cap. Tests still verify the reconnect.
-spec-fetch-error-base-delay: 500ms
+# The base delay has a 2s validation floor; only spec/status polling is 500ms.
+spec-fetch-error-base-delay: 2s
 spec-fetch-error-max-delay: 0m10s
 # Keep system-info collection at its historical e2e cadence; only the
 # spec/status polls need to be fast.
