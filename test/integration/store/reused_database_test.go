@@ -263,6 +263,27 @@ var _ = Describe("Reused test databases", func() {
 		finish(cfg, reused, second)
 	})
 
+	It("When the caller's context is cancelled it should still drop the database", func() {
+		cfg, name, db := create("")
+		Expect(db.WithContext(ctx).Exec(`CREATE TEMP TABLE leftover (id int)`).Error).To(Succeed())
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		Expect(testdb.DeleteTestDB(cancelled, log, cfg, db, name)).NotTo(Succeed())
+
+		adminCfg := config.NewDefault()
+		adminCfg.Alertmanager = nil
+		testdb.ApplyIntegrationConnectionOverrides(adminCfg)
+		adminCfg.Database.Name = "postgres"
+		adminCfg.Database.User = testdb.IntegrationPostgresAdminUser()
+		adminCfg.Database.Password = testdb.IntegrationPostgresAdminPassword()
+		admin, err := testdb.OpenMinimalAdminDB(adminCfg, log)
+		Expect(err).NotTo(HaveOccurred())
+		defer testdb.CloseDB(admin)
+		var exists bool
+		Expect(admin.Raw(`SELECT EXISTS (SELECT FROM pg_database WHERE datname = ?)`, name).Scan(&exists).Error).To(Succeed())
+		Expect(exists).To(BeFalse())
+	})
+
 	It("When a spec registered a callback or kept its handle neither should affect the next spec", func() {
 		cfg, name, first := create("")
 		called := false
@@ -348,6 +369,12 @@ var _ = Describe("Reused test databases", func() {
 		Entry("when the spec wrote a lot of data", func(_ string, db *gorm.DB) func() {
 			Expect(db.WithContext(ctx).Exec(`INSERT INTO organizations (id, external_id, display_name)
 				SELECT gen_random_uuid(), g::text, repeat(md5(g::text), 60) FROM generate_series(1, 6000) g`).Error).To(Succeed())
+			return func() {}
+		}),
+		Entry("when the spec wrote a large toasted value", func(_ string, db *gorm.DB) func() {
+			Expect(db.WithContext(ctx).Exec(`INSERT INTO events (org_id, name, message)
+				SELECT id, 'large-toast', (SELECT string_agg(md5(g::text), '') FROM generate_series(1, 2000000) g)
+				FROM organizations LIMIT 1`).Error).To(Succeed())
 			return func() {}
 		}),
 	)

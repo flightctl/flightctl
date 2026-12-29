@@ -9,6 +9,9 @@ CREATE SCHEMA testdb;
 
 -- Schema changes are not undone. Any DDL is recorded, and reset() then refuses the database.
 CREATE TABLE testdb.schema_changes (command text);
+-- The public schema's size when the clone was made. Indexes and TOAST are included, so reset()
+-- can tell a large fixture from the template's own size.
+CREATE TABLE testdb.baseline_size (public_bytes bigint NOT NULL);
 CREATE FUNCTION testdb.record_schema_change() RETURNS event_trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
@@ -22,7 +25,11 @@ DECLARE
 	seeded boolean;
 	body text := '';
 	other text;
+	baseline bigint;
 BEGIN
+	SELECT coalesce(sum(pg_total_relation_size(oid)), 0) INTO baseline FROM pg_class
+		WHERE relnamespace = 'public'::regnamespace AND relkind = 'r';
+	INSERT INTO testdb.baseline_size VALUES (baseline);
 	SELECT format('%I.%I', n.nspname, c.relname) INTO other
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind IN ('r', 'p', 'S') AND n.nspname NOT IN ('public', 'testdb', 'information_schema')
@@ -54,7 +61,9 @@ BEGIN
 
 	-- DELETE instead of TRUNCATE: for the few rows a spec writes it is over ten times cheaper,
 	-- because TRUNCATE creates new files for each table and all of its indexes. Deleted rows
-	-- still take up space, so a database that has grown is not worth keeping.
+	-- still take up space, so a database that has grown well past the template is not worth
+	-- keeping. pg_total_relation_size includes indexes and TOAST, which a fixture can grow
+	-- without changing the table's own pages.
 	EXECUTE format($sql$
 		CREATE FUNCTION testdb.reset(max_bytes bigint) RETURNS text LANGUAGE plpgsql AS $reset$
 		DECLARE
@@ -64,9 +73,10 @@ BEGIN
 			IF FOUND THEN
 				RETURN reason;
 			END IF;
-			SELECT 'size: ' || sum(pg_relation_size(oid)) INTO reason FROM pg_class
+			SELECT 'size: ' || sum(pg_total_relation_size(oid)) INTO reason FROM pg_class
 				WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
-				HAVING sum(pg_relation_size(oid)) > max_bytes;
+				HAVING sum(pg_total_relation_size(oid)) >
+					(SELECT public_bytes FROM testdb.baseline_size) + max_bytes;
 			IF FOUND THEN
 				RETURN reason;
 			END IF;

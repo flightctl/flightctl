@@ -21,7 +21,8 @@ const (
 	// sessionExitTimeout is how long release waits for the server to finish closing the
 	// connections a spec has closed.
 	sessionExitTimeout = 250 * time.Millisecond
-	// maxReusedBytes is the table size above which a database is replaced instead of reset.
+	// maxReusedBytes is how far a database's total relation size may grow past the template's
+	// before it is replaced instead of reset.
 	maxReusedBytes = 8 << 20
 )
 
@@ -43,6 +44,8 @@ type databasePool struct {
 	closed bool
 	// schemas shares GORM's parsed model schemas between the handles of all specs.
 	schemas store.InitOption
+	// failed drops are retried by close.
+	failed []*pooledDatabase
 }
 
 // pooledDatabase is a clone of the template with reuse.sql installed.
@@ -164,7 +167,7 @@ func (p *databasePool) create(ctx context.Context) (*pooledDatabase, error) {
 		return nil
 	}()
 	if err != nil {
-		return nil, errors.Join(err, p.drop(ctx, db))
+		return nil, errors.Join(err, p.dropAndRemember(ctx, db))
 	}
 	return db, nil
 }
@@ -194,7 +197,7 @@ func (p *databasePool) release(ctx context.Context, name string) (bool, error) {
 		err = fmt.Errorf("resetting test db %s: %w", name, err)
 	}
 	p.log.Debugf("Dropping test db %s: %s", name, reason)
-	return true, errors.Join(err, p.drop(ctx, db))
+	return true, errors.Join(err, p.dropAndRemember(ctx, db))
 }
 
 // reset returns the reason the database cannot be reused, or an empty string.
@@ -228,7 +231,22 @@ func (db *pooledDatabase) reset(ctx context.Context) (string, error) {
 	return "", nil
 }
 
+// dropAndRemember drops db and remembers it for a retry at teardown if the drop fails.
+func (p *databasePool) dropAndRemember(ctx context.Context, db *pooledDatabase) error {
+	err := p.drop(ctx, db)
+	if err != nil {
+		p.mu.Lock()
+		p.failed = append(p.failed, db)
+		p.mu.Unlock()
+	}
+	return err
+}
+
 func (p *databasePool) drop(ctx context.Context, db *pooledDatabase) error {
+	// The reset may have used up its deadline. Cleanup gets its own so an expired or cancelled
+	// caller context cannot leave the database behind.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolTimeout)
+	defer cancel()
 	db.connections.close()
 	if db.admin != nil {
 		// The database is dropped with FORCE, so a failed close changes nothing.
@@ -253,11 +271,21 @@ func (p *databasePool) close() error {
 		databases = append(databases, db)
 		delete(p.inUse, name)
 	}
+	failed := p.failed
+	p.failed = nil
 	p.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), poolTimeout)
 	defer cancel()
 	var errs []error
+	for _, db := range failed {
+		if err := p.drop(ctx, db); err != nil {
+			errs = append(errs, err)
+			p.mu.Lock()
+			p.failed = append(p.failed, db)
+			p.mu.Unlock()
+		}
+	}
 	for _, db := range databases {
 		errs = append(errs, p.drop(ctx, db))
 	}
