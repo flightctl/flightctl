@@ -39,7 +39,10 @@ func waitForPolicyEvaluation(harness *e2e.Harness, name string) error {
 		TIMEOUT,
 		POLLING,
 	)
-	return err
+	if err != nil {
+		return fmt.Errorf("waiting for policy evaluation of enrollment request %s: %w", name, err)
+	}
+	return nil
 }
 
 // CreateTestERAndWriteToTempFile returns a minimal, valid EnrollmentRequest resource for use in tests.
