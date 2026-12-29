@@ -187,7 +187,7 @@ Here are key considerations when using this feature:
 
 * **Custom Fields**: You can configure the agent to collect additional custom attributes specific to your environment. These are displayed under `systemInfo.customInfo` and can be used for labeling or grouping devices. See [Installing and configuring the Flight Control Agent](../installing/installing-agent.md) for example usage.
 
-* **Collection Timing**: System info is collected at agent startup and then periodically re-collected on a configurable interval (see [`system-info-periodic`](../installing/installing-agent.md#periodic-system-info-collection)). The collection interval defaults to `status-update-interval`. Collection also refreshes when the agent receives a reload signal (SIGHUP).
+* **Collection Timing**: System info is collected at agent startup and then periodically re-collected on a configurable interval (see [`system-info-periodic`](../installing/installing-agent.md#periodic-system-info-collection)). The collection interval defaults to `status-update-interval`, with a 2-second minimum. Collection also refreshes when the agent receives a reload signal (SIGHUP).
 
 * **Reboot Awareness**: The agent tracks boot time and boot ID, allowing Flight Control to detect whether the device has rebooted. This is useful for update coordination and lifecycle monitoring.
 

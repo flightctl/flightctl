@@ -87,6 +87,7 @@ jobs:
       label_filter: ${{ steps.selection.outputs.label_filter }}
       cs10_label_filter: ${{ steps.selection.outputs.cs10_label_filter }}
       collector_selected: ${{ steps.selection.outputs.collector_selected }}
+      ginkgo_procs: ${{ steps.procs.outputs.value }}
     steps:
       - name: Resolve E2E labels
         id: selection
@@ -192,6 +193,21 @@ jobs:
             echo "cs10_label_filter=${cs10_label_filter}"
             echo "collector_selected=${collector_selected}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve Ginkgo process count
+        id: procs
+        env:
+          OVERRIDE: ${{ inputs.ginkgo_procs_override }}
+          LABEL_FILTER: ${{ steps.selection.outputs.label_filter }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${OVERRIDE}" ]]; then
+            echo "value=${OVERRIDE}" >> "$GITHUB_OUTPUT"
+          elif [[ "${LABEL_FILTER}" == "sanity" ]]; then
+            echo "value=2" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=1" >> "$GITHUB_OUTPUT"
+          fi
 
   reuse-e2e:
     runs-on: ubuntu-24.04
@@ -585,7 +601,7 @@ jobs:
             --discovery ../../discovery.json \
             --timings test-timings.json \
             --nodes ${{ matrix.ginkgo_total_nodes }} \
-            --procs ${{ needs.select-e2e.outputs.label_filter == 'sanity' && 2 || 1 }} \
+            --procs ${{ needs.select-e2e.outputs.ginkgo_procs }} \
             --output ../../assignments.json
 
       # The shards run these binaries instead of compiling the suites again.
@@ -655,7 +671,7 @@ jobs:
       ginkgo_total_nodes: ${{ matrix.ginkgo_total_nodes }}
       # Two processes only for the plain sanity selection: suites outside it
       # restart shared services and are not written to run side by side.
-      ginkgo_procs: ${{ fromJSON(inputs.ginkgo_procs_override != '' && inputs.ginkgo_procs_override || (needs.select-e2e.outputs.label_filter == 'sanity' && '2' || '1')) }}
+      ginkgo_procs: ${{ needs.select-e2e.outputs.ginkgo_procs }}
       ginkgo_flake_attempts: ${{ fromJSON(inputs.flake_attempts_override != '' && inputs.flake_attempts_override || '2') }}
       ginkgo_label_filter: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
       tag: ${{ needs.compute-tag.outputs.tag }}
