@@ -157,6 +157,7 @@ type Podman struct {
 	timeout    time.Duration
 	readWriter fileio.ReadWriter
 	backoff    poll.Config
+	rootless   bool
 }
 
 // PodmanFactory creates a podman client. A blank username means to use the process user.
@@ -169,7 +170,7 @@ func NewPodmanFactory(log *log.PrefixLogger, backoff poll.Config, rwFactory file
 			return nil, err
 		}
 
-		exec, err := ExecuterForUser(username)
+		exec, rootless, err := executerForUser(username)
 		if err != nil {
 			return nil, err
 		}
@@ -181,18 +182,34 @@ func NewPodmanFactory(log *log.PrefixLogger, backoff poll.Config, rwFactory file
 			exec,
 			readWriter,
 			backoff,
+			WithPodmanRootless(rootless),
 		), nil
 	}
 }
 
-func NewPodman(log *log.PrefixLogger, exec executer.Executer, readWriter fileio.ReadWriter, backoff poll.Config) *Podman {
-	return &Podman{
+type PodmanOption func(*Podman)
+
+// WithPodmanRootless declares whether the executor runs Podman as a non-root user.
+// By default, NewPodman uses the agent process's identity.
+func WithPodmanRootless(rootless bool) PodmanOption {
+	return func(p *Podman) {
+		p.rootless = rootless
+	}
+}
+
+func NewPodman(log *log.PrefixLogger, exec executer.Executer, readWriter fileio.ReadWriter, backoff poll.Config, opts ...PodmanOption) *Podman {
+	p := &Podman{
 		log:        log,
 		exec:       exec,
 		timeout:    defaultPodmanTimeout,
 		readWriter: readWriter,
 		backoff:    backoff,
+		rootless:   os.Geteuid() != 0,
 	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
 // Pull pulls an image from the registry with optional retry and authentication via a pull secret.
@@ -1178,21 +1195,28 @@ func (p *Podman) RemovePods(ctx context.Context, pods ...string) error {
 	return nil
 }
 
-func (p *Podman) Unshare(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, p.timeout)
-	defer cancel()
-
-	args = append([]string{"unshare"}, args...)
-	stdout, stderr, exitCode := p.exec.ExecuteWithContext(ctx, podmanCmd, args...)
-	if exitCode != 0 {
-		return "", fmt.Errorf("unshare: %w", deviceerrors.FromStderr(stderr, exitCode))
-	}
-	out := strings.TrimSpace(stdout)
-	return out, nil
-}
-
 func (p *Podman) CopyContainerData(ctx context.Context, image, destPath string) error {
-	return copyContainerData(ctx, p.log, p.readWriter, p, image, destPath)
+	if p.rootless {
+		return p.copyRootlessContainerData(ctx, image, destPath)
+	}
+
+	mountPoint, err := p.Mount(ctx, image)
+	if err != nil {
+		return fmt.Errorf("failed to mount image: %w", err)
+	}
+	defer func() {
+		if err := p.Unmount(ctx, image); err != nil {
+			p.log.Errorf("failed to unmount image: %s %v", image, err)
+		}
+	}()
+
+	if err := p.readWriter.MkdirAll(destPath, fileio.DefaultDirectoryPermissions); err != nil {
+		return fmt.Errorf("creating image destination: %w", err)
+	}
+	if err := copyData(ctx, p.log, p.readWriter, mountPoint, destPath); err != nil {
+		return fmt.Errorf("error during copy: %w", err)
+	}
+	return nil
 }
 
 func (p *Podman) Compose() *Compose {
@@ -1274,45 +1298,6 @@ func (p *Podman) GetImageCopyTmpDir(ctx context.Context) (string, error) {
 
 	tmpDir := strings.TrimSpace(stdout)
 	return tmpDir, nil
-}
-
-func IsPodmanRootless() bool {
-	return os.Geteuid() != 0
-}
-
-func copyContainerData(ctx context.Context, log *log.PrefixLogger, writer fileio.Writer, podman *Podman, image, destPath string) (err error) {
-	var mountPoint string
-
-	rootless := IsPodmanRootless()
-	if rootless {
-		log.Warnf("Running in rootless mode this is for testing only")
-		mountPoint, err = podman.Unshare(ctx, "podman", "image", "mount", image)
-		if err != nil {
-			return fmt.Errorf("failed to execute podman share: %w", err)
-		}
-	} else {
-		mountPoint, err = podman.Mount(ctx, image)
-		if err != nil {
-			return fmt.Errorf("failed to mount image: %w", err)
-		}
-	}
-
-	if err := writer.MkdirAll(destPath, fileio.DefaultDirectoryPermissions); err != nil {
-		return fmt.Errorf("failed to dest create directory: %w", err)
-	}
-
-	defer func() {
-		if err := podman.Unmount(ctx, image); err != nil {
-			log.Errorf("failed to unmount image: %s %v", image, err)
-		}
-	}()
-
-	// recursively copy image files to agent destination
-	if err := copyData(ctx, log, writer, mountPoint, destPath); err != nil {
-		return fmt.Errorf("error during copy: %w", err)
-	}
-
-	return nil
 }
 
 func copyData(ctx context.Context, log *log.PrefixLogger, writer fileio.Writer, srcRoot, destRoot string) error {

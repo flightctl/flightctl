@@ -85,17 +85,13 @@ func TestWhenParentReferenceMovesAfterPreparationItShouldInstallCollectedContent
 				DoAndReturn(func(context.Context, string, ...string) (string, string, int) { return selectedID, "", 0 }).AnyTimes()
 			for _, image := range []struct{ id, digest, mount string }{{oldID, oldDigest, "/parent-v1"}, {newID, newDigest, "/parent-v2"}} {
 				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Digest}}", image.id).Return(image.digest, "", 0).AnyTimes()
-				if client.IsPodmanRootless() {
-					mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "unshare", "podman", "image", "mount", image.id).Return(image.mount, "", 0).AnyTimes()
-				} else {
-					mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "mount", image.id).Return(image.mount, "", 0).AnyTimes()
-				}
+				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "mount", image.id).Return(image.mount, "", 0).AnyTimes()
 				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "unmount", image.id).Return("", "", 0).AnyTimes()
 			}
 			labels, err := createTestLabels(map[string]string{AppTypeLabel: string(tc.appType)})
 			require.NoError(err)
 			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "inspect", parentRef).Return(labels, "", 0).AnyTimes()
-			podman := client.NewPodman(logger, mockExec, rw, poll.Config{})
+			podman := client.NewPodman(logger, mockExec, rw, poll.Config{}, client.WithPodmanRootless(false))
 			podmanFactory := func(v1beta1.Username) (*client.Podman, error) { return podman, nil }
 			rwFactory := func(v1beta1.Username) (fileio.ReadWriter, error) { return rw, nil }
 			m := &manager{

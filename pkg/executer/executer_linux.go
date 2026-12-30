@@ -63,3 +63,17 @@ func (e *commonExecuter) CommandContext(ctx context.Context, command string, arg
 func (e *commonExecuter) execute(ctx context.Context, cmd *exec.Cmd) (stdout string, stderr string, exitCode int) {
 	return e.runCmd(ctx, cmd, 0)
 }
+
+// TerminateProcessGroup sends SIGTERM so a command can clean up before it exits.
+func TerminateProcessGroup(cmd *exec.Cmd) error {
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return nil
+}
