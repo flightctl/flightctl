@@ -72,11 +72,16 @@ RUN printf '%s\n' \
         'set -euo pipefail' \
         ': "${IMAGE_STORAGE_DIR:=/usr/lib/containers/storage}"' \
         ': "${IMAGE_LIST_FILE:=${IMAGE_STORAGE_DIR}/image-list.txt}"' \
+        'log=/var/log/microshift-copy-images.log' \
+        'echo "$(date +%T) start" > "${log}"' \
         'while IFS=, read -r img sha; do' \
         '    [ -n "${img}" ] || continue' \
+        '    echo "$(date +%T) copying ${img}" >> "${log}"' \
         '    skopeo copy --preserve-digests \' \
         '        "dir:${IMAGE_STORAGE_DIR}/${sha}" "containers-storage:${img}"' \
+        '    echo "$(date +%T) copied ${img}" >> "${log}"' \
         'done < "${IMAGE_LIST_FILE}"' \
+        'echo "$(date +%T) done" >> "${log}"' \
         > /usr/bin/microshift-copy-images
 RUN chmod 0755 /usr/bin/microshift-copy-images && \
     mkdir -p /usr/lib/systemd/system/microshift.service.d && \
