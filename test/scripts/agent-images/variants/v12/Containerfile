@@ -27,7 +27,9 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
     /tmp/create_repos.sh -create /tmp/microshift-rpms && \
     # Install packages (disable weak deps to avoid microshift-networking)
     dnf install -y --setopt=install_weak_deps=False \
-        microshift microshift-kindnet microshift-topolvm helm && \
+        microshift microshift-kindnet microshift-topolvm helm \
+        microshift-release-info microshift-kindnet-release-info \
+        microshift-topolvm-release-info skopeo jq && \
     # Download and run postinstall.sh (firewall config + systemctl enable)
     curl -fSsL --retry 5 \
         "https://github.com/microshift-io/microshift/raw/${MICROSHIFT_TAG}/src/rpm/postinstall.sh" \
@@ -36,6 +38,52 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
     # Clean up repos and temp files
     /tmp/create_repos.sh -delete && \
     rm -rf /tmp/microshift-rpms /tmp/*.sh
+
+# MicroShift pulls its own workload images on first boot, which costs several
+# minutes in CI. Keep those images in the bootc image and copy them into local
+# container storage before MicroShift starts (the "physically bound images"
+# approach). /usr is read-only at runtime; the writable CRI-O storage is in
+# /var, so images cannot be pulled directly into their final location here.
+ENV IMAGE_STORAGE_DIR=/usr/lib/containers/storage
+ENV IMAGE_LIST_FILE=${IMAGE_STORAGE_DIR}/image-list.txt
+
+RUN set -eux; \
+    mkdir -p "${IMAGE_STORAGE_DIR}"; \
+    : > "${IMAGE_LIST_FILE}"; \
+    for release in /usr/share/microshift/release/release*-"$(uname -m)".json; do \
+        jq -r '.images[]' "${release}"; \
+    done | sort -u | while read -r img; do \
+        # LVMS is optional and its image requires Red Hat customer credentials.
+        # The e2e image uses TopoLVM instead.
+        case "${img}" in \
+            registry.redhat.io/*) \
+                echo "Skipping credentialed image ${img}"; \
+                continue; \
+                ;; \
+        esac; \
+        sha="$(printf '%s' "${img}" | sha256sum | awk '{print $1}')"; \
+        skopeo copy --all --preserve-digests --retry-times 3 \
+            "docker://${img}" "dir:${IMAGE_STORAGE_DIR}/${sha}"; \
+        echo "${img},${sha}" >> "${IMAGE_LIST_FILE}"; \
+    done
+
+RUN cat > /usr/bin/microshift-copy-images <<'EOF'
+#!/bin/bash
+set -euo pipefail
+: "${IMAGE_STORAGE_DIR:=/usr/lib/containers/storage}"
+: "${IMAGE_LIST_FILE:=${IMAGE_STORAGE_DIR}/image-list.txt}"
+while IFS=, read -r img sha; do
+    [ -n "${img}" ] || continue
+    skopeo copy --preserve-digests \
+        "dir:${IMAGE_STORAGE_DIR}/${sha}" "containers-storage:${img}"
+done < "${IMAGE_LIST_FILE}"
+EOF
+RUN chmod 0755 /usr/bin/microshift-copy-images && \
+    mkdir -p /usr/lib/systemd/system/microshift.service.d && \
+    printf '%s\n' \
+        '[Service]' \
+        'ExecStartPre=/usr/bin/microshift-copy-images' \
+        > /usr/lib/systemd/system/microshift.service.d/10-copy-images.conf
 
 # Create the required directory structure in /var/crio instead of /opt/crio
 RUN mkdir -p /var/crio && \
