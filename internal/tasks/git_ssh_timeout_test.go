@@ -71,11 +71,15 @@ func TestGetAuthSSHAgentClientConfigHasConnectTimeout(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() {
-		_ = listener.Close()
+		if closeErr := listener.Close(); closeErr != nil {
+			t.Errorf("failed to close SSH agent listener: %v", closeErr)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		for _, conn := range connections {
-			_ = conn.Close()
+			if closeErr := conn.Close(); closeErr != nil {
+				t.Errorf("failed to close SSH agent connection: %v", closeErr)
+			}
 		}
 	})
 	t.Setenv("SSH_AUTH_SOCK", socketPath)
