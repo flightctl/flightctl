@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,20 +105,23 @@ func fetchOnce(ctx context.Context, source string, fetch func(ctx context.Contex
 	return fetch(ctx, source)
 }
 
-// ensureImage makes a locked image available under its usual name. Images that are not
-// locked, or that exist already, are left to testcontainers. It uses the API that also
-// starts the container: the command line tools can use another image store, for example
-// in tests that change their storage configuration.
+// ensureImage makes the locked content of image available under its usual name. An image
+// that exists with other content is replaced. Images that are not locked are left to
+// testcontainers. It uses the API that also starts the container: the command line tools
+// can use another image store, for example in tests that change their storage configuration.
 func ensureImage(ctx context.Context, image string) error {
-	if len(ImageSources(image)) == 0 {
+	digest := lockedDigest(imageLock, image)
+	if digest == "" {
 		return nil
 	}
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		return fmt.Errorf("connecting to the container runtime: %w", err)
 	}
-	defer cli.Close()
-	if _, err := cli.ImageInspect(ctx, image); err == nil {
+	defer cli.Close() // Only releases idle connections.
+	// An error normally means that the image does not exist. If the runtime itself has a
+	// problem, the pull reports it.
+	if local, err := cli.ImageInspect(ctx, image); err == nil && hasDigest(local.RepoDigests, digest) {
 		return nil
 	}
 	return FromImageSources(ctx, image, func(ctx context.Context, source string) error {
@@ -125,7 +129,7 @@ func ensureImage(ctx context.Context, image string) error {
 		if err != nil {
 			return fmt.Errorf("pull: %w", err)
 		}
-		defer progress.Close()
+		defer progress.Close() // Read-only, and waitForPull returns the read errors.
 		if err := waitForPull(progress); err != nil {
 			return fmt.Errorf("pull: %w", err)
 		}
@@ -133,6 +137,14 @@ func ensureImage(ctx context.Context, image string) error {
 			return fmt.Errorf("tag: %w", err)
 		}
 		return nil
+	})
+}
+
+// hasDigest reports whether one of the references, such as "docker.io/library/redis@sha256:...",
+// has the digest. The repository does not matter: it can be the mirror.
+func hasDigest(references []string, digest string) bool {
+	return slices.ContainsFunc(references, func(reference string) bool {
+		return strings.HasSuffix(reference, "@"+digest)
 	})
 }
 

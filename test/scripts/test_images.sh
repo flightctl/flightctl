@@ -11,7 +11,7 @@
 #
 #   pull       Make images available locally under their usual names. Takes them
 #              from the mirror, or from their own registry if that fails. Does
-#              nothing for images that exist already.
+#              nothing for images that already exist with the locked content.
 #   pull-node  The same for the containerd of a kind node.
 #   publish    Copy the images that the mirror does not have yet. Only the main
 #              branch does this. Needs a registry login.
@@ -26,6 +26,14 @@ wait_seconds="${TEST_IMAGE_WAIT_SECONDS:-5}"
 
 digest_of() { awk -v image="$1" '$1 == image { print $2 }' "${lock}"; }
 locked_images() { awk 'NF == 2 && $1 !~ /^#/ { print $1 }' "${lock}"; }
+
+# Whether the image exists locally with its locked content. Without an entry in
+# the lock file, any content will do.
+is_current() {
+    local digests
+    digests="$("${cli}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null)" &&
+        [[ "${digests}" == *"$(digest_of "$1")"* ]]
+}
 
 pull_local() {
     "${cli}" pull -q "$1" >/dev/null && "${cli}" tag "$1" "$2"
@@ -80,7 +88,7 @@ pull)
     cli="${1:?container CLI is required}"
     shift
     for image in "$@"; do
-        "${cli}" image inspect "${image}" >/dev/null 2>&1 || get pull_local "${image}"
+        is_current "${image}" || get pull_local "${image}"
     done
     ;;
 pull-node)

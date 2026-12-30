@@ -126,6 +126,33 @@ func TestFromSources(t *testing.T) {
 	}
 }
 
+func TestHasDigest(t *testing.T) {
+	const digest = "sha256:aaaa"
+	tests := []struct {
+		name       string
+		references []string
+		want       bool
+	}{
+		{
+			name:       "When the image came from the mirror it should match",
+			references: []string{defaultImageMirror + "@sha256:bbbb", defaultImageMirror + "@" + digest},
+			want:       true,
+		},
+		{
+			name:       "When the tag has other content it should not match",
+			references: []string{"docker.io/library/redis@sha256:bbbb"},
+		},
+		{
+			name: "When the image was built locally it should not match",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, hasDigest(tt.references, digest))
+		})
+	}
+}
+
 func TestWaitForPull(t *testing.T) {
 	tests := []struct {
 		name     string

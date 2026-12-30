@@ -13,8 +13,8 @@ if [[ -z "${cli}" ]]; then
 fi
 
 # kind only runs the node image it was built for, and has no command to print
-# its name. Fetching the image first takes it from the mirror. If that does not
-# work, kind pulls the image itself.
+# its name. Fetching the image first takes it from the mirror. If the name is not
+# found, or that does not work, kind pulls the image itself.
 args=()
 node_image="$(grep -aoE 'kindest/node:v[0-9.]+@sha256:[0-9a-f]{64}' "$(command -v kind)" | head -n 1 || true)"
 node_image="docker.io/${node_image%@*}"
