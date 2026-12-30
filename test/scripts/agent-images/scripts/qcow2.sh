@@ -34,6 +34,15 @@ if [ -n "${ROOTFS:-}" ]; then
     BIB_EXTRA_ARGS+=(--rootfs "${ROOTFS}")
 fi
 
+# The builder installs the image to a disk image in its store, converts that to
+# qcow2 there and flushes in between. With enough memory, BIB_STORE_TMPFS_SIZE
+# (for example "10g") avoids the disk for all of it.
+if [ -n "${BIB_STORE_TMPFS_SIZE:-}" ]; then
+    BIB_STORE_ARGS=(--tmpfs "/store:rw,exec,suid,dev,size=${BIB_STORE_TMPFS_SIZE}")
+else
+    BIB_STORE_ARGS=()
+fi
+
 sudo podman run --rm \
                 -it \
                 --privileged \
@@ -43,6 +52,7 @@ sudo podman run --rm \
                 -v "${ROOT_DIR}"/dnf-cache:/var/cache/dnf:Z \
                 -v "${ROOT_DIR}"/osbuild-cache:/var/cache/osbuild:Z \
                 -v /var/lib/containers/storage:/var/lib/containers/storage \
+                "${BIB_STORE_ARGS[@]}" \
                 "${BIB_IMAGE}" \
                 build \
                 --type qcow2 \

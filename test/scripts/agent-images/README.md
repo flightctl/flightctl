@@ -147,6 +147,8 @@ Where `<name>` is `base`, `v2`, `v3`, …, or `package`.
 | v3      | N/A                              | `v3`, `v3-${OS_ID}`, `v3-${TAG}`, `v3-${OS_ID}-${TAG}` |
 | package | N/A                              | `package`, `package-${OS_ID}`, `package-${TAG}`, `package-${OS_ID}-${TAG}` |
 
+> **Note:** On a machine with at least 16 GB of memory, `BIB_STORE_TMPFS_SIZE=10g` makes `qcow2.sh` build the image in memory. CI uses this.
+
 > **Note:** `qcow2.sh` writes the disk image to `bin/output/agent-qcow2-${OS_ID}/qcow2/disk.qcow2`.
 > When using `create_agent_images.sh` for bootc flavors, the image is moved to `bin/output/qcow2/disk.qcow2`.
 > The `package` variant is included in `bin/agent-artifacts/agent-images-bundle-${AGENT_OS_ID}.tar`.

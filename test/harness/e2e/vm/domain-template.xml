@@ -46,7 +46,9 @@
       <alias name='serial0'/>
     </console>
     <disk device="disk" type="file" snapshot='external'>
-      <driver name="qemu" type="qcow2"></driver>
+      <!-- the disk is thrown away with the VM, so it does not have to survive a crash of the
+           host: without this, every flush in the guest waits for the disk of the host -->
+      <driver name="qemu" type="qcow2" cache="unsafe"></driver>
       <source file="{{.DiskImagePath}}"></source>
       <target bus="virtio" dev="vda"></target>
     </disk>

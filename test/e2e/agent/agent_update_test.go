@@ -1652,9 +1652,9 @@ func readAgentLogsForRollbackAssertion(harness *e2e.Harness) string {
 //
 // Phase 1 stays at 90s (>= systemd TimeoutStartSec for Type=notify) because this
 // override lands in /etc and survives ostree merge into later good boots in the
-// same flow (rollback + recovery). A shorter Phase 1 would speed up the broken
-// v11 wait, but risks greenboot failing a healthy agent that is slow to hit
-// active under load. Phase 2/poll can still be aggressive — they only run after
+// same flow (rollback + recovery). A shorter Phase 1 risks greenboot failing a
+// healthy agent that is slow to hit active under load. The v11 image, whose agent
+// never starts, shortens it for its own boot only. Phase 2/poll can still be aggressive — they only run after
 // the agent is already active.
 //
 // /etc is carried across bootc deployments via ostree's 3-way merge, so writing this to
