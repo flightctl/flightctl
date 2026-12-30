@@ -277,7 +277,13 @@ start_package_mode_image_preload() {
     echo "Preloading the package-mode helper image in the background"
     (
         set +e
-        (set -e; preload_package_mode_image) >"${PACKAGE_MODE_PRELOAD_DIR}/log" 2>&1
+        (
+            set -e
+            # The EXIT trap of the script does not run in a subshell, and cannot see
+            # the directory that this one unpacks the bundle to.
+            trap cleanup_package_mode_layout EXIT
+            preload_package_mode_image
+        ) >"${PACKAGE_MODE_PRELOAD_DIR}/log" 2>&1
         code=$?
         cat "${PACKAGE_MODE_PRELOAD_DIR}/log"
         echo "${code}" >"${status}.tmp"
