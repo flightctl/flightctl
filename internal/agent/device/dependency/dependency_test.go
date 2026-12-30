@@ -428,6 +428,46 @@ func TestPullsFinished(t *testing.T) {
 	}
 }
 
+func TestScheduleWithFullQueueMarksPullsPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	logger := log.NewPrefixLogger("test")
+	mockExec := executer.NewMockExecuter(ctrl)
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	podman := client.NewPodman(logger, mockExec, rw, poll.Config{})
+
+	existing := imageRef{image: "quay.io/test/existing:latest", ociType: OCITypePodmanImage}
+	target := imageRef{image: "quay.io/test/queued:latest", ociType: OCITypePodmanImage}
+	mockExec.EXPECT().ExecuteWithContext(
+		gomock.Any(), "podman", []string{"image", "exists", target.image},
+	).Return("", "", 1)
+
+	manager := &prefetchManager{
+		log: logger,
+		podmanFactory: func(v1beta1.Username) (*client.Podman, error) {
+			return podman, nil
+		},
+		tasks: map[imageRef]*prefetchTask{
+			existing: {ociType: OCITypePodmanImage},
+		},
+		queue: make(chan imageRef, 1),
+	}
+	manager.queue <- existing
+
+	err := manager.schedule(context.Background(), target, OCITypePodmanImage, "", nil, nil, v1beta1.PullIfNotPresent)
+	require.ErrorIs(t, err, errors.ErrPrefetchNotReady)
+	require.True(t, manager.awaitingPulls, "a full queue must leave the caller waiting for the queued pulls")
+	require.NotContains(t, manager.tasks, target, "the target that could not be queued must be removed")
+	require.False(t, manager.PullsFinished(), "the queued pull is still running")
+
+	manager.mu.Lock()
+	manager.tasks[existing].done = true
+	manager.mu.Unlock()
+	require.True(t, manager.PullsFinished(), "the caller should resume when the queued pull finishes")
+	require.False(t, manager.PullsFinished(), "the completion should be reported only once")
+}
+
 func TestIsReady(t *testing.T) {
 	tests := []struct {
 		name            string

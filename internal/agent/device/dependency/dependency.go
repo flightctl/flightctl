@@ -1892,7 +1892,7 @@ func (m *prefetchManager) schedule(ctx context.Context, target imageRef, ociType
 		return nil
 	case <-timer.C:
 		m.log.Warnf("Prefetch schedule failed for: %s: buffer full", target)
-		m.removeTask(target)
+		m.removeTaskAndAwaitPulls(target)
 		return fmt.Errorf("%w %w: buffer full", errors.ErrPrefetchNotReady, errors.WithElement(target.image))
 	}
 }
@@ -2426,6 +2426,17 @@ func (m *prefetchManager) removeTask(target imageRef) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.tasks, target)
+}
+
+// removeTaskAndAwaitPulls drops a target that could not be queued and records
+// that the caller is now waiting for the pulls already in flight. Without this,
+// a full queue returns before checkReady can mark the wait, and the agent sleeps
+// until its retry timer even after those pulls finish.
+func (m *prefetchManager) removeTaskAndAwaitPulls(target imageRef) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.tasks, target)
+	m.awaitingPulls = true
 }
 
 func (m *prefetchManager) IsReady(ctx context.Context) bool {
