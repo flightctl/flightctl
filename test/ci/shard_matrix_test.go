@@ -24,7 +24,6 @@ func TestEveryPlannedShardRuns(t *testing.T) {
 		planned[entry["label_filter"]] = entry["ginkgo_total_nodes"]
 	}
 	require.NotEmpty(t, planned)
-	require.Len(t, run.Strategy.Matrix.Include, len(planned))
 
 	for _, entry := range run.Strategy.Matrix.Include {
 		filter := entry["label_filter"].(string)
@@ -39,5 +38,8 @@ func TestEveryPlannedShardRuns(t *testing.T) {
 			}
 			require.Equal(t, want, nodes)
 		})
+		// A second entry for the same filter then fails too.
+		delete(planned, filter)
 	}
+	require.Empty(t, planned, "filters whose shards never start")
 }
