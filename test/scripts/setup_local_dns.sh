@@ -24,12 +24,18 @@ kubectl rollout restart deploy/coredns -n kube-system
 # affects the failure case.
 kubectl rollout status deploy/coredns -n kube-system --timeout=180s
 
-# 3. Download the standalone CoreDNS binary for the host
+# 3. Install the standalone CoreDNS binary for the host. CI builds it into the
+# e2e binaries; local runs download it.
 COREDNS_VERSION="1.14.7"
 COREDNS_DIR="/tmp/coredns-host"
 mkdir -p "${COREDNS_DIR}"
-curl -fsSL "https://github.com/coredns/coredns/releases/download/v${COREDNS_VERSION}/coredns_${COREDNS_VERSION}_linux_amd64.tgz" \
-  | tar -xz -C "${COREDNS_DIR}"
+if [[ -x "${SCRIPT_DIR}/../../bin/coredns" ]]; then
+  cp "${SCRIPT_DIR}/../../bin/coredns" "${COREDNS_DIR}/coredns"
+else
+  curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+    "https://github.com/coredns/coredns/releases/download/v${COREDNS_VERSION}/coredns_${COREDNS_VERSION}_linux_amd64.tgz" \
+    | tar -xz -C "${COREDNS_DIR}"
+fi
 chmod +x "${COREDNS_DIR}/coredns"
 
 # 4. Write host Corefile — bind 127.0.0.1 so we coexist with systemd-resolved

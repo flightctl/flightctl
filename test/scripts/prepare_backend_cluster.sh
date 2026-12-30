@@ -51,6 +51,14 @@ fetch "devicesimulator" & cli_pids+=("$!")
 test/scripts/create_cluster.sh "${kind_config}"
 
 phase "Cluster created"
+# The e2e binaries carry CoreDNS, and setup_local_dns.sh uses it instead of
+# downloading it. The binaries are unpacked in parallel with this script.
+if [[ "${E2E_PREBUILT:-false}" == "true" ]]; then
+    for _ in $(seq 1 300); do
+        [[ -x bin/coredns ]] && break
+        sleep 1
+    done
+fi
 test/scripts/setup_local_dns.sh "${ip}" & dns_pid=$!
 wait "${chart_pid}"
 pull_external_images & pull_pid=$!

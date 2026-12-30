@@ -38,3 +38,7 @@ quay.io/sclorg/postgresql-16-c9s:20250214 sha256:acb8c80c99db3b9a9a5419d92477f78
 quay.io/sclorg/valkey-8-c10s:20260121 sha256:cb5611ab7a11fbc09d1a529f9084240d030a78f2a4f64520d65ffd1601cfb1bb
 registry.access.redhat.com/ubi9/python-312:latest sha256:808aa8b97c56ff055beafc58f3bb37557ec422f97dcb78740434c04586d829a7
 registry.access.redhat.com/ubi9/ubi-minimal:9.8-1793578971 sha256:dfa0eb04abc59221544e74862432496add1f491f915c9b531880f91affc0e12c
+ghcr.io/homebrew/core/sqlite:3.50.2 sha256:c8807ca3155edc3dff52949116b98f8fb63dadb726c0a07afad539a588063100
+quay.io/containerdisks/fedora:40 sha256:71e9c7133ef05fdbfa5c4a559c1fe49a77aef5576db7a9c26ae6eacfc9307fa4
+quay.io/containerdisks/fedora:41 sha256:171f94e28cc8d8f685bda507477f7072f83ac57775bfea53da583bf8d727759d
+quay.io/rh_ee_camadorg/oci-app-ko:latest sha256:ee609a73e3e06a02558c1d3f51bb9fb22f864dd3986580e6b484a342e5f38d97

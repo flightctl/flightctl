@@ -324,6 +324,11 @@ insecure = true
 prefix = "registry.access.redhat.com"
 location = "${MIRROR_REGISTRY}"
 insecure = true
+
+[[registry]]
+prefix = "ghcr.io"
+location = "${MIRROR_REGISTRY}"
+insecure = true
 EOF
   sudo chown root:root "$mirror_file"
 

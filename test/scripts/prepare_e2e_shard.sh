@@ -70,6 +70,18 @@ vm)
     ;;
 services)
     "${background}" wait e2e-binaries
+    # Load the git server image that the e2e binaries carry, so starting the
+    # auxiliary services does not build it from a public base image.
+    if [[ -f bin/git-server-image.tar ]]; then
+        if [[ -n "${DOCKER_HOST:-}" ]]; then
+            podman --url "${DOCKER_HOST}" load -i bin/git-server-image.tar
+        else
+            podman load -i bin/git-server-image.tar
+        fi
+    fi
+    # Auxiliary services that suites start during the tests must already be in
+    # the container store: a sealed test phase cannot pull them.
+    test/scripts/test_images.sh preload-e2e
     # Without the image bundles, this only starts the services and mirrors the
     # external images.
     bin/aux-service start all

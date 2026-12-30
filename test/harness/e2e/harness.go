@@ -2724,115 +2724,37 @@ var (
 
 func buildHeadlessEditor() (string, error) {
 	editorOnce.Do(func() {
-		src := `
-package main
-
-import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-
-	"sigs.k8s.io/yaml"
-)
-
-func firstNonSpace(b []byte) byte {
-	for _, c := range b {
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			return c
+		if configured := strings.TrimSpace(os.Getenv("E2E_HEADLESS_EDITOR")); configured != "" {
+			if isExecutable(configured) {
+				editorPath = configured
+			} else {
+				editorBuildErr = fmt.Errorf("E2E_HEADLESS_EDITOR is not executable: %s", configured)
+			}
+			return
 		}
-	}
-	return 0
-}
-
-func ensureMap(m map[string]any, key string) map[string]any {
-	if v, ok := m[key]; ok {
-		if mm, ok := v.(map[string]any); ok {
-			return mm
+		root, err := projectRoot()
+		if err != nil {
+			editorBuildErr = err
+			return
 		}
-	}
-	n := map[string]any{}
-	m[key] = n
-	return n
-}
-
-func editJSON(buf []byte, marker string) ([]byte, error) {
-	var root map[string]any
-	if err := json.Unmarshal(buf, &root); err != nil {
-		return nil, err
-	}
-	md := ensureMap(root, "metadata")
-	labels := ensureMap(md, "labels")
-	labels["autotest-edit"] = marker
-	return json.MarshalIndent(root, "", "  ")
-}
-
-func editYAML(buf []byte, marker string) ([]byte, error) {
-	j, err := yaml.YAMLToJSON(buf)
-	if err != nil {
-		return nil, err
-	}
-	edited, err := editJSON(j, marker)
-	if err != nil {
-		return nil, err
-	}
-	y, err := yaml.JSONToYAML(edited)
-	if err != nil {
-		return nil, err
-	}
-	// YAML must not use tabs for indentation
-	y = bytes.ReplaceAll(y, []byte("\t"), []byte("  "))
-	return y, nil
-}
-
-func main() {
-	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: editor <file> <marker>")
-		os.Exit(2)
-	}
-	path := os.Args[1]
-	marker := os.Args[2]
-
-	buf, err := os.ReadFile(path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "read:", err)
-		os.Exit(1)
-	}
-	var out []byte
-	switch firstNonSpace(buf) {
-	case '{':
-		out, err = editJSON(buf, marker)
-	case 0:
-		err = errors.New("empty file")
-	default:
-		out, err = editYAML(buf, marker)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "edit:", err)
-		os.Exit(1)
-	}
-	if err := os.WriteFile(path, out, 0600); err != nil {
-		fmt.Fprintln(os.Stderr, "write:", err)
-		os.Exit(1)
-	}
-}
-`
-		td, err := os.MkdirTemp("", "flightctl-editor-src-*")
+		name := "flightctl-test-editor"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		// CI builds the editor with the other e2e binaries, so the test phase
+		// does not need a Go toolchain.
+		if prebuilt := filepath.Join(root, "bin", name); isExecutable(prebuilt) {
+			editorPath = prebuilt
+			return
+		}
+		td, err := os.MkdirTemp("", "flightctl-editor-*")
 		if err != nil {
 			editorBuildErr = fmt.Errorf("mkdtemp: %w", err)
 			return
 		}
-		srcPath := filepath.Join(td, "main.go")
-		if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
-			editorBuildErr = fmt.Errorf("write src: %w", err)
-			return
-		}
-		bin := filepath.Join(td, "flightctl-test-editor")
-		if runtime.GOOS == "windows" {
-			bin += ".exe"
-		}
-		cmd := exec.Command("go", "build", "-o", bin, srcPath)
+		bin := filepath.Join(td, name)
+		cmd := exec.Command("go", "build", "-o", bin, "./test/cmd/flightctl-test-editor")
+		cmd.Dir = root
 		cmd.Env = os.Environ()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			editorBuildErr = fmt.Errorf("build editor failed: %v\n%s", err, string(out))
@@ -2841,6 +2763,29 @@ func main() {
 		editorPath = bin
 	})
 	return editorPath, editorBuildErr
+}
+
+func isExecutable(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+}
+
+// projectRoot returns the directory that contains go.mod.
+func projectRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("go.mod not found from %s", dir)
+		}
+		dir = parent
+	}
 }
 
 func (h *Harness) HeadlessEditorWrapper(marker string) (string, error) {

@@ -60,6 +60,10 @@ var externalTestImages = []string{
 	"quay.io/flightctl-tests/quadlet-test/quadlet-app-artifact:with-image-ref",
 	"quay.io/flightctl-tests/model-artifact:latest",
 	"quay.io/flightctl-tests/busybox-dummy-artifact:latest",
+	"quay.io/containerdisks/fedora:40",
+	"quay.io/containerdisks/fedora:41",
+	"quay.io/rh_ee_camadorg/oci-app-ko:latest",
+	"ghcr.io/homebrew/core/sqlite:3.50.2",
 	"registry.access.redhat.com/ubi9/python-312:latest",
 }
 

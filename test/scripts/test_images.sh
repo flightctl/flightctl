@@ -99,6 +99,26 @@ pull-node)
         get pull_node "${image}"
     done
     ;;
+preload-e2e)
+    # Images that auxiliary services start while the tests run. They are
+    # pulled into the container store during setup, so a sealed test phase
+    # does not need an external registry.
+    cli=podman
+    for image in \
+        cr.jaegertracing.io/jaegertracing/jaeger:2.16.0 \
+        docker.io/busybox:latest \
+        docker.io/library/postgres:16 \
+        docker.io/library/postgres:17-alpine \
+        docker.io/prom/prometheus:latest \
+        ghcr.io/guacsec/trustd:0.4.11 \
+        ghcr.io/kubeflow/hub/server:v0.3.10 \
+        quay.io/flightctl/e2eregistry:2 \
+        quay.io/flightctl-tests/nginx:1.28-alpine-slim \
+        quay.io/keycloak/keycloak:26.5.5 \
+        registry.access.redhat.com/ubi9/python-312:latest; do
+        is_current "${image}" || get pull_local "${image}"
+    done
+    ;;
 publish)
     locked_images | xargs -P 4 -I{} "${script}" publish-one {}
     ;;

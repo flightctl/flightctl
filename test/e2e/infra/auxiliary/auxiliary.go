@@ -135,11 +135,12 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 		if err := s.UploadQuadlets(ctx); err != nil {
 			return fmt.Errorf("failed to upload quadlets: %w", err)
 		}
-		if err := s.MirrorExternalTestImages(ctx); err != nil {
-			return fmt.Errorf("failed to mirror external test images: %w", err)
-		}
-	} else {
-		logrus.Info("Skipping quadlet/external upload (registry container was reused)")
+	}
+	// The external images are mirrored on every run, not only when the
+	// registry is new: a reused registry may predate an image that was added
+	// to the list, and the tests must not pull it from its public registry.
+	if err := s.MirrorExternalTestImages(ctx); err != nil {
+		return fmt.Errorf("failed to mirror external test images: %w", err)
 	}
 	if !uploaded {
 		// CI starts the services while the image bundles are still being built.
