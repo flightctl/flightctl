@@ -673,7 +673,9 @@ jobs:
       ginkgo_total_nodes: ${{ matrix.ginkgo_total_nodes }}
       # Two processes only for the plain sanity selection: suites outside it
       # restart shared services and are not written to run side by side.
-      ginkgo_procs: ${{ needs.select-e2e.outputs.ginkgo_procs }}
+      # Job outputs are strings and the input is a number: without fromJSON GitHub
+      # rejects the call and the run fails without starting a single shard.
+      ginkgo_procs: ${{ fromJSON(needs.select-e2e.outputs.ginkgo_procs) }}
       ginkgo_flake_attempts: ${{ fromJSON(inputs.flake_attempts_override != '' && inputs.flake_attempts_override || '2') }}
       ginkgo_label_filter: ${{ matrix.label_filter == 'sanity' && needs.select-e2e.outputs.label_filter || needs.select-e2e.outputs.cs10_label_filter }}
       tag: ${{ needs.compute-tag.outputs.tag }}
