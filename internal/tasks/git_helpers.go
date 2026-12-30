@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	config_latest_types "github.com/coreos/ignition/v2/config/v3_4/types"
 	"github.com/flightctl/flightctl/internal/config"
@@ -30,6 +31,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
+
+const gitSSHConnectTimeout = 30 * time.Second
 
 // a function to clone a git repo, for mockable unit testing
 type cloneGitRepoFunc func(ctx context.Context, repo *domain.Repository, revision *string, depth *int, cfg *config.Config) (billy.Filesystem, string, error)
@@ -210,16 +213,15 @@ func (w *sshAuthWrapper) ClientConfig() (*ssh.ClientConfig, error) {
 
 	// Apply crypto settings to the config
 	w.cryptoSettings.ApplyCryptoSettingsToClientConfig(cfg)
+
+	// go-git does not apply the caller's context to the SSH TCP dial, so an
+	// unreachable repository can otherwise block until the OS TCP timeout.
+	cfg.Timeout = gitSSHConnectTimeout
 	return cfg, nil
 }
 
-// wrapAuthWithCryptoSettings wraps an auth method to apply SSH crypto settings
+// wrapAuthWithCryptoSettings wraps an auth method to apply SSH connection settings
 func wrapAuthWithCryptoSettings(auth transport.AuthMethod, settings sshcrypto.SSHCryptoSettings) transport.AuthMethod {
-	// If no settings are configured, return the auth as-is
-	if len(settings.KeyExchanges) == 0 && len(settings.Ciphers) == 0 && len(settings.MACs) == 0 {
-		return auth
-	}
-
 	return &sshAuthWrapper{
 		wrapped:        auth,
 		cryptoSettings: settings,
@@ -236,7 +238,7 @@ func getSSHUser(rawURL string) string {
 }
 
 // Read repository's ssh/http config and create transport.AuthMethod.
-// If no ssh/http config is defined a nil is returned.
+// SSH URLs without explicit auth use the default SSH agent; other repositories return nil.
 func getAuth(ctx context.Context, repository *domain.Repository, cfg *config.Config) (transport.AuthMethod, error) {
 	gitSpec, err := repository.Spec.AsGitRepoSpec()
 	if err != nil {
@@ -305,7 +307,7 @@ func getAuth(ctx context.Context, repository *domain.Repository, cfg *config.Con
 			return wrapAuthWithCryptoSettings(auth, cryptoSettings), nil
 		}
 
-		return auth, nil
+		return defaultSSHAuthWithTimeout(gitSpec.Url, cfg)
 	}
 
 	// Handle HTTP authentication
@@ -336,7 +338,23 @@ func getAuth(ctx context.Context, repository *domain.Repository, cfg *config.Con
 	}
 
 	// No auth config - public repository
-	return nil, nil
+	return defaultSSHAuthWithTimeout(gitSpec.Url, cfg)
+}
+
+// defaultSSHAuthWithTimeout preserves go-git's default SSH-agent fallback while
+// ensuring that fallback receives the same connection timeout as key-based auth.
+func defaultSSHAuthWithTimeout(repoURL string, cfg *config.Config) (transport.AuthMethod, error) {
+	endpoint, err := transport.NewEndpoint(repoURL)
+	if err != nil || endpoint.Protocol != "ssh" {
+		return nil, nil
+	}
+
+	auth, err := gitssh.NewSSHAgentAuth(endpoint.User)
+	if err != nil {
+		return nil, fmt.Errorf("create SSH agent auth: %w", err)
+	}
+
+	return wrapAuthWithCryptoSettings(auth, sshcrypto.GetSSHCryptoSettings(cfg)), nil
 }
 
 // getGitOptions builds authentication and TLS settings for a single Git operation.
