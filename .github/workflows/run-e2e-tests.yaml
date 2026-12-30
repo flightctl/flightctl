@@ -41,11 +41,6 @@ on:
         required: false
         type: boolean
         default: false
-      seal_network:
-        description: "Block external network access (except GitHub) for the whole job; needs a dedicated runner"
-        required: false
-        type: boolean
-        default: false
 
 jobs:
   generate-matrix:
@@ -80,7 +75,6 @@ jobs:
       # The runner image has an older Go. Everything the shard needs is
       # prebuilt, so do not let the go command download a newer toolchain.
       GOTOOLCHAIN: local
-      E2E_GIT_SERVER_PREBUILT: "true"
       # Keep external snapshot memory images in tmpfs when there is room.
       # Snapshot create/revert is memory-bandwidth bound; /tmp is disk-backed.
       # The namespace is unique per run/OS/shard so concurrent jobs sharing a
@@ -94,26 +88,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Shows which external services a shard depends on. It never fails the job.
-      - name: Start network audit
-        continue-on-error: true
-        run: test/scripts/network_audit.py start "${RUNNER_TEMP}/network-audit"
-
-      # A sealed run proves that setup and tests need nothing outside GitHub.
-      # It needs the image mirror to be populated already.
-      - name: Seal the network
-        if: ${{ inputs.seal_network }}
-        run: test/scripts/network_seal.sh start
-
       - name: Compute base domain
         id: base-domain
         run: |
           IP=$(ip route get 1.1.1.1 | grep -oP 'src \K\S+')
           echo "ip=${IP}" >> "$GITHUB_OUTPUT"
           echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
-          # The auxiliary registry listens on host port 5000. VMs use it as
-          # their registry mirror, so they need no external registry.
-          echo "MIRROR_REGISTRY=${IP}:5000" >> "$GITHUB_ENV"
           echo "Computed base domain: ${IP}.nip.io"
 
       - name: Ensure GitHub CLI
@@ -145,7 +125,6 @@ jobs:
           TAG: ${{ inputs.tag }}
           HOST_IP: ${{ steps.base-domain.outputs.ip }}
           GH_TOKEN: ${{ github.token }}
-          E2E_PREBUILT: "true"
         run: |
           test/scripts/background_step.sh start backend-cluster \
             test/scripts/prepare_backend_cluster.sh "${TAG}" test/scripts/kind_cluster.yaml "${HOST_IP}"
@@ -286,10 +265,6 @@ jobs:
       - name: Check disk space
         run: df -h
 
-      - name: Mark the start of the tests in the network audit
-        continue-on-error: true
-        run: test/scripts/network_audit.py phase "${RUNNER_TEMP}/network-audit" tests
-
       # The catalog collector suite is opt-in, and so is its image: the
       # collector is not in the default backend build. These settings are
       # exported only for the runs whose label filter can select the suite -
@@ -344,17 +319,6 @@ jobs:
             echo "Debug mode disabled"
           fi
           make -e run-e2e-test
-
-      - name: Open the network
-        if: ${{ always() && inputs.seal_network }}
-        run: test/scripts/network_seal.sh stop
-
-      - name: Report external connections
-        if: always()
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          test/scripts/network_audit.py report "${RUNNER_TEMP}/network-audit" | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Stop VM prewarm
         if: always()

@@ -1,4 +1,4 @@
-# The images that tests and lint take from public registries, each with the
+# The images that tests, lint and development deployments take from public registries, each with the
 # digest of its content. After a merge, main copies new entries to the mirror
 # ghcr.io/flightctl/ci-images. See "Images from public registries" in
 # test/README.md.
@@ -16,6 +16,7 @@ docker.io/library/postgres:17-alpine sha256:84962f84a57fd2e6333de040999ad81cb649
 docker.io/library/redis:7-alpine sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
 docker.io/prom/alertmanager:v0.27.0 sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
 docker.io/prom/prometheus:latest sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+docker.io/redis:7.4.1 sha256:bb142a9c18ac18a16713c1491d779697b4e107c22a97266616099d288237ef47
 docker.io/stoplight/spectral:6.14.2 sha256:077f0abdf948ae9715dd9560228ae26495b50fcb03706ef0c1a653ed84768f63
 docker.io/tmaier/markdown-spellcheck:latest sha256:796415247cea2f8cdaef13222c4c22901d433b9526d26afe4ed904b93ff1093b
 ghcr.io/guacsec/trustd:0.4.11 sha256:38b90a0b18194ab36840294e0f6e8ef0a456d6279f6343168ecf9b08087b9062
@@ -36,7 +37,10 @@ quay.io/openshift/origin-cli:4.20.0 sha256:a983a2865a8c82fad779eb362f45e31d8c55c
 quay.io/prometheus/alertmanager:v0.28.1 sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
 quay.io/sclorg/postgresql-16-c9s:20250214 sha256:acb8c80c99db3b9a9a5419d92477f78ba1feb8f8b64fe9abf65310d6352aef8d
 quay.io/sclorg/valkey-8-c10s:20260121 sha256:cb5611ab7a11fbc09d1a529f9084240d030a78f2a4f64520d65ffd1601cfb1bb
+registry.access.redhat.com/ubi10/nginx-126:10.2-1793578939 sha256:e8de59a37a10c5575209cf42ecb34d8f23426916605d8f2999acdc5c19a8384f
+registry.access.redhat.com/ubi9/nginx-124:9.8-1793639597 sha256:d5cec86a9adf972dbfa0d87b134e7c404706cc1920fc2e6a2b146e290276f219
 registry.access.redhat.com/ubi9/python-312:latest sha256:808aa8b97c56ff055beafc58f3bb37557ec422f97dcb78740434c04586d829a7
+registry.access.redhat.com/ubi9/ubi-minimal:9.7-1763362218 sha256:61d5ad475048c2e655cd46d0a55dfeaec182cc3faa6348cb85989a7c9e196483
 registry.access.redhat.com/ubi9/ubi-minimal:9.8-1793578971 sha256:dfa0eb04abc59221544e74862432496add1f491f915c9b531880f91affc0e12c
 ghcr.io/homebrew/core/sqlite:3.50.2 sha256:c8807ca3155edc3dff52949116b98f8fb63dadb726c0a07afad539a588063100
 quay.io/containerdisks/fedora:40 sha256:71e9c7133ef05fdbfa5c4a559c1fe49a77aef5576db7a9c26ae6eacfc9307fa4

@@ -103,6 +103,7 @@ ifndef SKIP_BUILD
 	podman save flightctl-remote-access-$(OS):latest | sudo podman load
 endif
 	$(MAKE) build-standalone
+	sudo -E OS="$(OS)" test/scripts/test_images.sh fetch quadlets
 	sudo -E OS="$(OS)" deploy/scripts/deploy_quadlets.sh
 
 kill-db:

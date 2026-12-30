@@ -50,7 +50,7 @@ func (g *GitServer) Start(ctx context.Context, network string, reuse bool) error
 		WaitingFor:   wait.ForListeningPort("2222"),
 		SkipReaper:   reuse,
 	}
-	if os.Getenv("E2E_GIT_SERVER_PREBUILT") == "true" {
+	if os.Getenv("E2E_PREBUILT") == "true" {
 		// The e2e binaries carry this image, so the shard does not build it
 		// from a public base image.
 		req.Image = gitServerImageRepo + ":" + gitServerImageTag

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Handle the images that tests take from public registries. They are pinned in
+# Handle the images that tests and development deployments take from public registries. They are pinned in
 # test/harness/containers/images.lock, and the main branch keeps a copy of each
 # in one repository, the mirror. The Go tests use the same file and mirror, see
 # test/harness/containers/images.go.
 #
 # Usage: test_images.sh pull <docker|podman> <image>...
 #        test_images.sh pull-node <docker|podman> <kind node> <image>...
-#        test_images.sh preload-e2e
+#        test_images.sh fetch [aux|kind|quadlets]...
 #        test_images.sh publish
 #        test_images.sh update
 #
@@ -14,8 +14,12 @@
 #              from the mirror, or from their own registry if that fails. Does
 #              nothing for images that already exist with the locked content.
 #   pull-node  The same for the containerd of a kind node.
-#   preload-e2e  Pull the images of the auxiliary services before the tests. CI
-#              does this; elsewhere the services pull them when they start.
+#   fetch      Make all images available that something needs, so it does not
+#              have to pull them when it starts: the auxiliary services of the
+#              e2e tests (aux), Flight Control in kind (kind), or Flight Control
+#              in quadlets (quadlets, needs root, and OS selects the images).
+#              The default is aux, and kind if there is a cluster. A failure is
+#              only a warning: whatever needs the image pulls it later.
 #   publish    Copy the images that the mirror does not have yet. Only the main
 #              branch does this. Needs a registry login.
 #   update     Pin the images to what their tags point to now.
@@ -23,7 +27,8 @@ set -euo pipefail
 
 mirror="${TEST_IMAGE_MIRROR:-ghcr.io/flightctl/ci-images}"
 script="$(readlink -f "$0")"
-lock="$(dirname "${script}")/../harness/containers/images.lock"
+root="$(dirname "${script}")/../.."
+lock="${root}/test/harness/containers/images.lock"
 attempts=3
 wait_seconds="${TEST_IMAGE_WAIT_SECONDS:-5}"
 
@@ -54,6 +59,13 @@ pull_local() {
     [[ "$2" == *@* ]] || "${cli}" tag "$1" "$2"
 }
 
+# The same for the containerd of the node.
+is_current_on_node() {
+    local entry digest
+    entry="$("${cli}" exec "${node}" ctr -n k8s.io images list "name==$1" 2>/dev/null)" &&
+        digest="$(digest_of "$1")" && [[ -n "${digest}" && "${entry}" == *"${digest}"* ]]
+}
+
 pull_node() {
     "${cli}" exec "${node}" crictl pull "$1" >/dev/null || return 1
     # containerd serves a pulled manifest by its digest without a tag.
@@ -80,6 +92,71 @@ get() {
     done
     echo "ERROR: could not get ${image}" >&2
     return 1
+}
+
+aux_images() {
+    printf '%s\n' \
+        cr.jaegertracing.io/jaegertracing/jaeger:2.16.0 \
+        docker.io/busybox:latest \
+        docker.io/library/postgres:16 \
+        docker.io/library/postgres:17-alpine \
+        docker.io/prom/prometheus:latest \
+        ghcr.io/guacsec/trustd:0.4.11 \
+        ghcr.io/kubeflow/hub/server:v0.3.10 \
+        quay.io/flightctl/e2eregistry:2 \
+        quay.io/flightctl-tests/nginx:1.28-alpine-slim \
+        quay.io/keycloak/keycloak:26.5.5 \
+        registry.access.redhat.com/ubi9/python-312:latest
+}
+
+# The domain has no effect on the images, but the chart requires one.
+kind_images() {
+    helm template flightctl "${root}/deploy/helm/flightctl" \
+        --values "${root}/deploy/helm/flightctl/values.nodeport.yaml" \
+        --set global.baseDomain=example.com --set ui.enabled=false |
+        sed -nE 's/^ *(- )?image: *"?([^"[:space:]]+)"? *$/\2/p'
+}
+
+quadlet_images() {
+    awk '$1 == "image:" { image = $2 } $1 == "tag:" { gsub(/"/, "", $2); print image ":" $2 }' \
+        "${root}/packaging/images/${OS:-el9}/local-images.yaml"
+    sed -n '/{{/d; s/^Image=//p' "${root}"/deploy/podman/*/*.container
+}
+
+# only_locked drops the images that have no copy in the mirror.
+only_locked() {
+    local image
+    sort -u | while read -r image; do
+        if [[ -n "$(digest_of "${image}")" ]]; then
+            printf '%s\n' "${image}"
+        elif [[ "${image}" != *flightctl-* ]]; then
+            echo "${image} is not in images.lock, so it is not fetched in advance" >&2
+        fi
+    done
+}
+
+# fetch_with <pull arguments>...: pull the images from stdin, several at a time.
+fetch_with() { only_locked | xargs -r -P 5 -I{} "${script}" "$@" {}; }
+
+fetch() {
+    local nodes
+    case "$1" in
+    aux) aux_images | fetch_with pull podman ;;
+    quadlets) quadlet_images | fetch_with pull podman ;;
+    kind)
+        nodes="$(kind get nodes 2>/dev/null)"
+        for node in ${nodes}; do
+            for cli in docker podman; do
+                "${cli}" container inspect "${node}" >/dev/null 2>&1 && break
+            done
+            kind_images | fetch_with pull-node "${cli}" "${node}"
+        done
+        ;;
+    *)
+        echo "Unknown user of images: $1" >&2
+        return 1
+        ;;
+    esac
 }
 
 publish_one() {
@@ -114,27 +191,16 @@ pull-node)
     node="${2:?node is required}"
     shift 2
     for image in "$@"; do
-        get pull_node "${image}"
+        is_current_on_node "${image}" || get pull_node "${image}"
     done
     ;;
-preload-e2e)
-    # Images that auxiliary services start while the tests run. They are
-    # pulled into the container store during setup, so a sealed test phase
-    # does not need an external registry.
-    cli=podman
-    for image in \
-        cr.jaegertracing.io/jaegertracing/jaeger:2.16.0 \
-        docker.io/busybox:latest \
-        docker.io/library/postgres:16 \
-        docker.io/library/postgres:17-alpine \
-        docker.io/prom/prometheus:latest \
-        ghcr.io/guacsec/trustd:0.4.11 \
-        ghcr.io/kubeflow/hub/server:v0.3.10 \
-        quay.io/flightctl/e2eregistry:2 \
-        quay.io/flightctl-tests/nginx:1.28-alpine-slim \
-        quay.io/keycloak/keycloak:26.5.5 \
-        registry.access.redhat.com/ubi9/python-312:latest; do
-        is_current "${image}" || get pull_local "${image}"
+fetch)
+    if (($# == 0)); then
+        set -- aux
+        [[ -z "$(kind get nodes 2>/dev/null)" ]] || set -- aux kind
+    fi
+    for user in "$@"; do
+        fetch "${user}" || echo "::warning::Could not fetch all images for ${user} in advance" >&2
     done
     ;;
 publish)

@@ -85,6 +85,7 @@ help:
 	@echo "    integration-test: run integration tests (starts testcontainers, stops them on exit)"
 	@echo "    start-integration-services: start Postgres/Redis/Alertmanager for integration tests"
 	@echo "    stop-integration-services: stop those containers and remove the env file"
+	@echo "    fetch-test-images: get the public images that e2e tests and the kind deployment use"
 	@echo "    update-test-images: pin the public images that tests use to their current content"
 	@echo "    unit-test:       run unit tests"
 	@echo "    test:            run all tests"
@@ -641,7 +642,10 @@ SPECTRAL_IMAGE := docker.io/stoplight/spectral:6.14.2
 MARKDOWNLINT_IMAGE := docker.io/davidanson/markdownlint-cli2:v0.19.0
 SPELLCHECK_IMAGE := docker.io/tmaier/markdown-spellcheck:latest
 
-.PHONY: update-test-images
+.PHONY: fetch-test-images update-test-images
+fetch-test-images:
+	test/scripts/test_images.sh fetch
+
 update-test-images:
 	test/scripts/test_images.sh update
 

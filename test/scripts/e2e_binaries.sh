@@ -15,7 +15,7 @@ assignments="${3:?assignments file is required}"
 shift 3
 
 cd "$(dirname "$(readlink -f "$0")")/../.."
-helpers=(bin/ginkgo bin/aux-service bin/prewarm-e2e-vm bin/flightctl-test-editor bin/coredns bin/git-server-image.tar)
+helpers=(bin/ginkgo bin/aux-service bin/prewarm-e2e-vm bin/flightctl-test-editor bin/git-server-image.tar)
 
 # suites <node>: the binaries of the suites with specs for the node, or for any
 # node when it is empty. Same suite selection as run_e2e_tests.sh.
@@ -35,16 +35,7 @@ pack)
     directory="${1:?directory is required}"
     go build -ldflags="-s -w" -o bin/ github.com/onsi/ginkgo/v2/ginkgo ./cmd/aux-service ./test/cmd/prewarm-e2e-vm ./test/cmd/flightctl-test-editor
 
-    # The shards need CoreDNS for their local DNS, and a git server image for
-    # the auxiliary services. Both are fetched or built here, where the network
-    # is available, instead of on every shard.
-    coredns_version=1.14.7
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
-        -o /tmp/coredns.tgz "https://github.com/coredns/coredns/releases/download/v${coredns_version}/coredns_${coredns_version}_linux_amd64.tgz"
-    tar -xzf /tmp/coredns.tgz -C bin coredns
-    chmod +x bin/coredns
-    rm -f /tmp/coredns.tgz
-
+    # The shards load this image instead of building it from a public base image.
     podman build -q -f test/scripts/Containerfile.gitserver -t localhost/git-server:latest test/scripts
     podman save --format oci-archive -o bin/git-server-image.tar localhost/git-server:latest
 

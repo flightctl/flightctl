@@ -24,6 +24,7 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 background=test/scripts/background_step.sh
 fetch=test/scripts/fetch_run_artifact.sh
 downloads=test-artifacts
+export E2E_PREBUILT=true
 
 # The agent images may still be in the making for a long time.
 wait_for() { BACKGROUND_STEP_TIMEOUT_SECONDS=3600 "${background}" wait "$1"; }
@@ -79,9 +80,7 @@ services)
             podman load -i bin/git-server-image.tar
         fi
     fi
-    # Auxiliary services that suites start during the tests must already be in
-    # the container store: a sealed test phase cannot pull them.
-    test/scripts/test_images.sh preload-e2e
+    test/scripts/test_images.sh fetch aux
     # Without the image bundles, this only starts the services and mirrors the
     # external images.
     bin/aux-service start all

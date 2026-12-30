@@ -191,7 +191,7 @@ prepare-e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
 # Note: deploy-e2e-extras and push-e2e-agent-images removed
 # Testcontainers now handle registry/git-server/prometheus AND image uploading at test runtime
 # SSH keys and certs are still needed for git server authentication
-prepare-e2e-test: bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem build-e2e-containers prepare-e2e-qcow-config
+prepare-e2e-test: bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem build-e2e-containers prepare-e2e-qcow-config fetch-test-images
 	./test/scripts/prepare_cli.sh
 
 # Build E2E containers with Docker caching
@@ -245,7 +245,7 @@ in-cluster-e2e-test: prepare-e2e-test
 	$(MAKE) _e2e_test
 
 e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
-e2e-test: deploy prepare-e2e-qcow-config
+e2e-test: deploy prepare-e2e-qcow-config fetch-test-images
 	$(MAKE) _e2e_test
 
 # Run e2e tests with optional parallel execution

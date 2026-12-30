@@ -142,17 +142,14 @@ Requires Podman (or Docker) to be available.
 
 ## Images from public registries
 
-`test/harness/containers/images.lock` lists the images that tests and lint take from public
-registries, with the digest of each. CI keeps a copy of all of them in `ghcr.io/flightctl/ci-images`,
-so a failing registry does not fail the tests.
+`test/harness/containers/images.lock` lists the images that tests, lint and development
+deployments take from public registries, with the digest of each. CI keeps a copy of all of them in
+`ghcr.io/flightctl/ci-images`, so a failing registry does not fail the tests.
 
 - **Pulling:** the test harness and `test/scripts/test_images.sh` try the copy first, then the
   registry the image comes from, and repeat that up to three times.
 - **Publishing:** only `main` adds images to the copy, when `images.lock` changes. A pull request that
   adds or changes an image gets it from its own registry until it is merged.
-- **Checking a pull request:** when the lock file, the script or the image code of the harness changes,
-  the `Check test image mirror` workflow publishes all images to a registry on its own runner and pulls
-  from there. It writes nothing that other runs can see.
 - **Adding or changing an image:** put it in `images.lock` with any digest and run
   `make update-test-images`. An image without an entry still works, but has no copy.
 - **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs
@@ -161,34 +158,20 @@ so a failing registry does not fail the tests.
 
 Set `TEST_IMAGE_MIRROR` to use another repository for the copies.
 
-None of this needs GitHub Actions. In a local run, the same code uses the copies without a login, and
-falls back to the public registries. What CI prepares in advance is made on demand: the git server
-image and the test editor are built. Local runs do not use CoreDNS. The auxiliary registry keeps the
-external images, so later runs do not copy them again.
+### Fetching images in advance
 
-### Finding other external dependencies
+`make fetch-test-images` gets the images of the e2e auxiliary services and, when there is a kind
+cluster, the images that Flight Control needs in it. Images that are already there are skipped.
+You normally do not have to run it: these commands do the same for what they need, in CI and locally.
 
-Each e2e shard records the external hosts that its containers, kind nodes and VMs connect to, during
-setup and during the tests. The table is in the job summary, and nothing is blocked. To do the same
-around other commands, use `test/scripts/network_audit.py`.
+| Command | Images | Destination |
+|---------|--------|-------------|
+| `make deploy` | kind node image, third-party images of the Helm chart | Docker or Podman, then the kind node |
+| `make deploy-quadlets` | third-party images of the quadlets | Podman of root |
+| `make in-cluster-e2e-test`, `make e2e-test` | auxiliary services, and the Helm chart with kind | your Podman, the kind node |
 
-### Sealed e2e runs
-
-The `Run E2E Tests` workflow has a `seal_network` input. When it is enabled, the job blocks all
-outbound traffic except GitHub (Actions artifacts and the image mirror) and private networks, for
-setup and tests. The network audit report shows every host that was contacted, so a new dependency
-on Docker Hub, Quay, a Go proxy, apt, or another external service fails instead of being downloaded
-silently.
-
-The seal needs `ghcr.io/flightctl/ci-images` to contain every image in `images.lock`, so run it
-after `Publish test images` has succeeded on `main`. On a branch that adds images, publish them to
-a test mirror first and set `TEST_IMAGE_MIRROR` for the run.
-
-The seal changes the runner's firewall, so it affects every job on that host. Run it only when the
-sealed shards have the host to themselves.
-
-`test/scripts/network_seal.sh start` and `stop` do the same around any other command.
-`SEAL_ALLOW_HOSTS` adds space-separated hostnames to the allowlist.
+A failure is only a warning, because whatever needs the image pulls it later. The e2e VMs get
+external images from the auxiliary registry, and from the public registry if they are not there.
 
 ## E2E testing
 
