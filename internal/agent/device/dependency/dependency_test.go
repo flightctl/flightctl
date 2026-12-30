@@ -378,6 +378,7 @@ func TestPullsFinished(t *testing.T) {
 		name   string
 		before map[imageRef]*prefetchTask
 		after  map[imageRef]*prefetchTask
+		ready  bool
 		want   bool
 	}{
 		{
@@ -406,13 +407,19 @@ func TestPullsFinished(t *testing.T) {
 			name:   "When nothing was pending it should not report it",
 			before: map[imageRef]*prefetchTask{first: {done: true}},
 			after:  map[imageRef]*prefetchTask{first: {done: true}},
+			ready:  true,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			manager := &prefetchManager{log: log.NewPrefixLogger("test"), tasks: tc.before}
-			_ = manager.checkReady(context.Background())
+			err := manager.checkReady(context.Background())
+			if tc.ready {
+				require.NoError(err)
+			} else {
+				require.ErrorIs(err, errors.ErrPrefetchNotReady)
+			}
 
 			manager.tasks = tc.after
 			require.Equal(tc.want, manager.PullsFinished())
