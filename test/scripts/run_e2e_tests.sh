@@ -17,7 +17,13 @@ cleanup_package_mode_layout() {
 }
 
 cleanup_e2e_runtime() {
+    if [[ -n "${PACKAGE_MODE_PRELOAD_PID:-}" ]]; then
+        kill "${PACKAGE_MODE_PRELOAD_PID}" 2>/dev/null || true
+    fi
     cleanup_package_mode_layout
+    if [[ -n "${PACKAGE_MODE_PRELOAD_DIR:-}" ]]; then
+        rm -rf "${PACKAGE_MODE_PRELOAD_DIR}"
+    fi
     stop_testcontainers_podman_service
 }
 trap cleanup_e2e_runtime EXIT
@@ -249,6 +255,35 @@ preload_package_mode_image() {
     podman --url "${DOCKER_HOST}" image exists "${package_ref}"
 
     export E2E_PACKAGE_MODE_IMAGE="${package_ref}"
+}
+
+# start_package_mode_image_preload runs preload_package_mode_image next to the
+# suites, because most of them do not need the image. The package-mode helper
+# waits for the status file (see waitForPackageModeImage in the e2e harness).
+start_package_mode_image_preload() {
+    local status
+
+    if ! should_preload_package_mode_image; then
+        return 0
+    fi
+    # Both the preload and the suites need the environment this sets.
+    if ! ensure_testcontainers_podman_runtime; then
+        return 1
+    fi
+    export E2E_PACKAGE_MODE_IMAGE="${E2E_PACKAGE_MODE_IMAGE:-quay.io/flightctl/flightctl-device:package}"
+    PACKAGE_MODE_PRELOAD_DIR="$(mktemp -d)"
+    status="${PACKAGE_MODE_PRELOAD_DIR}/status"
+    export E2E_PACKAGE_MODE_IMAGE_STATUS="${status}"
+    echo "Preloading the package-mode helper image in the background"
+    (
+        set +e
+        (set -e; preload_package_mode_image) >"${PACKAGE_MODE_PRELOAD_DIR}/log" 2>&1
+        code=$?
+        cat "${PACKAGE_MODE_PRELOAD_DIR}/log"
+        echo "${code}" >"${status}.tmp"
+        mv "${status}.tmp" "${status}"
+    ) &
+    PACKAGE_MODE_PRELOAD_PID=$!
 }
 
 # Run discovery and save to file
@@ -553,7 +588,7 @@ echo "Running e2e tests with ${GINKGO_PROCS} parallel processes (timeout: ${GINK
 echo "Output interceptor mode: ${GINKGO_OUTPUT_INTERCEPTOR_MODE} (dup=show all output, swap=clean output)"
 echo "Reports will be saved to: ${REPORTS}"
 
-preload_package_mode_image
+start_package_mode_image_preload
 
 # Step 1: Run startup
 echo "🔄 [Test Execution] Step 1: Running startup..."

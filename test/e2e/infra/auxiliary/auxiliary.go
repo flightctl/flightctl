@@ -167,6 +167,17 @@ func PrepareServices(ctx context.Context, services []Service) (*Services, error)
 	return startServices(ctx, services, true)
 }
 
+// ConnectRegistry configures the deployment to use the registry, and leaves the
+// content of the registry alone. After PrepareServices this does not have to
+// wait until the images are there.
+func ConnectRegistry(ctx context.Context) (*Registry, error) {
+	registry := &Registry{}
+	if err := registry.Start(ctx, GetDockerNetwork(), true); err != nil {
+		return nil, fmt.Errorf("failed to start registry: %w", err)
+	}
+	return registry, nil
+}
+
 func startServices(ctx context.Context, services []Service, beforeDeployment bool) (*Services, error) {
 	network := GetDockerNetwork()
 	reuse := true

@@ -12,7 +12,9 @@ import (
 )
 
 const usage = `Usage: aux-service <command> <service>...
-  commands: start, stop, prepare (start before Flight Control is deployed; run start afterwards)
+  commands: start, stop,
+            prepare (start before Flight Control is deployed; run start or connect afterwards),
+            connect (make Flight Control use a registry that prepare started; only for registry)
   services: all, registry, git-server, prometheus, tracing, keycloak, trustify, model-registry`
 
 func main() {
@@ -32,6 +34,8 @@ func main() {
 		runStart(services)
 	case "prepare":
 		runPrepare(services)
+	case "connect":
+		runConnect(services)
 	case "stop":
 		runStop(services)
 	default:
@@ -79,6 +83,17 @@ func runPrepare(services []auxiliary.Service) {
 		logrus.Fatalf("Failed to prepare services: %v", err)
 	}
 	printServiceURLs(svcs)
+}
+
+func runConnect(services []auxiliary.Service) {
+	if len(services) != 1 || services[0] != auxiliary.ServiceRegistry {
+		logrus.Fatal("Only the registry is connected to Flight Control")
+	}
+	registry, err := auxiliary.ConnectRegistry(context.Background())
+	if err != nil {
+		logrus.Fatalf("Failed to connect the registry: %v", err)
+	}
+	fmt.Printf("registry: %s\n", registry.URL)
 }
 
 func runStartTracing(ctx context.Context) {
