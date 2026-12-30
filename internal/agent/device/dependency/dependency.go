@@ -254,6 +254,9 @@ type PrefetchManager interface {
 	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec, opts ...OCICollectOpt) error
 	// StatusMessage returns a human readable prefetch progress status message
 	StatusMessage(ctx context.Context) string
+	// PullsFinished returns true once after all pulls that BeforeUpdate reported
+	// as pending have ended, successfully or not.
+	PullsFinished() bool
 	// Cleanup fires all cleanupFn cancels active pulls and drains the queue
 	Cleanup()
 }
@@ -328,6 +331,8 @@ type prefetchManager struct {
 	tasks      map[imageRef]*prefetchTask
 	queue      chan imageRef
 	collectors []OCICollector
+	// awaitingPulls is set while a caller was told to wait for pending pulls.
+	awaitingPulls bool
 
 	deltaDesiredFingerprint string
 	deltaGeneration         uint64
@@ -849,6 +854,7 @@ func (m *prefetchManager) checkReady(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.awaitingPulls = false
 	var pending []string
 	for image, task := range m.tasks {
 		if ctx.Err() != nil {
@@ -869,6 +875,7 @@ func (m *prefetchManager) checkReady(ctx context.Context) error {
 	}
 
 	if len(pending) > 0 {
+		m.awaitingPulls = true
 		// ensure retry
 		return fmt.Errorf("%w: %v", errors.ErrPrefetchNotReady, pending)
 	}
@@ -2438,6 +2445,22 @@ func (m *prefetchManager) IsReady(ctx context.Context) bool {
 	return true
 }
 
+func (m *prefetchManager) PullsFinished() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.awaitingPulls {
+		return false
+	}
+	for _, task := range m.tasks {
+		if !task.done {
+			return false
+		}
+	}
+	m.awaitingPulls = false
+	return true
+}
+
 // cleanupStaleTasks removes tasks not in the provided target set
 // caller must hold m.mu lock
 func (m *prefetchManager) hasChangedTasks(targets map[imageRef]OCIPullTarget) bool {
@@ -2500,6 +2523,7 @@ func (m *prefetchManager) Cleanup() {
 	defer m.mu.Unlock()
 
 	m.collectors = nil
+	m.awaitingPulls = false
 	if len(m.tasks) == 0 {
 		return
 	}

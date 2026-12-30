@@ -371,6 +371,56 @@ func TestProcessTargetStopsAfterPrefetchRetryLimit(t *testing.T) {
 	require.False(t, errors.IsRetryable(task.err))
 }
 
+func TestPullsFinished(t *testing.T) {
+	first := imageRef{image: "quay.io/test/first:latest"}
+	second := imageRef{image: "quay.io/test/second:latest"}
+	testCases := []struct {
+		name   string
+		before map[imageRef]*prefetchTask
+		after  map[imageRef]*prefetchTask
+		want   bool
+	}{
+		{
+			name:   "When all pending pulls succeeded it should report it",
+			before: map[imageRef]*prefetchTask{first: {}, second: {done: true}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}, second: {done: true}},
+			want:   true,
+		},
+		{
+			name:   "When a pending pull ended with an error it should report it",
+			before: map[imageRef]*prefetchTask{first: {}},
+			after:  map[imageRef]*prefetchTask{first: {done: true, err: errors.ErrNoRetry}},
+			want:   true,
+		},
+		{
+			name:   "When one pull is still pending it should not report it",
+			before: map[imageRef]*prefetchTask{first: {}, second: {}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}, second: {}},
+		},
+		{
+			name:   "When a pull is waiting for its own retry it should not report it",
+			before: map[imageRef]*prefetchTask{first: {}},
+			after:  map[imageRef]*prefetchTask{first: {err: errors.ErrRetryable}},
+		},
+		{
+			name:   "When nothing was pending it should not report it",
+			before: map[imageRef]*prefetchTask{first: {done: true}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			manager := &prefetchManager{log: log.NewPrefixLogger("test"), tasks: tc.before}
+			_ = manager.checkReady(context.Background())
+
+			manager.tasks = tc.after
+			require.Equal(tc.want, manager.PullsFinished())
+			require.False(manager.PullsFinished(), "it should be reported only once")
+		})
+	}
+}
+
 func TestIsReady(t *testing.T) {
 	tests := []struct {
 		name            string

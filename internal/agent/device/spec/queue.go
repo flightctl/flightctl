@@ -270,6 +270,17 @@ func (m *queueManager) getOrCreateRequeueState(ctx context.Context, version int6
 	return state
 }
 
+func (m *queueManager) ResetBackoff(version int64) {
+	state, exists := m.requeueLookup[version]
+	if !exists {
+		return
+	}
+	m.log.Debugf("Resetting retry delay of template version: %d", version)
+	// Without previous tries, adding the version again does not delay it.
+	state.tries = 0
+	state.nextAvailable = time.Time{}
+}
+
 func (m *queueManager) shouldEnforceDelay(state *requeueState) bool {
 	if state.tries == 0 {
 		return false

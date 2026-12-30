@@ -108,6 +108,9 @@ type Manager interface {
 	GetDesired(ctx context.Context) (*v1beta1.Device, bool, error)
 	// CheckPolicy validates the update policy is ready to process.
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
+	// ResetBackoff makes a version that waits for its next attempt available
+	// right away, because what it was waiting for has happened.
+	ResetBackoff(version string) error
 	// SetClient sets the management client for fetching specs.
 	SetClient(client client.Management)
 	status.Exporter
@@ -127,6 +130,8 @@ type PriorityQueue interface {
 	IsFailed(version int64, specHash string) bool
 	// CheckPolicy validates the update policy is ready to process.
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
+	// ResetBackoff drops the retry delay of a version and starts it from the beginning.
+	ResetBackoff(version int64)
 }
 
 type cacheData struct {
