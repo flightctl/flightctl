@@ -26,7 +26,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: 1.27.5
           cache: false
 
       # Agent binary for linux/arm (GOARM=7).
