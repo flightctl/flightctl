@@ -235,7 +235,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			}, util.TIMEOUT, util.EVENTUALLY_POLLING_250).Should(BeTrue(), "quadlet and container apps should be removed")
 		})
 
-		It("should report degraded application status when pods are unavailable", Label("87531", "sanity", "agent", "slow"), func() {
+		It("should report degraded application status when pods are unavailable", Serial, Label("87531", "sanity", "agent", "slow"), func() {
 			By("Deploy helm application with mixed healthy and delayed-fail deployments")
 			mixedDeploymentsValues := map[string]interface{}{
 				"deployments": []interface{}{
@@ -472,7 +472,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			err = harness.WaitForApplicationSummary(deviceId, util.TIMEOUT, util.EVENTUALLY_POLLING_250, v1beta1.ApplicationsSummaryStatusHealthy)
 			Expect(err).ToNot(HaveOccurred())
 		})
-		It("runAs flightctl application with auth can be deployed to a device", Label("88004", "sanity", "agent", "slow"), func() {
+		It("runAs flightctl application with auth can be deployed to a device", Serial, Label("88004", "sanity", "agent", "slow"), func() {
 			By("Deploy a helm app with helm registry credentials")
 			creds := buildAuthJSON(services.Registry.Authenticated.Username, services.Registry.Authenticated.Password, services.Registry.Authenticated.HostPort, authFlightctlRepo)
 
