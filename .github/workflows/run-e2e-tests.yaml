@@ -42,7 +42,7 @@ on:
         type: boolean
         default: false
       seal_network:
-        description: "Block external network access (except GitHub) for the whole job"
+        description: "Block external network access (except GitHub) for the whole job; needs a dedicated runner"
         required: false
         type: boolean
         default: false

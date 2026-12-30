@@ -179,6 +179,9 @@ The seal needs `ghcr.io/flightctl/ci-images` to contain every image in `images.l
 after `Publish test images` has succeeded on `main`. On a branch that adds images, publish them to
 a test mirror first and set `TEST_IMAGE_MIRROR` for the run.
 
+The seal changes the runner's firewall, so it affects every job on that host. Run it only when the
+sealed shards have the host to themselves.
+
 `test/scripts/network_seal.sh start` and `stop` do the same around any other command.
 `SEAL_ALLOW_HOSTS` adds space-separated hostnames to the allowlist.
 
