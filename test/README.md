@@ -150,6 +150,9 @@ so a failing registry does not fail the tests.
   registry the image comes from, and repeat that up to three times.
 - **Publishing:** only `main` adds images to the copy, when `images.lock` changes. A pull request that
   adds or changes an image gets it from its own registry until it is merged.
+- **Checking a pull request:** when the lock file, the script or the image code of the harness changes,
+  the `Check test image mirror` workflow publishes all images to a registry on its own runner and pulls
+  from there. It writes nothing that other runs can see.
 - **Adding or changing an image:** put it in `images.lock` with any digest and run
   `make update-test-images`. An image without an entry still works, but has no copy.
 - **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs

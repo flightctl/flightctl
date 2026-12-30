@@ -1,0 +1,100 @@
+name: "Check test image mirror"
+
+# Tests publishing and using the copies of the test images before a merge.
+# Pull requests must not write to ghcr.io/flightctl/ci-images, so this publishes
+# to a registry that only exists on the runner. It cannot test the login to GHCR
+# or whether the package there is public.
+on:
+  pull_request:
+    paths:
+      - test/harness/containers/images*
+      - test/harness/containers/provider.go
+      - test/scripts/test_images.sh
+      - .github/workflows/check-test-image-mirror.yaml
+      - .github/workflows/publish-test-images.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  LOCAL_MIRROR: localhost:5000/ci-images
+
+jobs:
+  check-test-image-mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Saved by the integration tests on main.
+      - name: Restore Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-integration-go-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-integration-go-
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+
+      - name: Start a registry
+        run: |
+          image=quay.io/flightctl/e2eregistry:2
+          test/scripts/test_images.sh pull docker "${image}"
+          docker run --detach --name mirror --publish 127.0.0.1:5000:5000 "${image}"
+          curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-all-errors http://localhost:5000/v2/
+          # Podman and skopeo use HTTPS unless told otherwise. Docker does not for localhost.
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' >"${RUNNER_TEMP}/registries.conf"
+          echo "CONTAINERS_REGISTRIES_CONF=${RUNNER_TEMP}/registries.conf" >>"${GITHUB_ENV}"
+          # From here on, the scripts and tests use this registry as the mirror.
+          echo "TEST_IMAGE_MIRROR=${LOCAL_MIRROR}" >>"${GITHUB_ENV}"
+
+      - name: Publish all images
+        run: |
+          test/scripts/test_images.sh publish
+          df -h /
+
+      - name: Publish again, which must copy nothing
+        run: |
+          test/scripts/test_images.sh publish | tee "${RUNNER_TEMP}/publish.log"
+          if grep -v "is up to date" "${RUNNER_TEMP}/publish.log"; then
+            echo "::error::The second publish copied images that the registry already has"
+            exit 1
+          fi
+
+      - name: Pull with the script
+        run: |
+          image=docker.io/library/redis:7-alpine
+          for cli in docker podman; do
+            test/scripts/test_images.sh pull "${cli}" "${image}" | tee "${RUNNER_TEMP}/pull.log"
+            grep --fixed-strings "from ${LOCAL_MIRROR}@" "${RUNNER_TEMP}/pull.log"
+            "${cli}" run --rm "${image}" redis-server --version
+          done
+          # The next step must pull it again.
+          docker image rm --force "$(docker image inspect --format '{{.Id}}' "${image}")"
+
+      - name: Pull with the test harness
+        env:
+          DISABLE_FIPS: true
+        run: |
+          go run ./test/integration/preflight start
+          # The first name is the one that the harness asked for, the second one is where it came from.
+          docker ps --format '{{.Image}}' | grep --invert-match e2eregistry | tee "${RUNNER_TEMP}/images"
+          grep --quiet redis "${RUNNER_TEMP}/images"
+          while read -r image; do
+            sources="$(docker image inspect --format '{{join .RepoDigests " "}}' "${image}")"
+            echo "${image}: ${sources}"
+            [[ "${sources}" == *"${LOCAL_MIRROR}@"* ]] || { echo "::error::${image} did not come from the mirror"; exit 1; }
+          done <"${RUNNER_TEMP}/images"
