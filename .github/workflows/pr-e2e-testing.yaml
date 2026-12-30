@@ -353,9 +353,10 @@ jobs:
       # The collector image is not in the default backend build; build it
       # only for the runs whose label filter can select the collector suite.
       build_catalog_collector: ${{ needs.select-e2e.outputs.collector_selected == 'true' }}
-      # E2E does not consume the multi-arch CLI artifacts server; skipping it
-      # removes the longest backend image build from the shard critical path.
-      build_cli_artifacts: false
+      # E2E does not consume the multi-arch CLI artifacts server. Pushes build it
+      # anyway, because only main may save the build cache that the Helm upgrade
+      # and smoke tests of every PR restore.
+      build_cli_artifacts: ${{ github.event_name == 'push' }}
       # FIPS validation runs as its own job below so it does not hold up the
       # E2E shards. It is still required by the aggregate e2e check.
       validate_fips: false
@@ -377,13 +378,16 @@ jobs:
       - name: Download backend images bundle
         uses: actions/download-artifact@v4
         with:
-          name: flightctl-images-bundle-${{ needs.compute-tag.outputs.tag }}
+          pattern: flightctl-images-bundle-*-${{ needs.compute-tag.outputs.tag }}
           path: artifacts
+          merge-multiple: true
 
       - name: Load images into podman
         run: |
           set -euo pipefail
-          podman load -i artifacts/flightctl-images-bundle.tar
+          for bundle in artifacts/flightctl-images-bundle-*.tar; do
+            podman load -i "${bundle}"
+          done
 
       - name: Install fips-validator
         run: |
@@ -505,11 +509,12 @@ jobs:
     strategy:
       matrix:
         include:
+          # The numbers of nodes have to match the e2e-tests job.
           - label_filter: 'sanity'
-            ginkgo_total_nodes: 10
+            ginkgo_total_nodes: 12
           # Explicitly selected labels also run on CS10, except microshift tests.
           - label_filter: 'sanity && agent && !microshift'
-            ginkgo_total_nodes: 5
+            ginkgo_total_nodes: 6
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -636,19 +641,17 @@ jobs:
             assignments.json
           retention-days: 1
 
-  # Intentionally does NOT need build-agent-images-unified: kind+Helm only need
-  # backend/CLI/chart, so shard jobs start in parallel with the RPM and agent
-  # image builds. Each shard waits for and downloads its agent artifacts while
-  # the backend deploys (see run-e2e-tests.yaml).
+  # Intentionally does NOT need any of the builds: each shard waits for their
+  # artifacts itself (see run-e2e-tests.yaml), and fails when a build does. A
+  # runner for a shard takes one to three minutes to boot and then another two to
+  # set up, which now overlaps with the builds.
   e2e-tests:
-    needs:
-      - compute-tag
-      - select-e2e
-      - build-images-and-charts
-      - build-flightctl-cli
-      - discover-e2e-tests
+    needs: [compute-tag, reuse-e2e, select-e2e]
     if: |
+      !cancelled() &&
+      needs.compute-tag.result == 'success' &&
       needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     strategy:
       fail-fast: false
@@ -658,19 +661,22 @@ jobs:
           - os_id: cs9-bootc
             backend_type: helm
             label_filter: 'sanity'
-            ginkgo_total_nodes: 10
+            ginkgo_total_nodes: 12
+            ginkgo_nodes: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'
           ## CS10: sanity agent tests plus explicitly selected labels; microshift tests are
           ## excluded until its kernel includes xt_conntrack/xt_comment modules required by
           ## kube-proxy. CS9 provides full microshift coverage via the v12 OKD SCOS variant.
           - os_id: cs10-bootc
             backend_type: helm
             label_filter: 'sanity && agent && !microshift'
-            ginkgo_total_nodes: 5
+            ginkgo_total_nodes: 6
+            ginkgo_nodes: '[1, 2, 3, 4, 5, 6]'
     uses: ./.github/workflows/run-e2e-tests.yaml
     with:
       os_id: ${{ matrix.os_id }}
       backend_type: ${{ matrix.backend_type }}
       ginkgo_total_nodes: ${{ matrix.ginkgo_total_nodes }}
+      ginkgo_nodes: ${{ matrix.ginkgo_nodes }}
       # Two processes only for the plain sanity selection: suites outside it
       # restart shared services and are not written to run side by side.
       # Job outputs are strings and the input is a number: without fromJSON GitHub

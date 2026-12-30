@@ -80,7 +80,8 @@ sudo rm -f "${variants_log}" "${qcow2_log}"
 (
   set -euo pipefail
   echo "Building variants for ${OS_ID}"
-  sudo -E "${SCRIPT_DIR}/build.sh" --variants 2>&1 | tee "${variants_log}"
+  # The disk image takes longer, so let it go first where both need the CPU.
+  sudo -E nice -n 10 "${SCRIPT_DIR}/build.sh" --variants 2>&1 | tee "${variants_log}"
   sudo chown -R "$(id -un)":"$(id -gn)" "${ARTIFACTS_OUTPUT_DIR}" || true
 ) &
 VARIANTS_PID=$!
