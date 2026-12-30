@@ -697,9 +697,19 @@ jobs:
     if: |
       needs.compute-tag.outputs.any_changed == 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite_name: core-v1alpha1
+            suites: core/v1alpha1
+          - suite_name: core-v1beta1-imagebuilder
+            suites: core/v1beta1,imagebuilder/v1alpha1
     uses: ./.github/workflows/run-api-tests.yaml
     with:
       tag: ${{ needs.compute-tag.outputs.tag }}
+      suites: ${{ matrix.suites }}
+      suite_name: ${{ matrix.suite_name }}
 
   e2e:
     runs-on: ubuntu-24.04

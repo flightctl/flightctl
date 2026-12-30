@@ -70,10 +70,7 @@ func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 		return err
 	}
 	image := util.NewDeviceImageReference(util.DeviceTags.V12).String()
-	if _, err := harness.VM.RunSSH([]string{"sudo", "podman", "pull", "--quiet", image}, nil); err != nil {
-		return fmt.Errorf("pull %s: %w", image, err)
-	}
-	if _, err := harness.VM.RunSSH([]string{"sudo", "bootc", "switch", "--transport", "containers-storage", "--retain", image}, nil); err != nil {
+	if _, err := harness.VM.RunSSH([]string{"sudo", "bootc", "switch", "--transport", "registry", "--retain", image}, nil); err != nil {
 		return fmt.Errorf("bootc switch to %s: %w", image, err)
 	}
 	if err := harness.RebootVMAndWaitForSSH(15*time.Second, 5); err != nil {
