@@ -18,6 +18,11 @@ on:
         required: false
         default: ''
         type: string
+      seal_network:
+        description: 'Block external network access (except GitHub) in the e2e jobs'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -682,6 +687,7 @@ jobs:
       # Same flag that decided whether the collector image was built: the
       # suite's environment is only exported for runs that can select it.
       catalog_collector_selected: ${{ needs.select-e2e.outputs.collector_selected == 'true' }}
+      seal_network: ${{ github.event_name == 'workflow_dispatch' && inputs.seal_network || false }}
 
   api-tests:
     needs:

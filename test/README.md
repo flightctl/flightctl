@@ -167,6 +167,21 @@ Each e2e shard records the external hosts that its containers, kind nodes and VM
 setup and during the tests. The table is in the job summary, and nothing is blocked. To do the same
 around other commands, use `test/scripts/network_audit.py`.
 
+### Sealed e2e runs
+
+The `Run E2E Tests` workflow has a `seal_network` input. When it is enabled, the job blocks all
+outbound traffic except GitHub (Actions artifacts and the image mirror) and private networks, for
+setup and tests. The network audit report shows every host that was contacted, so a new dependency
+on Docker Hub, Quay, a Go proxy, apt, or another external service fails instead of being downloaded
+silently.
+
+The seal needs `ghcr.io/flightctl/ci-images` to contain every image in `images.lock`, so run it
+after `Publish test images` has succeeded on `main`. On a branch that adds images, publish them to
+a test mirror first and set `TEST_IMAGE_MIRROR` for the run.
+
+`test/scripts/network_seal.sh start` and `stop` do the same around any other command.
+`SEAL_ALLOW_HOSTS` adds space-separated hostnames to the allowlist.
+
 ## E2E testing
 
 This type of testing verifies the interaction of our software components with
