@@ -19,7 +19,7 @@ destination="${3:?destination directory is required}"
 
 run_url="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:?}/actions/runs/${GITHUB_RUN_ID:?}"
 timeout="${ARTIFACT_TIMEOUT_SECONDS:-2700}"
-interval="${ARTIFACT_POLL_SECONDS:-10}"
+interval="${ARTIFACT_POLL_SECONDS:-5}"
 producer_interval="${ARTIFACT_PRODUCER_POLL_SECONDS:-60}"
 attempt="${GITHUB_RUN_ATTEMPT:-1}"
 

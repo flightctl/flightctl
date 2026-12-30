@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -140,6 +141,55 @@ func TestEnrollmentHostMappingFromServer(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestWaitForPackageModeImage(t *testing.T) {
+	tests := []struct {
+		name      string
+		noPath    bool
+		before    string
+		later     string
+		canceled  bool
+		wantError string
+	}{
+		{name: "When no status file is configured it should not wait", noPath: true},
+		{name: "When the image is already loaded it should return", before: "0\n"},
+		{name: "When the image is still being loaded it should wait for it", later: "0\n"},
+		{name: "When loading the image failed it should report the status", before: "125\n", wantError: "failed with status 125"},
+		{name: "When the image never arrives it should stop with the context", canceled: true, wantError: "was not preloaded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "status")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.noPath {
+				t.Setenv(packageModeImageStatusEnv, "")
+			} else {
+				t.Setenv(packageModeImageStatusEnv, path)
+			}
+			if tt.before != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tt.before), 0o600))
+			}
+			if tt.canceled {
+				cancel()
+			}
+			if tt.later != "" {
+				require.NoError(t, os.WriteFile(path+".tmp", []byte(tt.later), 0o600))
+				renamed := make(chan error, 1)
+				time.AfterFunc(50*time.Millisecond, func() { renamed <- os.Rename(path+".tmp", path) })
+				defer func() { require.NoError(t, <-renamed) }()
+			}
+
+			err := waitForPackageModeImage(ctx)
+
+			if tt.wantError != "" {
+				require.ErrorContains(t, err, tt.wantError)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

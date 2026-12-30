@@ -12,8 +12,8 @@
 #   services  Start the shared auxiliary services, and upload the agent and app
 #             images to their registry once "fetch" has them.
 #   vm        Start booting the worker VMs. Needs a running backend.
-#   connect   Wait for "services" and make the backend use the registry. Needs a
-#             running backend.
+#   connect   Make the backend use the registry, and wait until the registry has
+#             all images. Needs a running backend.
 #
 # All except "connect" return while the work goes on in the background. Requires
 # the environment of fetch_run_artifact.sh.
@@ -62,13 +62,17 @@ services)
     # The VMs need the same certificates, so do not create them twice.
     make bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem
     # Without the image bundles, "prepare" only starts the services and mirrors
-    # the external images. Both bundles have to be there together after that:
-    # the registry counts as complete once something was uploaded.
+    # the external images.
     # shellcheck disable=SC2016
     "${background}" start aux-services bash -euc '
         "$0" wait e2e-binaries
         bin/aux-service prepare all
-        printf "%(%T)T services started\n" -1
+    ' "${background}"
+    # Both bundles have to be there together: the registry counts as complete
+    # once something was uploaded.
+    # shellcheck disable=SC2016
+    "${background}" start aux-images bash -euc '
+        "$0" wait aux-services
         "$0" wait agent-images
         "$0" wait app-images
         mkdir -p bin/agent-artifacts
@@ -89,7 +93,10 @@ vm)
     ;;
 connect)
     "${background}" wait aux-services
-    bin/aux-service start all
+    # This restarts workers of the backend, so do it while the images are on
+    # their way.
+    bin/aux-service connect registry
+    "${background}" wait aux-images
     ;;
 *)
     echo "Unknown phase: ${phase}" >&2
