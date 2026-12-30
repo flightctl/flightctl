@@ -28,6 +28,7 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	gitmemory "github.com/go-git/go-git/v5/storage/memory"
+	"github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -345,7 +346,13 @@ func getAuth(ctx context.Context, repository *domain.Repository, cfg *config.Con
 // ensuring that fallback receives the same connection timeout as key-based auth.
 func defaultSSHAuthWithTimeout(repoURL string, cfg *config.Config) (transport.AuthMethod, error) {
 	endpoint, err := transport.NewEndpoint(repoURL)
-	if err != nil || endpoint.Protocol != "ssh" {
+	if err != nil {
+		// Preserve the existing fallback for malformed URLs: the Git operation
+		// reports the URL error with its own context.
+		logrus.WithError(err).Warn("failed to parse repository URL for SSH auth")
+		return nil, nil
+	}
+	if endpoint.Protocol != "ssh" {
 		return nil, nil
 	}
 

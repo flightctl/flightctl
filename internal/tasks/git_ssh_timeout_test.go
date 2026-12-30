@@ -106,3 +106,15 @@ func TestGetAuthSSHAgentClientConfigHasConnectTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 30*time.Second, clientConfig.Timeout)
 }
+
+func TestGetAuthMalformedURLFallsBackToNoAuth(t *testing.T) {
+	spec := domain.RepositorySpec{}
+	require.NoError(t, spec.FromGitRepoSpec(domain.GitRepoSpec{
+		Type: domain.GitRepoSpecTypeGit,
+		Url:  "https://[::1/repo.git",
+	}))
+
+	auth, err := getAuth(context.Background(), &domain.Repository{Spec: spec}, nil)
+	require.NoError(t, err)
+	require.Nil(t, auth)
+}
