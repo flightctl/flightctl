@@ -329,6 +329,11 @@ insecure = true
 prefix = "ghcr.io"
 location = "${MIRROR_REGISTRY}"
 insecure = true
+
+[[registry]]
+prefix = "docker.io"
+location = "${MIRROR_REGISTRY}"
+insecure = true
 EOF
   sudo chown root:root "$mirror_file"
 

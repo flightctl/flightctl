@@ -58,9 +58,12 @@ func lockedDigest(lock, image string) string {
 	return ""
 }
 
-// imageRepository returns image without its tag. A colon before the last slash belongs
-// to the port of the registry.
+// imageRepository returns image without its tag or digest. A colon before the
+// last slash belongs to the port of the registry.
 func imageRepository(image string) string {
+	if at := strings.LastIndex(image, "@"); at >= 0 {
+		return image[:at]
+	}
 	if colon := strings.LastIndex(image, ":"); colon > strings.LastIndex(image, "/") {
 		return image[:colon]
 	}

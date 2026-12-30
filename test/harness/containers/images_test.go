@@ -12,7 +12,7 @@ import (
 )
 
 func TestImageLock(t *testing.T) {
-	entry := regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]+/[a-z0-9./_-]+:[A-Za-z0-9._-]+ sha256:[0-9a-f]{64}$`)
+	entry := regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]+/[a-z0-9./_-]+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64}) sha256:[0-9a-f]{64}$`)
 	seen := map[string]bool{}
 	for line := range strings.Lines(imageLock) {
 		line = strings.TrimSpace(line)
@@ -31,6 +31,9 @@ func TestImageSources(t *testing.T) {
 	const image = "docker.io/library/redis:7-alpine"
 	digest := lockedDigest(imageLock, image)
 	require.NotEmpty(t, digest)
+	const payloadImage = "quay.io/okd/scos-content@sha256:c71d447bde99e4c6fa8bc2c485e5343f2ba5292c17051c512db4a1a0b97b0df8"
+	payloadDigest := lockedDigest(imageLock, payloadImage)
+	require.NotEmpty(t, payloadDigest)
 
 	tests := []struct {
 		name   string
@@ -50,6 +53,11 @@ func TestImageSources(t *testing.T) {
 			want:   []string{"localhost:5000/mirror@" + digest, "docker.io/library/redis@" + digest},
 		},
 		{
+			name:  "When an image is pinned by digest it should use its repository with that digest",
+			image: payloadImage,
+			want:  []string{defaultImageMirror + "@" + payloadDigest, "quay.io/okd/scos-content@" + payloadDigest},
+		},
+		{
 			name:  "When an image is not locked it should return no sources",
 			image: "localhost/git-server:latest",
 		},
@@ -66,6 +74,7 @@ func TestImageRepository(t *testing.T) {
 	require.Equal(t, "quay.io/org/app", imageRepository("quay.io/org/app:v1"))
 	require.Equal(t, "localhost:5000/app", imageRepository("localhost:5000/app:v1"))
 	require.Equal(t, "localhost:5000/app", imageRepository("localhost:5000/app"))
+	require.Equal(t, "quay.io/okd/scos-content", imageRepository("quay.io/okd/scos-content@sha256:c71d447bde99e4c6fa8bc2c485e5343f2ba5292c17051c512db4a1a0b97b0df8"))
 }
 
 func TestFromSources(t *testing.T) {

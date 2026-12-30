@@ -65,6 +65,21 @@ var externalTestImages = []string{
 	"quay.io/rh_ee_camadorg/oci-app-ko:latest",
 	"ghcr.io/homebrew/core/sqlite:3.50.2",
 	"registry.access.redhat.com/ubi9/python-312:latest",
+	// Microshift payload images. They are pulled by digest, so the copy keeps
+	// the manifest list and the local registry serves them by that digest.
+	"docker.io/kindest/kindnetd@sha256:7a9c9fa59dd517cdc2c82eef1e51392524dd285e9cf7cb5a851c49f294d6cd11",
+	"ghcr.io/topolvm/topolvm-with-sidecar:0.36.2",
+	"quay.io/okd/scos-content@sha256:15f7c73f9dc18306517efbe262185db61897fe61677d8e3d20b9944217d6c915",
+	"quay.io/okd/scos-content@sha256:353c0d285cf299d838db5ca9e7220d03c984c92d791d9c20ca4bbc7ecd6dfa6d",
+	"quay.io/okd/scos-content@sha256:459c4a1cef26ce99a3e0ac6706f6dc4ae74077520ca5913142f1879252fc54e0",
+	"quay.io/okd/scos-content@sha256:54079c187b09c1c2b7c4d02be9d439fa3d81ceef5a7de589e82bccc6b2c06737",
+	"quay.io/okd/scos-content@sha256:6840ef0af4ff577e791b513218e3bb7ab2c11b88511c03f54f14463205dfd536",
+	"quay.io/okd/scos-content@sha256:90eb67d5e93e014b8da68330a4b10d044f9c44645c4b77e9e88a7a0bec91f606",
+	"quay.io/okd/scos-content@sha256:aa36c472584a0c689573eda62e425ebb25452b2a33c5254287950407d4f67f69",
+	"quay.io/okd/scos-content@sha256:b30af9c33bd2e2ff2a6adc7cabbbd7dbc4d0550a8c0fee1ed1d979898311fcb3",
+	"quay.io/okd/scos-content@sha256:c71d447bde99e4c6fa8bc2c485e5343f2ba5292c17051c512db4a1a0b97b0df8",
+	"quay.io/okd/scos-content@sha256:e720c586aada1b5ef44c5fee27aa84f7279205108689ea2942d3eabfda7e831c",
+	"quay.io/okd/scos-content@sha256:f1ca9a58e0ebd6ede8f22c9695a0c492ae8798f2caf156e5b0a81359d7fca9ad",
 }
 
 // MirrorExternalTestImages copies each image in externalTestImages straight
@@ -107,11 +122,22 @@ func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 	if idx := strings.Index(ref, "/"); idx != -1 {
 		path = ref[idx+1:]
 	}
+	args := []string{"copy", "--dest-tls-verify=false"}
+	if at := strings.Index(path, "@"); at != -1 {
+		// A digest reference is pulled by digest. Push the whole manifest list
+		// under a tag, so the registry also serves it by that digest.
+		short := strings.TrimPrefix(path[at+1:], "sha256:")
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		path = path[:at] + ":payload-" + short
+		args = append(args, "--all", "--preserve-digests")
+	}
 	dst := fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)
 
 	return containers.FromImageSources(ctx, ref, func(ctx context.Context, source string) error {
 		//nolint:gosec // G204: source comes from images.lock and dst is the test registry.
-		output, err := exec.CommandContext(ctx, "skopeo", "copy", "--dest-tls-verify=false", "docker://"+source, dst).CombinedOutput()
+		output, err := exec.CommandContext(ctx, "skopeo", append(args, "docker://"+source, dst)...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("skopeo copy: %w, output: %s", err, string(output))
 		}
