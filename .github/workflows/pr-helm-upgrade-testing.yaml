@@ -138,6 +138,7 @@ jobs:
         uses: ./.github/actions/deploy-backend-with-helm
         with:
           tag: ${{ needs.build-baseline.outputs.git_tag }}
+          cli_tag: ${{ needs.build-baseline.outputs.cli_git_tag }}
           base-domain: ${{ steps.get-ip.outputs.base-domain }}
 
       - name: "[BASELINE] Check deployment"
