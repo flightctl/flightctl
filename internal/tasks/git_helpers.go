@@ -348,8 +348,9 @@ func defaultSSHAuthWithTimeout(repoURL string, cfg *config.Config) (transport.Au
 	endpoint, err := transport.NewEndpoint(repoURL)
 	if err != nil {
 		// Preserve the existing fallback for malformed URLs: the Git operation
-		// reports the URL error with its own context.
-		logrus.WithError(err).Warn("failed to parse repository URL for SSH auth")
+		// reports the URL error with its own context. Do not log the parse error
+		// because it can contain the URL's userinfo, including a password.
+		logrus.Warn("failed to parse repository URL for SSH auth; falling back to no auth")
 		return nil, nil
 	}
 	if endpoint.Protocol != "ssh" {
