@@ -186,17 +186,6 @@ jobs:
           CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
         run: test/scripts/prepare_e2e_shard.sh services "${AGENT_OS_ID}"
 
-      # ========== PREPARE VMS WHILE THE BACKEND DEPLOYS ==========
-      # Prewarm needs only the qcow2 and test binaries, both of which are
-      # downloaded in the background. Start it before the backend so the VM
-      # boot overlaps with the Helm install and API readiness wait.
-      - name: Start VM prewarm
-        env:
-          AGENT_OS_ID: ${{ inputs.os_id }}
-          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
-          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
-        run: test/scripts/prepare_e2e_shard.sh vm
-
       # ========== DEPLOY BACKEND WITH HELM ==========
       - name: Deploy backend with Helm
         uses: ./.github/actions/deploy-backend-with-helm
@@ -217,7 +206,16 @@ jobs:
           # This starts right after the Helm install, which does not wait.
           retries: '300'
 
-      # ========== CONNECT THE SERVICES ==========
+      # ========== PREPARE VMS AND CONNECT THE SERVICES ==========
+      # The first suite would otherwise cold-boot the VMs and create their
+      # pristine snapshots on the critical path.
+      - name: Start VM prewarm
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
+          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
+        run: test/scripts/prepare_e2e_shard.sh vm
+
       # The services start before the backend exists, so only now can it be told
       # to use their registry.
       - name: Connect the backend to the auxiliary services
