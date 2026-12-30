@@ -47,9 +47,9 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
 ENV IMAGE_STORAGE_DIR=/usr/lib/containers/storage
 ENV IMAGE_LIST_FILE=${IMAGE_STORAGE_DIR}/image-list.txt
 
-RUN set -eux; \
-    mkdir -p "${IMAGE_STORAGE_DIR}"; \
-    : > "${IMAGE_LIST_FILE}"; \
+RUN set -eux && \
+    mkdir -p "${IMAGE_STORAGE_DIR}" && \
+    : > "${IMAGE_LIST_FILE}" && \
     for release in /usr/share/microshift/release/release*-"$(uname -m)".json; do \
         jq -r '.images[]' "${release}"; \
     done | sort -u | while read -r img; do \
@@ -67,17 +67,17 @@ RUN set -eux; \
         echo "${img},${sha}" >> "${IMAGE_LIST_FILE}"; \
     done
 
-RUN cat > /usr/bin/microshift-copy-images <<'EOF'
-#!/bin/bash
-set -euo pipefail
-: "${IMAGE_STORAGE_DIR:=/usr/lib/containers/storage}"
-: "${IMAGE_LIST_FILE:=${IMAGE_STORAGE_DIR}/image-list.txt}"
-while IFS=, read -r img sha; do
-    [ -n "${img}" ] || continue
-    skopeo copy --preserve-digests \
-        "dir:${IMAGE_STORAGE_DIR}/${sha}" "containers-storage:${img}"
-done < "${IMAGE_LIST_FILE}"
-EOF
+RUN printf '%s\n' \
+        '#!/bin/bash' \
+        'set -euo pipefail' \
+        ': "${IMAGE_STORAGE_DIR:=/usr/lib/containers/storage}"' \
+        ': "${IMAGE_LIST_FILE:=${IMAGE_STORAGE_DIR}/image-list.txt}"' \
+        'while IFS=, read -r img sha; do' \
+        '    [ -n "${img}" ] || continue' \
+        '    skopeo copy --preserve-digests \' \
+        '        "dir:${IMAGE_STORAGE_DIR}/${sha}" "containers-storage:${img}"' \
+        'done < "${IMAGE_LIST_FILE}"' \
+        > /usr/bin/microshift-copy-images
 RUN chmod 0755 /usr/bin/microshift-copy-images && \
     mkdir -p /usr/lib/systemd/system/microshift.service.d && \
     printf '%s\n' \
