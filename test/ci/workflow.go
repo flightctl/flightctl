@@ -43,6 +43,12 @@ type Job struct {
 	With    map[string]any    `yaml:"with"`
 	Outputs map[string]string `yaml:"outputs"`
 	Steps   []Step            `yaml:"steps"`
+
+	Strategy struct {
+		Matrix struct {
+			Include []map[string]any `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
 }
 
 // Input is one workflow_call input declaration.

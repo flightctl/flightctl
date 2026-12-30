@@ -203,9 +203,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "Loading PR branch backend images into kind"
-          kind load image-archive artifacts-pr/flightctl-images-bundle.tar
+          for bundle in artifacts-pr/flightctl-images-bundle-*.tar; do
+            kind load image-archive "${bundle}"
+            rm "${bundle}"
+          done
           echo "PR images loaded successfully"
-          rm -f artifacts-pr/flightctl-images-bundle.tar
 
       - name: "[HEAD] Download CLI"
         uses: actions/download-artifact@v4

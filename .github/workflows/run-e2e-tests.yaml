@@ -14,9 +14,12 @@ on:
         default: "helm"
       ginkgo_total_nodes:
         description: "Total number of Ginkgo nodes"
-        required: false
+        required: true
         type: number
-        default: 4
+      ginkgo_nodes:
+        description: "JSON list of the node numbers, from 1 to ginkgo_total_nodes"
+        required: true
+        type: string
       ginkgo_label_filter:
         description: "Ginkgo label filter"
         required: false
@@ -43,27 +46,12 @@ on:
         default: false
 
 jobs:
-  generate-matrix:
-    runs-on: ubuntu-24.04
-    outputs:
-      nodes: ${{ steps.generate.outputs.nodes }}
-    steps:
-      - name: Generate node matrix
-        id: generate
-        env:
-          GINKGO_TOTAL_NODES: ${{ inputs.ginkgo_total_nodes }}
-        run: |
-          nodes=$(seq 1 "${GINKGO_TOTAL_NODES}" | jq -R . | jq -s -c .)
-          echo "nodes=${nodes}" >> "$GITHUB_OUTPUT"
-          echo "Generated nodes matrix: ${nodes}"
-
   e2e-test:
     runs-on: flightctl-ci-runner
-    needs: generate-matrix
     strategy:
       fail-fast: false
       matrix:
-        ginkgo_node: ${{ fromJson(needs.generate-matrix.outputs.nodes) }}
+        ginkgo_node: ${{ fromJSON(inputs.ginkgo_nodes) }}
     env:
       DOCKER_BUILDKIT: 1
       BUILDKIT_PROGRESS: plain
@@ -114,9 +102,12 @@ jobs:
           sudo install -m 0755 "${tmp}/gh_${GH_CLI_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh
           gh --version
 
+      # The parent workflow starts the shards together with the builds, so that
+      # booting a runner and its setup overlap with them. The artifacts are
+      # downloaded in the background, each as soon as its job uploads it.
+      #
       # ========== PREPARE THE BACKEND CLUSTER IN PARALLEL WITH SETUP ==========
-      # Its artifacts exist before a shard starts, and it needs none of the
-      # setup below. The deploy step waits for it.
+      # It needs none of the setup below. The deploy step waits for it.
       - name: Start backend cluster preparation
         env:
           TAG: ${{ inputs.tag }}
@@ -137,24 +128,14 @@ jobs:
           echo "Label filter: ${GINKGO_LABEL_FILTER}"
           echo "Hash: ${HASH}"
 
-      - name: Download test discovery
-        uses: actions/download-artifact@v4
-        with:
-          name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
-          path: .
-
-      # The parent workflow starts shards as soon as backend/CLI/chart artifacts
-      # are ready, which can be several minutes before the agent image build
-      # finishes. Each download starts as soon as its artifact exists, while the
-      # steps that do not need it run.
       - name: Start downloading test binaries and agent artifacts
         env:
           OS_ID: ${{ inputs.os_id }}
           TAG: ${{ inputs.tag }}
-          BINARIES: e2e-binaries-${{ steps.compute-hash.outputs.hash }}-${{ inputs.tag }}
+          FILTER_HASH: ${{ steps.compute-hash.outputs.hash }}
           GINKGO_NODE: ${{ matrix.ginkgo_node }}
           GH_TOKEN: ${{ github.token }}
-        run: test/scripts/prepare_e2e_shard.sh fetch "${OS_ID}" "${TAG}" "${BINARIES}" "${GINKGO_NODE}"
+        run: test/scripts/prepare_e2e_shard.sh fetch "${OS_ID}" "${TAG}" "${FILTER_HASH}" "${GINKGO_NODE}"
 
       - name: Free disk space
         run: |
@@ -171,36 +152,7 @@ jobs:
           # crun, protoc, and oras. Skipping avoids apt upgrades every job.
           skip_package_install: 'true'
 
-      # ========== DEPLOY BACKEND WITH HELM ==========
-      - name: Deploy backend with Helm
-        uses: ./.github/actions/deploy-backend-with-helm
-        with:
-          tag: ${{ inputs.tag }}
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
-          auth-type: k8s
-          kind-config: test/scripts/kind_cluster.yaml
-          display-summary: ${{ matrix.ginkgo_node == 1 }}
-          wait: false
-          prepared-by: backend-cluster
-
-      - name: Wait for API readiness
-        uses: ./.github/actions/wait-for-api-readiness
-        with:
-          base-domain: ${{ steps.base-domain.outputs.base_domain }}
-          # This starts right after the Helm install, which does not wait.
-          retries: '300'
-
-      # ========== PREPARE VMS, SERVICES AND IMAGES ==========
-      # The first suite would otherwise cold-boot the VMs and create their
-      # pristine snapshots on the critical path.
-      - name: Start VM prewarm
-        env:
-          AGENT_OS_ID: ${{ inputs.os_id }}
-          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
-          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
-        run: test/scripts/prepare_e2e_shard.sh vm
-
+      # ========== START THE SERVICES WHILE THE BACKEND IS BUILT ==========
       # The shared services and every suite have to use the same container
       # engine, or they start second copies of each other's containers. The
       # package-mode suite needs Podman, so all of them get this Podman API.
@@ -222,21 +174,53 @@ jobs:
           cat "${dir}/service.log"
           exit 1
 
+      # Suite processes reuse the services; E2E_AUX_SEED_MARKER prevents
+      # repeated uploads of the image bundles.
       - name: Start auxiliary services
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
           DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
           CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
-        run: test/scripts/prepare_e2e_shard.sh services
+        run: test/scripts/prepare_e2e_shard.sh services "${AGENT_OS_ID}"
 
-      # Suite processes reuse the services; E2E_AUX_SEED_MARKER prevents
-      # repeated uploads.
-      - name: Upload image bundles to the shared registry
+      # ========== DEPLOY BACKEND WITH HELM ==========
+      - name: Deploy backend with Helm
+        uses: ./.github/actions/deploy-backend-with-helm
+        with:
+          tag: ${{ inputs.tag }}
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          additional-values-files: deploy/helm/flightctl/values.e2e.yaml
+          auth-type: k8s
+          kind-config: test/scripts/kind_cluster.yaml
+          display-summary: ${{ matrix.ginkgo_node == 1 }}
+          wait: false
+          prepared-by: backend-cluster
+
+      - name: Wait for API readiness
+        uses: ./.github/actions/wait-for-api-readiness
+        with:
+          base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          # This starts right after the Helm install, which does not wait.
+          retries: '300'
+
+      # ========== PREPARE VMS AND CONNECT THE SERVICES ==========
+      # The first suite would otherwise cold-boot the VMs and create their
+      # pristine snapshots on the critical path.
+      - name: Start VM prewarm
+        env:
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
+          E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
+        run: test/scripts/prepare_e2e_shard.sh vm
+
+      # The services start before the backend exists, so only now can it be told
+      # to use their registry.
+      - name: Connect the backend to the auxiliary services
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
           DOCKER_HOST: ${{ steps.podman-api.outputs.host }}
           CONTAINER_HOST: ${{ steps.podman-api.outputs.host }}
-        run: test/scripts/prepare_e2e_shard.sh images "${AGENT_OS_ID}"
+        run: test/scripts/prepare_e2e_shard.sh connect
 
       - name: Wait for VM prewarm
         env:

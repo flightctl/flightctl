@@ -157,13 +157,24 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 // is set; without it they are uploaded on every call so fixtures match the
 // current checkout even when the registry was populated by an earlier run.
 func StartServices(ctx context.Context, services []Service) (*Services, error) {
+	return startServices(ctx, services, false)
+}
+
+// PrepareServices is StartServices for the time before Flight Control is
+// deployed: it does everything except configuring the deployment to use the
+// registry. Call StartServices once the deployment is up to do that.
+func PrepareServices(ctx context.Context, services []Service) (*Services, error) {
+	return startServices(ctx, services, true)
+}
+
+func startServices(ctx context.Context, services []Service, beforeDeployment bool) (*Services, error) {
 	network := GetDockerNetwork()
 	reuse := true
 	s := &Services{reuse: reuse}
 	for _, svc := range services {
 		switch svc {
 		case ServiceRegistry:
-			s.Registry = &Registry{}
+			s.Registry = &Registry{deferRemap: beforeDeployment}
 			if err := s.Registry.Start(ctx, network, reuse); err != nil {
 				return nil, fmt.Errorf("failed to start registry: %w", err)
 			}

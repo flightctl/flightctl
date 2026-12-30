@@ -83,8 +83,9 @@ runs:
       if: inputs.prepared-by == ''
       uses: actions/download-artifact@v4
       with:
-        name: flightctl-images-bundle-${{ steps.compute-tags.outputs.git_tag }}
+        pattern: flightctl-images-bundle-*-${{ steps.compute-tags.outputs.git_tag }}
         path: artifacts
+        merge-multiple: true
 
     - name: Download helm chart
       if: inputs.prepared-by == ''
@@ -186,7 +187,9 @@ runs:
       run: |
         set -euo pipefail
         echo "Loading backend service images into kind"
-        kind load image-archive artifacts/flightctl-images-bundle.tar
+        for bundle in artifacts/flightctl-images-bundle-*.tar; do
+          kind load image-archive "${bundle}"
+        done
         echo "Backend images loaded successfully"
 
     - name: Clean up backend bundle files
@@ -196,7 +199,7 @@ runs:
         set -euo pipefail
         echo "::group::Cleaning up backend bundle files"
         echo "Removing backend bundle (no longer needed after loading into kind)..."
-        rm artifacts/flightctl-images-bundle.tar
+        rm artifacts/flightctl-images-bundle-*.tar
         df -h
         echo "::endgroup::"
 
@@ -206,6 +209,8 @@ runs:
       shell: bash
       env:
         PREPARED_BY: ${{ inputs.prepared-by }}
+        # The step may in turn wait for the builds of the same workflow run.
+        BACKGROUND_STEP_TIMEOUT_SECONDS: 3600
       run: test/scripts/background_step.sh wait "${PREPARED_BY}"
 
     # ========== DEPLOY BACKEND ==========
@@ -289,12 +294,12 @@ runs:
           echo '```bash'
           echo "# Download artifacts"
           echo "mkdir -p bin artifacts"
-          echo "gh run download ${RUN_ID} -n flightctl-images-bundle-${IMAGE_TAG} -D bin"
+          echo "gh run download ${RUN_ID} -p 'flightctl-images-bundle-*-${IMAGE_TAG}' -D bin"
           echo "gh run download ${RUN_ID} -n helm-chart-${IMAGE_TAG} -D artifacts"
           echo ""
           echo "# Create kind cluster and load images"
           echo "kind create cluster --config ${KIND_CONFIG}"
-          echo "kind load image-archive bin/flightctl-images-bundle.tar"
+          echo 'for bundle in bin/flightctl-images-bundle-*/*.tar; do kind load image-archive "${bundle}"; done'
           echo ""
           echo "# Deploy"
           echo 'source ./test/scripts/functions && export BASE_DOMAIN=$(get_ext_ip).nip.io'

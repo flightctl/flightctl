@@ -26,7 +26,9 @@ trap cleanup EXIT
 install_packit() {
   packit >/dev/null 2>&1 || {
     echo "Installing packit"
-    dnf install -y packit
+    # The weak dependencies are half of the packages and only serve other
+    # commands of packit than the build.
+    dnf install -y --setopt=install_weak_deps=False packit
   }
 }
 

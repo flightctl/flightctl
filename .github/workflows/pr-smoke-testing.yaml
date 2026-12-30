@@ -108,14 +108,51 @@ jobs:
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: echo "BUILDAH_CACHE_PATH=${TMPDIR:-/var/tmp}/buildah-cache-$(id -u)" >> "$GITHUB_ENV"
 
-      - name: Restore buildah cache
+      # build-images-and-charts.yaml saves one cache for each group of images. This
+      # job builds all of them, so it restores every group and saves none.
+      - name: Restore Go build cache of the containers (workers)
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.BUILDAH_CACHE_PATH }}
-          key: ${{ runner.os }}-buildah-${{ github.run_id }}
+          key: ${{ runner.os }}-gobuild-backend-workers-${{ hashFiles('go.sum', 'packaging/images/el9/Containerfile.worker') }}
           restore-keys: |
+            ${{ runner.os }}-gobuild-backend-workers-
             ${{ runner.os }}-buildah-
+
+      - name: Restore Go build cache of the containers (runtimes)
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BUILDAH_CACHE_PATH }}
+          key: ${{ runner.os }}-gobuild-backend-runtimes-${{ hashFiles('go.sum', 'packaging/images/el9/Containerfile.worker') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-backend-runtimes-
+
+      - name: Restore Go build cache of the containers (rest)
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BUILDAH_CACHE_PATH }}
+          key: ${{ runner.os }}-gobuild-backend-rest-${{ hashFiles('go.sum', 'packaging/images/el9/Containerfile.worker') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-backend-rest-
+
+      - name: Restore Go build cache of the containers (cli)
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BUILDAH_CACHE_PATH }}
+          key: ${{ runner.os }}-gobuild-backend-cli-${{ hashFiles('go.sum', 'packaging/images/el9/Containerfile.worker') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-backend-cli-
+
+      # Go would delete the objects of a copy that is older than five days.
+      - name: Keep the restored build cache
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        run: |
+          mkdir -p "${BUILDAH_CACHE_PATH}"
+          find "${BUILDAH_CACHE_PATH}" -maxdepth 3 -name trim.txt -exec sh -c 'date +%s > "$1"' _ {} \;
 
       - name: Create cluster
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
@@ -124,13 +161,6 @@ jobs:
       - name: Deploy
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: DISABLE_FIPS="true" make deploy
-
-      - name: Save buildah cache
-        if: ${{ steps.changed-files.outputs.any_changed == 'true' && github.ref == 'refs/heads/main' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.BUILDAH_CACHE_PATH }}
-          key: ${{ runner.os }}-buildah-${{ github.run_id }}
 
       - name: Save Go modules cache
         # always(): populated by "Setup all dependencies"/build steps earlier in the job,

@@ -62,6 +62,12 @@ RUN echo -e '#!/bin/bash\necho "my site"' > /usr/lib/flightctl/custom-info.d/sit
     echo -e '#!/bin/bash\necho "no-show"' > /usr/lib/flightctl/custom-info.d/keyNotShown && \
     chmod 755 /usr/lib/flightctl/custom-info.d/*
 
+# Dependencies of the flightctl RPMs that the bootc image does not have. With
+# them in this cached stage, the RPMs install without repository metadata.
+RUN --mount=type=cache,target=/var/cache/dnf \
+    --mount=type=cache,target=/var/lib/dnf \
+    dnf install -y policycoreutils-python-utils oci-delta
+
 
 ARG SOURCE_GIT_TAG
 ARG SOURCE_GIT_COMMIT
@@ -130,7 +136,13 @@ RUN --mount=type=bind,from=project-bin,source=.,target=/build-context \
            /build-context/${RPM_DIR}/flightctl-greenboot-*.rpm \
            /build-context/${RPM_DIR}/flightctl-selinux-*.rpm /tmp/rpms/; \
         ls -l /tmp/rpms; \
-        dnf install -y /tmp/rpms/*.rpm; \
+        # dnf would skip a missing recommended package without the repositories.
+        if rpm -qp --recommends /tmp/rpms/*.rpm | cut -d" " -f1 | grep -v ^flightctl- | xargs -r rpm -q --whatprovides && \
+           dnf install -y --disablerepo="*" /tmp/rpms/*.rpm; then \
+          echo "Installed without repositories"; \
+        else \
+          dnf install -y /tmp/rpms/*.rpm; \
+        fi; \
         rm -rf /tmp/rpms; \
       fi; \
       systemctl enable flightctl-agent.service'

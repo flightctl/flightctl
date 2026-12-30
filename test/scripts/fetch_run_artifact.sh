@@ -9,7 +9,8 @@
 #
 # Requires GH_TOKEN with actions:read. Many jobs share one API request budget
 # per repository, so polling uses conditional requests: GitHub does not count
-# the "304 Not Modified" answers.
+# the "304 Not Modified" answers. All fetches of a job share the two lists that
+# they poll, so waiting for many artifacts costs as much as waiting for one.
 set -euo pipefail
 
 artifact="${1:?artifact name is required}"
@@ -19,34 +20,78 @@ destination="${3:?destination directory is required}"
 run_url="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:?}/actions/runs/${GITHUB_RUN_ID:?}"
 timeout="${ARTIFACT_TIMEOUT_SECONDS:-2700}"
 interval="${ARTIFACT_POLL_SECONDS:-10}"
-producer_interval="${ARTIFACT_PRODUCER_POLL_SECONDS:-120}"
+producer_interval="${ARTIFACT_PRODUCER_POLL_SECONDS:-60}"
+attempt="${GITHUB_RUN_ATTEMPT:-1}"
 
+shared="${RUNNER_TEMP:-/tmp}/run-artifacts-${GITHUB_RUN_ID}-${attempt}"
+mkdir -p "${shared}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
 
-# get <url> <file>: fetch url into file. A failed or unmodified request leaves
-# the previous content in place, and the next attempt tries again.
+# get <url> <name> <seconds>: refresh the shared copy of url, unless another
+# process did so in the last seconds, and copy it to the scratch directory. A
+# failed or unmodified request keeps the previous content, and the next attempt
+# tries again.
 get() {
-  local url="$1" file="$2" etag="" code
-  [[ -f "${file}.etag" ]] && etag="$(<"${file}.etag")"
-  code="$(curl -sS --max-time 30 -o "${file}.new" -D "${file}.headers" -w '%{http_code}' \
-    -H "Authorization: Bearer ${GH_TOKEN:?}" -H "Accept: application/vnd.github+json" \
-    ${etag:+-H "If-None-Match: ${etag}"} "${url}" || true)"
-  if [[ "${code}" == "200" ]]; then
-    mv "${file}.new" "${file}"
-    sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "${file}.headers" | tr -d '\r' > "${file}.etag"
-  elif [[ "${code}" != "304" ]]; then
-    echo "GitHub API answered '${code}' for ${url##*/}; retrying"
+  local url="$1" file="${shared}/$2" age="$3" etag="" code
+  (
+    flock 9
+    if [[ ! -f "${file}.checked" ]] || (($(date +%s) - $(stat -c %Y "${file}.checked") >= age)); then
+      [[ ! -f "${file}.etag" ]] || etag="$(<"${file}.etag")"
+      code="$(curl -sS --max-time 30 -o "${file}.new" -D "${file}.headers" -w '%{http_code}' \
+        -H "Authorization: Bearer ${GH_TOKEN:?}" -H "Accept: application/vnd.github+json" \
+        ${etag:+-H "If-None-Match: ${etag}"} "${url}" || true)"
+      if [[ "${code}" == "200" ]]; then
+        mv "${file}.new" "${file}"
+        sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "${file}.headers" | tr -d '\r' > "${file}.etag"
+      elif [[ "${code}" != "304" ]]; then
+        echo "GitHub API answered '${code}' for ${url##*/}; retrying"
+      fi
+      touch "${file}.checked"
+    fi
+    [[ ! -f "${file}" ]] || cp "${file}" "${scratch}/$2"
+  ) 9> "${file}.lock"
+}
+
+# A run that is started again keeps the artifacts of its earlier attempts. Then
+# only one that is newer than the start of its current producer counts: a
+# producer that did not run again still has its old start time.
+oldest_valid() {
+  if ((attempt <= 1)); then
+    echo ""
+    return
   fi
+  get "${run_url}/jobs?per_page=100" jobs "${interval}" >&2
+  jq -r --arg producer "${producer}" \
+    '[.jobs[]? | select(.name | startswith($producer)) | .started_at // "9999"] | min // "9999"' "${scratch}/jobs"
+}
+
+# select_artifact <list>: write the newest matching entry of the list.
+select_artifact() {
+  jq -e --arg name "${artifact}" --arg since "${since}" \
+    '[.artifacts[]? | select(.name == $name and .expired == false and .created_at >= $since)] |
+      max_by(.created_at) // empty' "${scratch}/$1" > "${scratch}/artifact" 2>/dev/null
 }
 
 available() {
-  get "${run_url}/artifacts?name=${artifact//+/%2B}&per_page=1" "${scratch}/artifacts"
-  jq -e '[.artifacts[]? | select(.expired == false)] | length > 0' "${scratch}/artifacts" >/dev/null 2>&1
+  local since
+  since="$(oldest_valid)" || return 1
+  get "${run_url}/artifacts?per_page=100" artifacts "${interval}"
+  [[ -f "${scratch}/artifacts" ]] || return 1
+  if select_artifact artifacts; then
+    return 0
+  fi
+  # The list has the newest 100 artifacts, more than a run normally produces.
+  if jq -e '.total_count > 100' "${scratch}/artifacts" >/dev/null; then
+    get "${run_url}/artifacts?name=${artifact//+/%2B}&per_page=100" "artifacts-${artifact}" "${interval}"
+    [[ -f "${scratch}/artifacts-${artifact}" ]] && select_artifact "artifacts-${artifact}"
+    return
+  fi
+  return 1
 }
 
 producer_stopped() {
-  get "${run_url}/jobs?per_page=100" "${scratch}/jobs"
+  get "${run_url}/jobs?per_page=100" jobs "${producer_interval}"
   jq -e --arg producer "${producer}" \
     '[.jobs[]? | select(.name | startswith($producer)) | select(.status == "completed" and .conclusion != "success")] | length > 0' \
     "${scratch}/jobs" >/dev/null 2>&1
@@ -57,9 +102,9 @@ producer_stopped() {
 # result.
 download_ranges() {
   local size url zip chunk connections offset pid pids=() result=0
-  size="$(jq -er '.artifacts[0].size_in_bytes' "${scratch}/artifacts")" || return 1
+  size="$(jq -er '.size_in_bytes' "${scratch}/artifact")" || return 1
   url="$(curl -sS --max-time 30 -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer ${GH_TOKEN:?}" \
-    "$(jq -r '.artifacts[0].archive_download_url' "${scratch}/artifacts")")" || return 1
+    "$(jq -r '.archive_download_url' "${scratch}/artifact")")" || return 1
   [[ -n "${url}" ]] || return 1
 
   # The URL expires after a minute, so all ranges start right away.
@@ -94,7 +139,7 @@ until available; do
   if ((waited >= next_producer_check)); then
     next_producer_check=$((waited + producer_interval))
     # The upload may have happened between the two requests.
-    if producer_stopped && ! available; then
+    if producer_stopped && sleep "${interval}" && ! available; then
       echo "Job '${producer}' ended without artifact ${artifact}"
       exit 1
     fi
@@ -109,3 +154,6 @@ if ! download_ranges; then
   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name "${artifact}" --dir "${destination}"
 fi
 echo "Downloaded ${artifact} after $((SECONDS - start))s"
+if [[ -f "${shared}/artifacts.headers" ]]; then
+  sed -nE 's/^x-ratelimit-(limit|remaining): *([0-9]+).*/GitHub API requests \1: \2/Ip' "${shared}/artifacts.headers"
+fi

@@ -41,11 +41,18 @@ on:
         value: ${{ jobs.build-cli.outputs.git_tag }}
 
 jobs:
+  # The images are built by several jobs at the same time, each with its own
+  # bundle: one runner needs over two minutes for all of them. Consumers use
+  # every artifact named flightctl-images-bundle-<part>-<tag>.
   build-backend-containers:
-    # Larger self-hosted runners: parallel container builds (make -j4) exhaust
-    # disk on GitHub-hosted ubuntu-24.04 (ENOSPC pulling kubevirt / writing CLI bins).
-    # Match e2e (run-e2e-tests.yaml) which already uses flightctl-ci-runner.
-    runs-on: flightctl-ci-runner
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        # workers:  share the compiled vm-to-quadlet and helm tools
+        # runtimes: install most packages into the final image
+        # cli:      the multi-arch CLI artifacts
+        # rest:     every image that no other part builds, so also new ones
+        part: ${{ fromJSON(inputs.build_cli_artifacts && '["workers", "runtimes", "rest", "cli"]' || '["workers", "runtimes", "rest"]') }}
     outputs:
       git_tag: ${{ steps.compute-tag.outputs.git_tag }}
     steps:
@@ -57,12 +64,6 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
-          echo "Started background removal of /usr/local/lib/android (PID: $!)"
-          df -h
-
       - name: Compute tag
         id: compute-tag
         uses: ./.github/actions/compute-tag
@@ -70,9 +71,23 @@ jobs:
       - name: Set buildah cache path
         run: echo "BUILDAH_CACHE_PATH=${TMPDIR:-/var/tmp}/buildah-cache-$(id -u)" >> "$GITHUB_ENV"
 
-      # Restoring the cache takes over a minute. Fetch the base images that
-      # several Containerfiles share during that time, so that the first builds
-      # neither wait for them nor each pull their own copy.
+      # The runner's crun 1.14.1 rejects the containers of Podman 4.9 with
+      # "unknown version specified". Same version as in setup-dependencies, whose
+      # other tools are not needed here.
+      - name: Update crun
+        env:
+          CRUN_VERSION: 1.14.3
+          CRUN_SHA256: 80c5ab9422d4672f650f2bad3da933568349b64117d055486abc3534517be2af
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o "${RUNNER_TEMP}/crun" \
+            "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-amd64"
+          echo "${CRUN_SHA256}  ${RUNNER_TEMP}/crun" | sha256sum -c -
+          sudo install -m 0755 "${RUNNER_TEMP}/crun" /usr/bin/crun
+
+      # Fetch the base images that several Containerfiles share while the cache
+      # is restored, so that the first builds neither wait for them nor each pull
+      # their own copy.
       - name: Start pulling base images
         env:
           OS: el9
@@ -86,13 +101,28 @@ jobs:
           nohup podman pull "${base_images[@]}" > "${RUNNER_TEMP}/base-images.log" 2>&1 < /dev/null &
           echo "BASE_IMAGES_PID=$!" >> "$GITHUB_ENV"
 
-      - name: Restore buildah cache
+      # Only has the compiled Go packages that this part uses. The key changes
+      # with the dependencies and the Go version, so main does not save a new copy
+      # on every push: that used to evict the other caches of the repository.
+      - name: Restore Go build cache of the containers
+        id: backend-build-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.BUILDAH_CACHE_PATH }}
-          key: ${{ runner.os }}-buildah-${{ github.run_id }}
+          key: ${{ runner.os }}-gobuild-backend-${{ matrix.part }}-${{ hashFiles('go.sum', 'packaging/images/el9/Containerfile.worker') }}
           restore-keys: |
+            ${{ runner.os }}-gobuild-backend-${{ matrix.part }}-
             ${{ runner.os }}-buildah-
+
+      # Go deletes objects that were not used for five days, at most once a day.
+      # The first go command would empty an older copy, so mark it as trimmed.
+      - name: Keep the restored build cache
+        run: |
+          set -euo pipefail
+          mkdir -p "${BUILDAH_CACHE_PATH}"
+          find "${BUILDAH_CACHE_PATH}" -maxdepth 3 -name trim.txt -exec sh -c 'date +%s > "$1"' _ {} \;
+          # Go only updates the time of a used object when it is over an hour old.
+          touch -d '1 hour ago' "${RUNNER_TEMP}/build-start"
 
       - name: Build backend containers
         env:
@@ -103,16 +133,32 @@ jobs:
           REGISTRY_OWNER: flightctl
           OS: el9
           BUILD_CATALOG_COLLECTOR: ${{ inputs.build_catalog_collector }}
-          BUILD_CLI_ARTIFACTS: ${{ inputs.build_cli_artifacts }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
+
+          workers=(flightctl-delta-worker-container flightctl-worker-container)
+          runtimes=(flightctl-imagebuilder-worker-container flightctl-pam-issuer-container
+            flightctl-api-container flightctl-db-setup-container)
+          cli=(flightctl-multiarch-cli-container)
+          case "${PART}" in
+            workers) targets=("${workers[@]}") ;;
+            runtimes) targets=("${runtimes[@]}") ;;
+            cli) targets=("${cli[@]}") ;;
+            rest)
+              all="$({ make -pn || true; } 2>/dev/null | sed -n 's/^BUILD_CONTAINERS := //p' | tr ' ' '\n' |
+                grep -x 'flightctl-.*-container' | sort -u)"
+              mapfile -t targets < <(grep -vxF -f <(printf '%s\n' "${workers[@]}" "${runtimes[@]}" "${cli[@]}") <<< "${all}")
+              ;;
+            *) echo "Unknown part ${PART}"; exit 1 ;;
+          esac
 
           # Best effort: podman build pulls whatever is still missing.
           timeout 120 tail --pid="${BASE_IMAGES_PID}" -f /dev/null || true
           cat "${RUNNER_TEMP}/base-images.log" || true
 
           echo "::group::Building backend containers"
-          make -j4 build-containers
+          make -j4 "${targets[@]}"
           echo "::endgroup::"
 
           # The catalog collector is not part of build-containers: no default
@@ -121,36 +167,27 @@ jobs:
           # with the same SOURCE_GIT_* metadata and tagged for the same
           # registry, owner and OS as every other backend image, and before
           # the bundle step so it travels to the cluster with them.
-          if [[ "${BUILD_CATALOG_COLLECTOR}" == "true" ]]; then
+          if [[ "${BUILD_CATALOG_COLLECTOR}" == "true" && "${PART}" == "rest" ]]; then
             echo "::group::Building catalog collector container"
             make flightctl-catalog-collector-container
             echo "::endgroup::"
           else
-            echo "Catalog collector image not requested; skipping."
+            echo "Catalog collector image not requested for this part; skipping."
           fi
 
       - name: Bundle images
         id: bundle-images
         env:
           TAG: ${{ steps.compute-tag.outputs.git_tag }}
-          REGISTRY: quay.io
-          REGISTRY_OWNER: flightctl
-          OS: el9
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           echo "::group::Creating images bundle"
-          BUNDLE_FILE="flightctl-images-bundle.tar"
-          if make -n bundle-images >/dev/null 2>&1; then
-            echo "Found make target bundle-images, using it"
-            make bundle-images
-          else
-            echo "bundle-images target not found, falling back to direct save"
-            echo "Getting list of loaded flightctl images with tag: $TAG"
-            mapfile -t loaded_images < <(podman images --format "{{.Repository}}:{{.Tag}}" | grep "quay\.io/flightctl/flightctl-.*:${TAG}")
-            echo "Creating bundle with ${#loaded_images[@]} images:"
-            printf '  %s\n' "${loaded_images[@]}"
-            podman save --format docker-archive -o "${BUNDLE_FILE}" -m "${loaded_images[@]}"
-          fi
+          BUNDLE_FILE="flightctl-images-bundle-${PART}.tar"
+          mapfile -t loaded_images < <(podman images --format "{{.Repository}}:{{.Tag}}" | grep "quay\.io/flightctl/flightctl-.*:${TAG}")
+          echo "Creating bundle with ${#loaded_images[@]} images:"
+          printf '  %s\n' "${loaded_images[@]}"
+          podman save --format docker-archive -o "${BUNDLE_FILE}" -m "${loaded_images[@]}"
 
           echo "Bundle created: $(ls -lh ${BUNDLE_FILE})"
           echo "bundle_file=$BUNDLE_FILE" >> "$GITHUB_OUTPUT"
@@ -160,7 +197,6 @@ jobs:
         id: list-images
         env:
           TAG: ${{ steps.compute-tag.outputs.git_tag }}
-          BUNDLE_FILE: ${{ steps.bundle-images.outputs.bundle_file }}
         run: |
           set -euo pipefail
           echo "::group::Listing images in bundle"
@@ -179,7 +215,7 @@ jobs:
       - name: Upload images bundle
         uses: actions/upload-artifact@v4
         with:
-          name: flightctl-images-bundle-${{ steps.compute-tag.outputs.git_tag }}
+          name: flightctl-images-bundle-${{ matrix.part }}-${{ steps.compute-tag.outputs.git_tag }}
           path: ${{ steps.bundle-images.outputs.bundle_file }}
           compression-level: 1
           if-no-files-found: error
@@ -191,11 +227,12 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           IMAGES: ${{ steps.list-images.outputs.images }}
           IMAGE_COUNT: ${{ steps.list-images.outputs.count }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           
           {
-            echo "## :gear: Services Ready for Deployment"
+            echo "## :gear: Services Ready for Deployment (${PART})"
             echo ""
             echo "**Tag:** \`${IMAGE_TAG}\` | [All artifacts](https://github.com/${{ github.repository }}/actions/runs/${RUN_ID}#artifacts)"
             echo ""
@@ -207,12 +244,27 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Save buildah cache
+      # The modules are left out: downloading them is as fast as restoring them.
+      - name: Trim the Go build cache
+        if: github.ref == 'refs/heads/main' && steps.backend-build-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          for dir in "${BUILDAH_CACHE_PATH}"/*/; do
+            if [[ -d "${dir}/cache/download" ]]; then
+              chmod -R u+w "${dir}"
+              rm -rf "${dir}"
+            else
+              find "${dir}" -type f ! -newer "${RUNNER_TEMP}/build-start" -delete
+            fi
+          done
+          du -sh "${BUILDAH_CACHE_PATH}"
+
+      - name: Save Go build cache of the containers
         uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.backend-build-cache.outputs.cache-hit != 'true'
         with:
           path: ${{ env.BUILDAH_CACHE_PATH }}
-          key: ${{ runner.os }}-buildah-${{ github.run_id }}
+          key: ${{ steps.backend-build-cache.outputs.cache-primary-key }}
 
   validate-fips:
     # Runs on a stock GitHub-hosted runner, mirroring the FIPS validation in
@@ -233,14 +285,17 @@ jobs:
       - name: Download backend images bundle
         uses: actions/download-artifact@v4
         with:
-          name: flightctl-images-bundle-${{ needs.build-backend-containers.outputs.git_tag }}
+          pattern: flightctl-images-bundle-*-${{ needs.build-backend-containers.outputs.git_tag }}
           path: artifacts
+          merge-multiple: true
 
       - name: Load images into podman
         run: |
           set -euo pipefail
           echo "::group::Loading images from bundle"
-          podman load -i artifacts/flightctl-images-bundle.tar
+          for bundle in artifacts/flightctl-images-bundle-*.tar; do
+            podman load -i "${bundle}"
+          done
           echo "::endgroup::"
 
           echo "::group::Loaded images"
