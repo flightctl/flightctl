@@ -34,6 +34,14 @@ if [ -n "${ROOTFS:-}" ]; then
     BIB_EXTRA_ARGS+=(--rootfs "${ROOTFS}")
 fi
 
+# BIB's qcow2 writer spends about 35 seconds compressing with zlib. Let it
+# write raw instead and compress once with zstd, which is much faster and
+# produces a same-size image that QEMU reads natively.
+BIB_TYPE=qcow2
+if [ "${QCOW2_COMPRESSION_TYPE:-zstd}" = "zstd" ]; then
+    BIB_TYPE=raw
+fi
+
 # The builder installs the image to a disk image in its store, converts that to
 # qcow2 there and flushes in between. With enough memory, BIB_STORE_TMPFS_SIZE
 # (for example "10g") avoids the disk for all of it.
@@ -55,9 +63,16 @@ sudo podman run --rm \
                 "${BIB_STORE_ARGS[@]}" \
                 "${BIB_IMAGE}" \
                 build \
-                --type qcow2 \
+                --type "${BIB_TYPE}" \
                 "${BIB_EXTRA_ARGS[@]}" \
                 "${BASE_IMAGE}"
+
+if [ "${BIB_TYPE}" = "raw" ]; then
+    mkdir -p "${OUTPUT_DIR}/qcow2"
+    qemu-img convert -f raw -O qcow2 -c -o compression_type=zstd \
+        "${OUTPUT_DIR}/image/disk.raw" "${OUTPUT_DIR}/qcow2/disk.qcow2"
+    rm -f "${OUTPUT_DIR}/image/disk.raw"
+fi
 
 sudo chown -R "${USER}:$(id -gn ${USER})" "${OUTPUT_DIR}"
 
