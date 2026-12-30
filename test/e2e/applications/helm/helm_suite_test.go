@@ -70,16 +70,9 @@ func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 		return err
 	}
 	image := util.NewDeviceImageReference(util.DeviceTags.V12).String()
-	pullStart := time.Now()
-	if _, err := harness.VM.RunSSH([]string{"sudo", "podman", "pull", "--quiet", image}, nil); err != nil {
-		return fmt.Errorf("pull %s: %w", image, err)
-	}
-	GinkgoWriter.Printf("Pulled microshift image in %s\n", time.Since(pullStart).Round(time.Second))
-	switchStart := time.Now()
-	if _, err := harness.VM.RunSSH([]string{"sudo", "bootc", "switch", "--transport", "containers-storage", "--retain", image}, nil); err != nil {
+	if _, err := harness.VM.RunSSH([]string{"sudo", "bootc", "switch", "--transport", "registry", "--retain", image}, nil); err != nil {
 		return fmt.Errorf("bootc switch to %s: %w", image, err)
 	}
-	GinkgoWriter.Printf("Switched to microshift image in %s\n", time.Since(switchStart).Round(time.Second))
 	if err := harness.RebootVMAndWaitForSSH(15*time.Second, 5); err != nil {
 		return err
 	}
@@ -90,12 +83,6 @@ func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 		return err
 	}
 	GinkgoWriter.Printf("Microshift was healthy %s after the reboot\n", time.Since(start).Round(time.Second))
-	if out, err := harness.VM.RunSSH([]string{"sudo", "cat", "/var/log/microshift-copy-images.log"}, nil); err == nil {
-		GinkgoWriter.Printf("MicroShift image copy log:\n%s\n", out.String())
-	}
-	if out, err := harness.VM.RunSSH([]string{"sudo", "systemctl", "show", "microshift", "greenboot-healthcheck", "-p", "Id", "-p", "ActiveEnterTimestamp", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp"}, nil); err == nil {
-		GinkgoWriter.Printf("MicroShift service timing:\n%s\n", out.String())
-	}
 	// Verify the booted image before capturing it; a failed switch must not
 	// produce a snapshot that later tests silently reuse.
 	statusOut, err := harness.VM.RunSSH([]string{"sudo", "bootc", "status", "--json"}, nil)
