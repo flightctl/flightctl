@@ -161,6 +161,11 @@ so a failing registry does not fail the tests.
 
 Set `TEST_IMAGE_MIRROR` to use another repository for the copies.
 
+None of this needs GitHub Actions. In a local run, the same code uses the copies without a login, and
+falls back to the public registries. What CI prepares in advance is made on demand: the git server
+image and the test editor are built. Local runs do not use CoreDNS. The auxiliary registry keeps the
+external images, so later runs do not copy them again.
+
 ### Finding other external dependencies
 
 Each e2e shard records the external hosts that its containers, kind nodes and VMs connect to, during

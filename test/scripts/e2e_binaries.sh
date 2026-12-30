@@ -39,7 +39,8 @@ pack)
     # the auxiliary services. Both are fetched or built here, where the network
     # is available, instead of on every shard.
     coredns_version=1.14.7
-    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2         -o /tmp/coredns.tgz "https://github.com/coredns/coredns/releases/download/v${coredns_version}/coredns_${coredns_version}_linux_amd64.tgz"
+    curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+        -o /tmp/coredns.tgz "https://github.com/coredns/coredns/releases/download/v${coredns_version}/coredns_${coredns_version}_linux_amd64.tgz"
     tar -xzf /tmp/coredns.tgz -C bin coredns
     chmod +x bin/coredns
     rm -f /tmp/coredns.tgz

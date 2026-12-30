@@ -6,6 +6,7 @@
 #
 # Usage: test_images.sh pull <docker|podman> <image>...
 #        test_images.sh pull-node <docker|podman> <kind node> <image>...
+#        test_images.sh preload-e2e
 #        test_images.sh publish
 #        test_images.sh update
 #
@@ -13,6 +14,8 @@
 #              from the mirror, or from their own registry if that fails. Does
 #              nothing for images that already exist with the locked content.
 #   pull-node  The same for the containerd of a kind node.
+#   preload-e2e  Pull the images of the auxiliary services before the tests. CI
+#              does this; elsewhere the services pull them when they start.
 #   publish    Copy the images that the mirror does not have yet. Only the main
 #              branch does this. Needs a registry login.
 #   update     Pin the images to what their tags point to now.

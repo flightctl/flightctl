@@ -136,9 +136,8 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 			return fmt.Errorf("failed to upload quadlets: %w", err)
 		}
 	}
-	// The external images are mirrored on every run, not only when the
-	// registry is new: a reused registry may predate an image that was added
-	// to the list, and the tests must not pull it from its public registry.
+	// Also check the external images when the registry is reused: it may predate
+	// an image that was added to the list. Images it already has are not copied.
 	if err := s.MirrorExternalTestImages(ctx); err != nil {
 		return fmt.Errorf("failed to mirror external test images: %w", err)
 	}

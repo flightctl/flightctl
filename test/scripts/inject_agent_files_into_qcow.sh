@@ -304,6 +304,8 @@ write_mirror_registry() {
   local mirror_file="$config_dir/100-mirror-registry.conf"
   log "Configuring mirror registry remap: quay.io -> $MIRROR_REGISTRY"
   sudo install -d "$config_dir"
+  # A mirror that was detected on an OpenShift cluster may not have the images
+  # from ghcr.io and docker.io, so these fall back to their own registry.
   sudo tee "$mirror_file" >/dev/null <<EOF
 [[registry]]
 prefix = "quay.io:443"
@@ -327,11 +329,17 @@ insecure = true
 
 [[registry]]
 prefix = "ghcr.io"
+location = "ghcr.io"
+
+[[registry.mirror]]
 location = "${MIRROR_REGISTRY}"
 insecure = true
 
 [[registry]]
 prefix = "docker.io"
+location = "docker.io"
+
+[[registry.mirror]]
 location = "${MIRROR_REGISTRY}"
 insecure = true
 EOF

@@ -3,6 +3,7 @@ package auxiliary
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -35,6 +36,9 @@ const (
 	// startup forever; the largest observed single-image copy in CI is well under
 	// this budget.
 	perCopyTimeout = 5 * time.Minute
+
+	// registryCheckTimeout bounds the short requests that only involve the local registry.
+	registryCheckTimeout = 30 * time.Second
 
 	// bundleCopyRetries bounds retries for copying images out of the local app/agent
 	// bundles into the local registry. CI has seen one-off local-registry 500s while
@@ -83,9 +87,9 @@ var externalTestImages = []string{
 }
 
 // MirrorExternalTestImages copies each image in externalTestImages straight
-// into the local registry, in parallel across images. Only called
-// when the registry container was just created (see StartServices) - a reused
-// registry already has these from a previous run.
+// into the local registry, in parallel across images. Images that a reused
+// registry already has with their locked content are skipped, so later suites and
+// runs need no external registry.
 func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
 	logrus.Infof("Mirroring %d external test image(s) into registry %s", len(externalTestImages), s.Registry.URL)
 
@@ -113,29 +117,83 @@ func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
 	return nil
 }
 
+// externalImageTarget returns where the local registry keeps an external image. The
+// specs use the reference in path. The one in marker names the locked content: a copy
+// can have another digest than the original, because only one platform of a manifest
+// list is copied, so the digest alone does not show whether an image is current. Both
+// are the same for images that are pulled by digest.
+func externalImageTarget(ref, digest string) (path, marker string) {
+	path = ref
+	if idx := strings.Index(ref, "/"); idx != -1 {
+		path = ref[idx+1:]
+	}
+	short := strings.TrimPrefix(digest, "sha256:")
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	if at := strings.Index(path, "@"); at != -1 {
+		path = path[:at] + ":payload-" + short
+		return path, path
+	}
+	repository := path
+	if colon := strings.LastIndex(path, ":"); colon > strings.LastIndex(path, "/") {
+		repository = path[:colon]
+	}
+	return path, repository + ":locked-" + short
+}
+
+// lockedImageDigest returns the digest that images.lock has for ref, or "".
+func lockedImageDigest(ref string) string {
+	sources := containers.ImageSources(ref)
+	if len(sources) == 0 {
+		return ""
+	}
+	_, digest, _ := strings.Cut(sources[0], "@")
+	return digest
+}
+
+// registryHasSame reports whether both references exist in the local registry and have
+// the same manifest. Any error means no: the image is then copied again.
+func (s *Services) registryHasSame(ctx context.Context, path, marker string) bool {
+	ctx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+	defer cancel()
+	manifest := func(path string) []byte {
+		//nolint:gosec // G204: the URL is the test registry and path comes from externalTestImages.
+		output, err := exec.CommandContext(ctx, "skopeo", "inspect", "--raw", "--tls-verify=false",
+			fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)).Output()
+		if err != nil {
+			return nil
+		}
+		return output
+	}
+	want := manifest(marker)
+	if len(want) == 0 {
+		return false
+	}
+	return path == marker || bytes.Equal(manifest(path), want)
+}
+
 // copyExternalImage copies a single image to the registry, from the mirror of the test
 // images or else from the registry it comes from. Both are external, so transient
 // failures are retried. Every attempt has a timeout, so a hung skopeo process can't
 // block the uploadConcurrency semaphore indefinitely.
 func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
-	path := ref
-	if idx := strings.Index(ref, "/"); idx != -1 {
-		path = ref[idx+1:]
+	digest := lockedImageDigest(ref)
+	path, marker := externalImageTarget(ref, digest)
+	if digest != "" && s.registryHasSame(ctx, path, marker) {
+		logrus.Debugf("%s is already in the registry", ref)
+		return nil
 	}
+
 	args := []string{"copy", "--dest-tls-verify=false"}
-	if at := strings.Index(path, "@"); at != -1 {
+	if strings.Contains(ref, "@") {
 		// A digest reference is pulled by digest. Push the whole manifest list
 		// under a tag, so the registry also serves it by that digest.
-		short := strings.TrimPrefix(path[at+1:], "sha256:")
-		if len(short) > 12 {
-			short = short[:12]
-		}
-		path = path[:at] + ":payload-" + short
 		args = append(args, "--all", "--preserve-digests")
 	}
 	dst := fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)
 
-	return containers.FromImageSources(ctx, ref, func(ctx context.Context, source string) error {
+	err := containers.FromImageSources(ctx, ref, func(ctx context.Context, source string) error {
 		//nolint:gosec // G204: source comes from images.lock and dst is the test registry.
 		output, err := exec.CommandContext(ctx, "skopeo", append(args, "docker://"+source, dst)...).CombinedOutput()
 		if err != nil {
@@ -143,6 +201,20 @@ func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 		}
 		return nil
 	})
+	if err != nil || digest == "" || path == marker {
+		return err
+	}
+
+	// The image itself is in place. Without the marker, the next run copies it again.
+	markCtx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+	defer cancel()
+	//nolint:gosec // G204: both references are in the test registry.
+	output, err := exec.CommandContext(markCtx, "skopeo", "copy", "--src-tls-verify=false", "--dest-tls-verify=false",
+		dst, fmt.Sprintf("docker://%s/%s", s.Registry.URL, marker)).CombinedOutput()
+	if err != nil {
+		logrus.Warnf("Could not mark %s as current in the registry: %v, output: %s", ref, err, string(output))
+	}
+	return nil
 }
 
 // UploadImages uploads all image bundles to the registry. It reports false when
