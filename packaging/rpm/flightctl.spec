@@ -25,9 +25,9 @@ URL:            %{gourl}
 Source0:         1%{?dist}
 
 %if %{fips_enabled}
-BuildRequires:  (golang >= 1.27.3 with golang < 1.28)
+BuildRequires:  (golang >= 1.27.5 with golang < 1.28)
 %else
-BuildRequires:  golang >= 1.27.3
+BuildRequires:  golang >= 1.27.5
 %endif
 BuildRequires:  make
 BuildRequires:  git
