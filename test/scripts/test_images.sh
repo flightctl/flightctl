@@ -93,7 +93,9 @@ publish_one() {
     # shows what it is.
     tag="$(tr '/:@' '---' <<<"${image}")-${digest:7:12}"
     echo "Copying ${image} to ${mirror}:${tag}"
-    skopeo copy --quiet --all --preserve-digests --retry-times 5 \
+    # Recent skopeo versions fail to copy the signatures of Red Hat images. The
+    # digest pins the content anyway.
+    skopeo copy --quiet --all --preserve-digests --remove-signatures --retry-times 5 \
         "docker://$(repository_of "${image}")@${digest}" "docker://${mirror}:${tag}"
 }
 

@@ -11,9 +11,10 @@ ifeq ($(SPEC_FETCH_INTERVAL),)
 endif
 
 # Create kind cluster if it doesn't exist (idempotent)
+# "kind get clusters" of the pinned kind version fails with recent Podman versions.
 cluster: bin/e2e-certs/ca.pem
 	test/scripts/install_kind.sh
-	kind get clusters | grep kind || test/scripts/create_cluster.sh
+	kind get nodes 2>/dev/null | grep -q . || test/scripts/create_cluster.sh
 
 clean-cluster:
 	kind delete cluster

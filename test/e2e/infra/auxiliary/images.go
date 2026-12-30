@@ -185,7 +185,9 @@ func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 		return nil
 	}
 
-	args := []string{"copy", "--dest-tls-verify=false"}
+	// Recent skopeo versions fail to copy the signatures of Red Hat images, unless the
+	// host is configured to store them. The content is pinned by its digest anyway.
+	args := []string{"copy", "--remove-signatures", "--dest-tls-verify=false"}
 	if strings.Contains(ref, "@") {
 		// A digest reference is pulled by digest. Push the whole manifest list
 		// under a tag, so the registry also serves it by that digest.
