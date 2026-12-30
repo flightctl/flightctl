@@ -246,6 +246,8 @@ At a high level running `make deploy-quadlets` performs the following steps:
 2. Generates underlying systemd units and config by running `systemctl daemon-reload`
 3. Starts a `flightctl.target` systemd target that spins up all the services
 
+The target also disables API rate limiting in `/etc/flightctl/service-config.yaml`, as the kind deployment does. Services that are already running keep their previous configuration until you run `sudo systemctl restart flightctl.target`.
+
 #### Installation
 
 Install in the context of the `make deploy-quadlets` involves taking files found in the Flight Control repository and moving them to various directories on the host system.  The directories in question are:
