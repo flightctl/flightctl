@@ -1413,6 +1413,24 @@ func TestOSRollback(t *testing.T) {
 			wantReboot: false,
 		},
 		{
+			name:    "When the rollback target file is missing it should use normal spec rollback",
+			current: newVersionedDevice("5"),
+			desired: newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),
+			setupMocks: func(
+				mockSpecManager *spec.MockManager,
+				mockManagementClient *client.MockManagement,
+				mockHookManager *hook.MockManager,
+				mockOSManager *os.MockManager,
+			) {
+				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
+				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
+				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{}, nil)
+				mockSpecManager.EXPECT().Read(spec.Rollback).Return(nil, errors.ErrMissingRenderedSpec)
+				mockSpecManager.EXPECT().Rollback(gomock.Any()).Return(nil)
+			},
+			wantReboot: false,
+		},
+		{
 			name:    "When a prepared rollback target has no OS image it should return an error",
 			current: newVersionedDevice("5"),
 			desired: newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),

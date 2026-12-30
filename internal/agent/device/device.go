@@ -569,7 +569,10 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 		}
 		rollbackDevice, err := a.specManager.Read(spec.Rollback)
 		if err != nil {
-			return false, fmt.Errorf("reading rollback spec for OS rollback: %w", err)
+			if !errors.Is(err, errors.ErrMissingRenderedSpec) {
+				return false, fmt.Errorf("reading rollback spec for OS rollback: %w", err)
+			}
+			rollbackDevice = &v1beta1.Device{}
 		}
 		hasOSImage := rollbackDevice.Spec != nil && rollbackDevice.Spec.Os != nil && rollbackDevice.Spec.Os.Image != ""
 		switch {
