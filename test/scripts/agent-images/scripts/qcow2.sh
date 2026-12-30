@@ -69,8 +69,12 @@ sudo podman run --rm \
 
 if [ "${BIB_TYPE}" = "raw" ]; then
     mkdir -p "${OUTPUT_DIR}/qcow2"
-    qemu-img convert -f raw -O qcow2 -c -o compression_type=zstd \
-        "${OUTPUT_DIR}/image/disk.raw" "${OUTPUT_DIR}/qcow2/disk.qcow2"
+    sudo podman run --rm \
+        --entrypoint qemu-img \
+        -v "${OUTPUT_DIR}:/output:Z" \
+        "${BIB_IMAGE}" \
+        convert -f raw -O qcow2 -c -o compression_type=zstd \
+        /output/image/disk.raw /output/qcow2/disk.qcow2
     rm -f "${OUTPUT_DIR}/image/disk.raw"
 fi
 
