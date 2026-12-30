@@ -75,7 +75,7 @@ if [ "${BIB_TYPE}" = "raw" ]; then
         "${BIB_IMAGE}" \
         convert -f raw -O qcow2 -c -o compression_type=zstd \
         /output/image/disk.raw /output/qcow2/disk.qcow2
-    rm -f "${OUTPUT_DIR}/image/disk.raw"
+    sudo rm -f "${OUTPUT_DIR}/image/disk.raw"
 fi
 
 sudo chown -R "${USER}:$(id -gn ${USER})" "${OUTPUT_DIR}"
