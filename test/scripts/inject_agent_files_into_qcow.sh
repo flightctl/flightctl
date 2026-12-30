@@ -129,7 +129,9 @@ cleanup() {
 trap cleanup EXIT
 
 log "Connecting $QCOW -> $NBD_DEV"
-sudo qemu-nbd --connect "$NBD_DEV" "$QCOW"
+# Do not flush to the disk of the host: that also writes back the whole image when
+# it was just downloaded. The VMs read it through the page cache of the same host.
+sudo qemu-nbd --cache=unsafe --connect "$NBD_DEV" "$QCOW"
 
 # Print the largest partition of a device that holds a Linux filesystem.
 # Filesystem types are read from the disk with blkid. lsblk reports FSTYPE from

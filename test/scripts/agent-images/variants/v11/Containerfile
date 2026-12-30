@@ -23,6 +23,12 @@ RUN mkdir -p /etc/systemd/system/flightctl-agent.service.d
 # Copy the drop-in that overrides ExecStart to /bin/false
 COPY --from=variant-context 99-break-agent.conf /etc/systemd/system/flightctl-agent.service.d/
 
+# The agent of this image never starts, so the health check does not have to wait
+# as long for it as on the images where a slow start has to pass. Changing the
+# file at boot affects only this deployment: the rollback uses the /etc of the
+# previous one.
+COPY --from=variant-context 10-short-health-timeout.conf /etc/systemd/system/greenboot-healthcheck.service.d/
+
 # Note: GREENBOOT_MAX_BOOT_ATTEMPTS=1 is set in the BASE image's greenboot.conf
 # because greenboot-grub2-set-counter reads the config from the SOURCE image
 # at staging time, not from the TARGET image being deployed.
