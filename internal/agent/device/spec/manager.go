@@ -343,6 +343,16 @@ func (s *manager) SetUpgradeFailed(version string, specHash string) error {
 	return nil
 }
 
+func (s *manager) ResetBackoff(version string) error {
+	versionInt, err := stringToInt64(version)
+	if err != nil {
+		return err
+	}
+	s.queue.ResetBackoff(versionInt)
+
+	return nil
+}
+
 func (s *manager) IsUpgrading() bool {
 	return s.cache.getRenderedVersion(Current) != s.cache.getRenderedVersion(Desired)
 }

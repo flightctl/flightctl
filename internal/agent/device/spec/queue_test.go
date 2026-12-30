@@ -244,6 +244,54 @@ func TestRequeueRollback(t *testing.T) {
 	}, time.Second, time.Millisecond*350, "retrieval after backoff duration should succeed")
 }
 
+func TestResetBackoff(t *testing.T) {
+	testCases := []struct {
+		name          string
+		resetVersion  int64
+		resetFirst    bool
+		wantAvailable bool
+	}{
+		{name: "When the version is reset while it is queued it should be available right away", resetVersion: 2, wantAvailable: true},
+		{name: "When the version is reset before it is queued again it should be available right away", resetVersion: 2, resetFirst: true, wantAvailable: true},
+		{name: "When another version is reset it should stay in backoff", resetVersion: 3},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			ctx := context.Background()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			policyManager := policy.NewMockManager(ctrl)
+			policyManager.EXPECT().IsReady(gomock.Any(), gomock.Any()).Return(true).AnyTimes()
+			log := log.NewPrefixLogger("test")
+			q := newQueueManager(1, 0, poll.Config{BaseDelay: time.Hour, Factor: 1.5, MaxDelay: 2 * time.Hour}, policyManager, newCache(log), log)
+
+			device := newVersionedDevice("2")
+			q.Add(ctx, device)
+			_, ok := q.Next(ctx)
+			require.True(ok)
+
+			if tc.resetFirst {
+				q.ResetBackoff(tc.resetVersion)
+				q.Add(ctx, device)
+			} else {
+				q.Add(ctx, device)
+				_, ok = q.Next(ctx)
+				require.False(ok, "a version that was tried should be in backoff")
+				q.ResetBackoff(tc.resetVersion)
+			}
+
+			_, ok = q.Next(ctx)
+			require.Equal(tc.wantAvailable, ok)
+
+			// The next failure waits again.
+			q.Add(ctx, device)
+			_, ok = q.Next(ctx)
+			require.False(ok)
+		})
+	}
+}
+
 func TestPolicy(t *testing.T) {
 	tests := []struct {
 		name               string
