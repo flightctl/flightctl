@@ -1,0 +1,42 @@
+name: "Publish test images"
+
+# Copies the images in images.lock to ghcr.io/flightctl/ci-images, so that tests
+# do not depend on the registries they come from. Only main publishes. Pull
+# requests read the copies, and get an image that they add or change from its
+# own registry until they are merged.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - test/harness/containers/images.lock
+      - test/scripts/test_images.sh
+      - .github/workflows/publish-test-images.yaml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-test-images
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # workflow_dispatch can start this workflow on any branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: skopeo login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
+
+      - name: Copy missing images
+        run: test/scripts/test_images.sh publish

@@ -36,7 +36,7 @@ pull_external_images() {
         --values deploy/helm/flightctl/values.nodeport.yaml \
         --set "global.baseDomain=${ip}.nip.io" --set ui.enabled=false |
         sed -nE 's/^ *(- )?image: *"?([^"[:space:]]+)"? *$/\2/p' | grep -v '^quay.io/flightctl/' | sort -u)"
-    xargs -P 5 -I{} docker exec "${node}" crictl pull {} <<<"${images}"
+    xargs -P 5 -I{} test/scripts/test_images.sh pull-node docker "${node}" {} <<<"${images}"
 }
 
 phase "Downloading artifacts and creating the cluster"
@@ -48,7 +48,7 @@ for cli in flightctl flightctl-restore flightctl-backup flightctl-migrate; do
 done
 # The tests build the simulator themselves when it is missing.
 fetch "devicesimulator" & cli_pids+=("$!")
-kind create cluster --config "${kind_config}"
+test/scripts/create_cluster.sh "${kind_config}"
 
 phase "Cluster created"
 test/scripts/setup_local_dns.sh "${ip}" & dns_pid=$!

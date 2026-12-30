@@ -52,6 +52,9 @@ func GenericStart(ctx context.Context, req testcontainers.ContainerRequest, reus
 	for _, opt := range opts {
 		opt(&req)
 	}
+	if err := ensureImage(ctx, req.Image); err != nil {
+		return nil, err
+	}
 	return testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ProviderType:     GetProviderType(),
 		ContainerRequest: req,

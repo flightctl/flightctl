@@ -140,6 +140,24 @@ Some suites also obtain external tool images. See
 for the pinned VM conversion image, local build option, and image-download troubleshooting.
 Requires Podman (or Docker) to be available.
 
+## Images from public registries
+
+`test/harness/containers/images.lock` lists the images that tests and lint take from public
+registries, with the digest of each. CI keeps a copy of all of them in `ghcr.io/flightctl/ci-images`,
+so a failing registry does not fail the tests.
+
+- **Pulling:** the test harness and `test/scripts/test_images.sh` try the copy first, then the
+  registry the image comes from, and repeat that up to three times.
+- **Publishing:** only `main` adds images to the copy, when `images.lock` changes. A pull request that
+  adds or changes an image gets it from its own registry until it is merged.
+- **Adding or changing an image:** put it in `images.lock` with any digest and run
+  `make update-test-images`. An image without an entry still works, but has no copy.
+- **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs
+  `make update-test-images`, which updates every entry. This also applies to the images in
+  `quay.io/flightctl-tests`.
+
+Set `TEST_IMAGE_MIRROR` to use another repository for the copies.
+
 ## E2E testing
 
 This type of testing verifies the interaction of our software components with

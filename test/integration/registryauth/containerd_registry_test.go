@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	containerdImage    = "docker.io/kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
+	containerdImage    = "docker.io/kindest/node:v1.34.0"
 	containerdRoot     = "/etc/containerd/flightctl-certs.d"
 	containerdConfig   = "/etc/containerd/config.toml"
 	containerdTestHost = "registry.test"

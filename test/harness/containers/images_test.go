@@ -1,0 +1,160 @@
+package containers
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestImageLock(t *testing.T) {
+	entry := regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]+/[a-z0-9./_-]+:[A-Za-z0-9._-]+ sha256:[0-9a-f]{64}$`)
+	seen := map[string]bool{}
+	for line := range strings.Lines(imageLock) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		require.Regexp(t, entry, line)
+		image := strings.Fields(line)[0]
+		require.False(t, seen[image], "%s is listed twice", image)
+		seen[image] = true
+	}
+	require.NotEmpty(t, seen)
+}
+
+func TestImageSources(t *testing.T) {
+	const image = "docker.io/library/redis:7-alpine"
+	digest := lockedDigest(imageLock, image)
+	require.NotEmpty(t, digest)
+
+	tests := []struct {
+		name   string
+		image  string
+		mirror string
+		want   []string
+	}{
+		{
+			name:  "When an image is locked it should prefer the mirror over the original registry",
+			image: image,
+			want:  []string{defaultImageMirror + "@" + digest, "docker.io/library/redis@" + digest},
+		},
+		{
+			name:   "When another mirror is configured it should use that one",
+			image:  image,
+			mirror: "localhost:5000/mirror",
+			want:   []string{"localhost:5000/mirror@" + digest, "docker.io/library/redis@" + digest},
+		},
+		{
+			name:  "When an image is not locked it should return no sources",
+			image: "localhost/git-server:latest",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(imageMirrorEnv, tt.mirror)
+			require.Equal(t, tt.want, ImageSources(tt.image))
+		})
+	}
+}
+
+func TestImageRepository(t *testing.T) {
+	require.Equal(t, "quay.io/org/app", imageRepository("quay.io/org/app:v1"))
+	require.Equal(t, "localhost:5000/app", imageRepository("localhost:5000/app:v1"))
+	require.Equal(t, "localhost:5000/app", imageRepository("localhost:5000/app"))
+}
+
+func TestFromSources(t *testing.T) {
+	errUnavailable := errors.New("502 Bad Gateway")
+	tests := []struct {
+		name     string
+		failures int
+		sources  []string
+		want     []string
+		wantErr  bool
+	}{
+		{
+			name:    "When the mirror works it should not contact the original registry",
+			sources: []string{"mirror", "origin"},
+			want:    []string{"mirror"},
+		},
+		{
+			name:     "When the mirror fails it should use the original registry",
+			failures: 1,
+			sources:  []string{"mirror", "origin"},
+			want:     []string{"mirror", "origin"},
+		},
+		{
+			name:     "When both fail once it should try them again",
+			failures: 2,
+			sources:  []string{"mirror", "origin"},
+			want:     []string{"mirror", "origin", "mirror"},
+		},
+		{
+			name:     "When every attempt fails it should return the errors",
+			failures: 100,
+			sources:  []string{"mirror", "origin"},
+			want:     []string{"mirror", "origin", "mirror", "origin", "mirror", "origin"},
+			wantErr:  true,
+		},
+		{
+			name: "When an image is not locked it should use the image itself",
+			want: []string{"image"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			err := fromSources(context.Background(), "image", tt.sources, time.Millisecond, func(_ context.Context, source string) error {
+				got = append(got, source)
+				if len(got) <= tt.failures {
+					return errUnavailable
+				}
+				return nil
+			})
+			require.Equal(t, tt.want, got)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errUnavailable)
+		})
+	}
+}
+
+func TestWaitForPull(t *testing.T) {
+	tests := []struct {
+		name     string
+		progress string
+		wantErr  string
+	}{
+		{
+			name:     "When the pull succeeds it should return no error",
+			progress: `{"status":"Pulling fs layer"}` + "\n" + `{"status":"Download complete"}`,
+		},
+		{
+			name:     "When the pull fails after it started it should return that error",
+			progress: `{"status":"Pulling fs layer"}` + "\n" + `{"error":"received unexpected HTTP status: 502 Bad Gateway"}`,
+			wantErr:  "502 Bad Gateway",
+		},
+		{
+			name:     "When the connection breaks it should return an error",
+			progress: `{"status":"Pulling`,
+			wantErr:  "unexpected EOF",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := waitForPull(strings.NewReader(tt.progress))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

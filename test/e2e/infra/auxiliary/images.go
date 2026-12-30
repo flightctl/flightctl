@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flightctl/flightctl/test/harness/containers"
 	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 )
@@ -35,15 +36,6 @@ const (
 	// this budget.
 	perCopyTimeout = 5 * time.Minute
 
-	// externalCopyRetries bounds retries for copyExternalImage only: unlike the
-	// bundle copies (copyImageFromBundle), it pulls from the real quay.io over the
-	// internet, so it's exposed to transient upstream blips (seen in CI: a one-off
-	// EOF reading a config blob from quay's CDN). A single such blip previously
-	// failed the whole aux-service startup (see MirrorExternalTestImages), taking
-	// down every e2e shard sharing it.
-	externalCopyRetries   = 3
-	externalCopyRetryWait = 5 * time.Second
-
 	// bundleCopyRetries bounds retries for copying images out of the local app/agent
 	// bundles into the local registry. CI has seen one-off local-registry 500s while
 	// checking or writing blobs; retrying keeps those transient startup blips from
@@ -55,7 +47,8 @@ const (
 // externalTestImages are external images used by e2e infrastructure or specs
 // that are not built locally, so they do not appear in an app/agent bundle (see
 // UploadImages). Mirroring them into the local registry avoids runtime pulls
-// from external registries, which is required for disconnected profiles.
+// from external registries, which is required for disconnected profiles. List them in
+// test/harness/containers/images.lock too.
 var externalTestImages = []string{
 	"quay.io/flightctl-tests/alpine:v1",
 	"quay.io/flightctl-tests/nginx:v1",
@@ -70,8 +63,8 @@ var externalTestImages = []string{
 	"registry.access.redhat.com/ubi9/python-312:latest",
 }
 
-// MirrorExternalTestImages copies each image in externalTestImages from the real
-// quay.io straight into the local registry, in parallel across images. Only called
+// MirrorExternalTestImages copies each image in externalTestImages straight
+// into the local registry, in parallel across images. Only called
 // when the registry container was just created (see StartServices) - a reused
 // registry already has these from a previous run.
 func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
@@ -101,45 +94,25 @@ func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
 	return nil
 }
 
-// copyExternalImage copies a single image reference directly from quay.io to the
-// registry, retrying on transient failures since it depends on the real, external
-// quay.io rather than resources local to the CI run. Bounded by perCopyTimeout per
-// attempt so a hung skopeo process can't block the uploadConcurrency semaphore
-// indefinitely.
+// copyExternalImage copies a single image to the registry, from the mirror of the test
+// images or else from the registry it comes from. Both are external, so transient
+// failures are retried. Every attempt has a timeout, so a hung skopeo process can't
+// block the uploadConcurrency semaphore indefinitely.
 func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
 	path := ref
 	if idx := strings.Index(ref, "/"); idx != -1 {
 		path = ref[idx+1:]
 	}
-	src := fmt.Sprintf("docker://%s", ref)
 	dst := fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)
 
-	var lastErr error
-	for attempt := 1; attempt <= externalCopyRetries; attempt++ {
-		copyCtx, cancel := context.WithTimeout(ctx, perCopyTimeout)
-		copyCmd := exec.CommandContext(copyCtx, "skopeo", "copy", "--dest-tls-verify=false", src, dst)
-		output, err := copyCmd.CombinedOutput()
-		timedOut := copyCtx.Err() != nil
-		cancel()
-
-		if timedOut {
-			lastErr = fmt.Errorf("skopeo copy for %s did not complete within %s: %w", ref, perCopyTimeout, copyCtx.Err())
-		} else if err != nil {
-			lastErr = fmt.Errorf("skopeo copy failed for %s: %w, output: %s", ref, err, string(output))
-		} else {
-			return nil
+	return containers.FromImageSources(ctx, ref, func(ctx context.Context, source string) error {
+		//nolint:gosec // G204: source comes from images.lock and dst is the test registry.
+		output, err := exec.CommandContext(ctx, "skopeo", "copy", "--dest-tls-verify=false", "docker://"+source, dst).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("skopeo copy: %w, output: %s", err, string(output))
 		}
-
-		if attempt < externalCopyRetries {
-			logrus.Warnf("Retrying external image mirror for %s (attempt %d/%d): %v", ref, attempt, externalCopyRetries, lastErr)
-			select {
-			case <-ctx.Done():
-				return lastErr
-			case <-time.After(externalCopyRetryWait):
-			}
-		}
-	}
-	return lastErr
+		return nil
+	})
 }
 
 // UploadImages uploads all image bundles to the registry. It reports false when

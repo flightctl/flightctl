@@ -167,7 +167,7 @@ runs:
       shell: bash
       env:
         KIND_CONFIG: ${{ inputs.kind-config }}
-      run: kind create cluster --config "${KIND_CONFIG}"
+      run: test/scripts/create_cluster.sh "${KIND_CONFIG}"
 
     - name: Setup local DNS (replace external nip.io)
       if: inputs.prepared-by == ''

@@ -1,0 +1,40 @@
+# The images that tests and lint take from public registries, each with the
+# digest of its content. After a merge, main copies new entries to the mirror
+# ghcr.io/flightctl/ci-images. See "Images from public registries" in
+# test/README.md.
+#
+# <image> <digest>
+cr.jaegertracing.io/jaegertracing/jaeger:2.16.0 sha256:bf7f805da4c2bc8d58a6c81ee650fdb6b8e4287698f95fbe231c09c865bc397f
+docker.io/busybox:latest sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+docker.io/davidanson/markdownlint-cli2:v0.19.0 sha256:c896bec93afc8b8b20975db3550c3d7a299f65c7448afc6ddc5a6122a526ad41
+docker.io/kindest/node:v1.32.0 sha256:c48c62eac5da28cdadcf560d1d8616cfa6783b58f0d94cf63ad1bf49600cb027
+docker.io/kindest/node:v1.34.0 sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a
+docker.io/kindest/node:v1.37.0 sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+docker.io/library/postgres:16 sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+docker.io/library/postgres:16-alpine sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+docker.io/library/postgres:17-alpine sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+docker.io/library/redis:7-alpine sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+docker.io/prom/alertmanager:v0.27.0 sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
+docker.io/prom/prometheus:latest sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+docker.io/stoplight/spectral:6.14.2 sha256:077f0abdf948ae9715dd9560228ae26495b50fcb03706ef0c1a653ed84768f63
+docker.io/tmaier/markdown-spellcheck:latest sha256:796415247cea2f8cdaef13222c4c22901d433b9526d26afe4ed904b93ff1093b
+ghcr.io/guacsec/trustd:0.4.11 sha256:38b90a0b18194ab36840294e0f6e8ef0a456d6279f6343168ecf9b08087b9062
+ghcr.io/kubeflow/hub/server:v0.3.10 sha256:f8c876a696054f201f92dfa1ad97c87e2ef7db15a0076c3109e0f95b2e07988b
+quay.io/flightctl-tests/alpine:v1 sha256:a373f2ecb75bcca76c366306e655f3449dcd891ccca02fa4c31b1543f9ed711b
+quay.io/flightctl-tests/busybox-dummy-artifact:latest sha256:5527032ee5720a6b2c9cc0576597bb5f57468b82b899268f446fd2810c364e2d
+quay.io/flightctl-tests/model-artifact:latest sha256:a5309b095a5c1d5468600b001686e680256882322cfb89782ba1575c2ef1c714
+quay.io/flightctl-tests/nginx-config-artifact:latest sha256:a584f7a3c6b29ae9ab0330eb10f7479d6de7c9e10abd4acaa30b440bf2f721a1
+quay.io/flightctl-tests/nginx-html-artifact-image:latest sha256:17295f2eb6abd0eb1b7d2e6608fdbaf0b629c1eaec34c49b1337a02afd1b6874
+quay.io/flightctl-tests/nginx:1.28-alpine-slim sha256:2556ebd58c3a6c01dd1fbbca898f85ba2189fb79ee3a9c8595d56306a15e2714
+quay.io/flightctl-tests/nginx:v1 sha256:82e6a071627fc52d9777dcc8696d3934969250fd219ea88906104b25165cb136
+quay.io/flightctl-tests/quadlet-app-artifact:latest sha256:c0036cd63639b9a37cdd228646cf5d3ae168930bc50ea97faa0a4dba45debcf3
+quay.io/flightctl-tests/quadlet-app-artifact:with-image-ref sha256:c0036cd63639b9a37cdd228646cf5d3ae168930bc50ea97faa0a4dba45debcf3
+quay.io/flightctl-tests/quadlet-test/quadlet-app-artifact:with-image-ref sha256:09f14dd28612fcf9d0fe77d2cd532a8c430ec9537fcafda2c052322c94ea121d
+quay.io/flightctl/e2eregistry:2 sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
+quay.io/keycloak/keycloak:26.5.5 sha256:a7b0cb7a43a1235a61872883414d3f1d9a3ceac9df6e5907bd12202778a6265c
+quay.io/openshift/origin-cli:4.20.0 sha256:a983a2865a8c82fad779eb362f45e31d8c55c3b8d0d41227f63cbafc1fbe42c6
+quay.io/prometheus/alertmanager:v0.28.1 sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+quay.io/sclorg/postgresql-16-c9s:20250214 sha256:acb8c80c99db3b9a9a5419d92477f78ba1feb8f8b64fe9abf65310d6352aef8d
+quay.io/sclorg/valkey-8-c10s:20260121 sha256:cb5611ab7a11fbc09d1a529f9084240d030a78f2a4f64520d65ffd1601cfb1bb
+registry.access.redhat.com/ubi9/python-312:latest sha256:808aa8b97c56ff055beafc58f3bb37557ec422f97dcb78740434c04586d829a7
+registry.access.redhat.com/ubi9/ubi-minimal:9.8-1793578971 sha256:dfa0eb04abc59221544e74862432496add1f491f915c9b531880f91affc0e12c
