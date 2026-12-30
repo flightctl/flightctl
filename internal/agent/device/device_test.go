@@ -1837,6 +1837,41 @@ func setupOSRollbackHookFailure(
 	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
 }
 
+func TestResumeAfterPrefetch(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		version       string
+		pullsFinished bool
+		wantReset     bool
+		wantVersion   string
+	}{
+		{name: "When the pulls of the waiting version finished it should retry it", version: "2", pullsFinished: true, wantReset: true},
+		{name: "When pulls are still running it should keep waiting", version: "2", wantVersion: "2"},
+		{name: "When no version waits for pulls it should do nothing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			specManager := spec.NewMockManager(ctrl)
+			prefetchManager := dependency.NewMockPrefetchManager(ctrl)
+			if tc.version != "" {
+				prefetchManager.EXPECT().PullsFinished().Return(tc.pullsFinished)
+			}
+			if tc.wantReset {
+				specManager.EXPECT().ResetBackoff(tc.version).Return(nil)
+			}
+			a := &Agent{
+				specManager:        specManager,
+				prefetchManager:    prefetchManager,
+				prefetchingVersion: tc.version,
+				log:                log.NewPrefixLogger("test"),
+			}
+			a.resumeAfterPrefetch()
+			require.Equal(t, tc.wantVersion, a.prefetchingVersion)
+		})
+	}
+}
+
 func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

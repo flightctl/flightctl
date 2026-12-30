@@ -71,6 +71,20 @@ func (mr *MockPrefetchManagerMockRecorder) Cleanup() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cleanup", reflect.TypeOf((*MockPrefetchManager)(nil).Cleanup))
 }
 
+// PullsFinished mocks base method.
+func (m *MockPrefetchManager) PullsFinished() bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PullsFinished")
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// PullsFinished indicates an expected call of PullsFinished.
+func (mr *MockPrefetchManagerMockRecorder) PullsFinished() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PullsFinished", reflect.TypeOf((*MockPrefetchManager)(nil).PullsFinished))
+}
+
 // RegisterOCICollector mocks base method.
 func (m *MockPrefetchManager) RegisterOCICollector(collector OCICollector) {
 	m.ctrl.T.Helper()

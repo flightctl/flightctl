@@ -371,6 +371,103 @@ func TestProcessTargetStopsAfterPrefetchRetryLimit(t *testing.T) {
 	require.False(t, errors.IsRetryable(task.err))
 }
 
+func TestPullsFinished(t *testing.T) {
+	first := imageRef{image: "quay.io/test/first:latest"}
+	second := imageRef{image: "quay.io/test/second:latest"}
+	testCases := []struct {
+		name   string
+		before map[imageRef]*prefetchTask
+		after  map[imageRef]*prefetchTask
+		ready  bool
+		want   bool
+	}{
+		{
+			name:   "When all pending pulls succeeded it should report it",
+			before: map[imageRef]*prefetchTask{first: {}, second: {done: true}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}, second: {done: true}},
+			want:   true,
+		},
+		{
+			name:   "When a pending pull ended with an error it should report it",
+			before: map[imageRef]*prefetchTask{first: {}},
+			after:  map[imageRef]*prefetchTask{first: {done: true, err: errors.ErrNoRetry}},
+			want:   true,
+		},
+		{
+			name:   "When one pull is still pending it should not report it",
+			before: map[imageRef]*prefetchTask{first: {}, second: {}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}, second: {}},
+		},
+		{
+			name:   "When a pull is waiting for its own retry it should not report it",
+			before: map[imageRef]*prefetchTask{first: {}},
+			after:  map[imageRef]*prefetchTask{first: {err: errors.ErrRetryable}},
+		},
+		{
+			name:   "When nothing was pending it should not report it",
+			before: map[imageRef]*prefetchTask{first: {done: true}},
+			after:  map[imageRef]*prefetchTask{first: {done: true}},
+			ready:  true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			manager := &prefetchManager{log: log.NewPrefixLogger("test"), tasks: tc.before}
+			err := manager.checkReady(context.Background())
+			if tc.ready {
+				require.NoError(err)
+			} else {
+				require.ErrorIs(err, errors.ErrPrefetchNotReady)
+			}
+
+			manager.tasks = tc.after
+			require.Equal(tc.want, manager.PullsFinished())
+			require.False(manager.PullsFinished(), "it should be reported only once")
+		})
+	}
+}
+
+func TestScheduleWithFullQueueMarksPullsPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	logger := log.NewPrefixLogger("test")
+	mockExec := executer.NewMockExecuter(ctrl)
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	podman := client.NewPodman(logger, mockExec, rw, poll.Config{})
+
+	existing := imageRef{image: "quay.io/test/existing:latest", ociType: OCITypePodmanImage}
+	target := imageRef{image: "quay.io/test/queued:latest", ociType: OCITypePodmanImage}
+	mockExec.EXPECT().ExecuteWithContext(
+		gomock.Any(), "podman", []string{"image", "exists", target.image},
+	).Return("", "", 1)
+
+	manager := &prefetchManager{
+		log: logger,
+		podmanFactory: func(v1beta1.Username) (*client.Podman, error) {
+			return podman, nil
+		},
+		tasks: map[imageRef]*prefetchTask{
+			existing: {ociType: OCITypePodmanImage},
+		},
+		queue: make(chan imageRef, 1),
+	}
+	manager.queue <- existing
+
+	err := manager.schedule(context.Background(), target, OCITypePodmanImage, "", nil, nil, v1beta1.PullIfNotPresent)
+	require.ErrorIs(t, err, errors.ErrPrefetchNotReady)
+	require.True(t, manager.awaitingPulls, "a full queue must leave the caller waiting for the queued pulls")
+	require.NotContains(t, manager.tasks, target, "the target that could not be queued must be removed")
+	require.False(t, manager.PullsFinished(), "the queued pull is still running")
+
+	manager.mu.Lock()
+	manager.tasks[existing].done = true
+	manager.mu.Unlock()
+	require.True(t, manager.PullsFinished(), "the caller should resume when the queued pull finishes")
+	require.False(t, manager.PullsFinished(), "the completion should be reported only once")
+}
+
 func TestIsReady(t *testing.T) {
 	tests := []struct {
 		name            string

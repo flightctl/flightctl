@@ -70,6 +70,7 @@ type Agent struct {
 	log                   *log.PrefixLogger
 	readyToUpdateVersion  string
 	policyBlockedVersion  string
+	prefetchingVersion    string
 	pendingRollbackResult *spec.RollbackInfo
 }
 
@@ -251,6 +252,8 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		a.log.Tracef("Completed sync of device spec in %v", duration)
 	}()
 
+	a.resumeAfterPrefetch()
+
 	desired, requeue, err := a.specManager.GetDesired(ctx)
 	if err != nil {
 		if a.handleMissingSpec(ctx, err) {
@@ -326,6 +329,7 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 
 		// handle prefetch not ready
 		if errors.Is(syncErr, errors.ErrPrefetchNotReady) {
+			a.prefetchingVersion = desired.Version()
 			a.handlePrefetchNotReady(ctx, syncErr)
 			return
 		}
@@ -1052,6 +1056,18 @@ func formatSyncErrorMessage(desired *v1beta1.Device, syncErr error) string {
 		msg = se.Message()
 	}
 	return log.Truncate(msg, status.MaxMessageLength)
+}
+
+// resumeAfterPrefetch retries the version that waits for image pulls as soon as
+// they have ended, instead of waiting for the rest of its retry delay.
+func (a *Agent) resumeAfterPrefetch() {
+	if a.prefetchingVersion == "" || !a.prefetchManager.PullsFinished() {
+		return
+	}
+	if err := a.specManager.ResetBackoff(a.prefetchingVersion); err != nil {
+		a.log.Errorf("Failed to resume version %s after image prefetch: %v", a.prefetchingVersion, err)
+	}
+	a.prefetchingVersion = ""
 }
 
 func (a *Agent) handlePrefetchNotReady(ctx context.Context, syncErr error) {

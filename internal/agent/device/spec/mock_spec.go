@@ -314,6 +314,20 @@ func (mr *MockManagerMockRecorder) RenderedVersion(specType any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenderedVersion", reflect.TypeOf((*MockManager)(nil).RenderedVersion), specType)
 }
 
+// ResetBackoff mocks base method.
+func (m *MockManager) ResetBackoff(version string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResetBackoff", version)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ResetBackoff indicates an expected call of ResetBackoff.
+func (mr *MockManagerMockRecorder) ResetBackoff(version any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResetBackoff", reflect.TypeOf((*MockManager)(nil).ResetBackoff), version)
+}
+
 // Rollback mocks base method.
 func (m *MockManager) Rollback(ctx context.Context, opts ...RollbackOption) error {
 	m.ctrl.T.Helper()
@@ -509,6 +523,18 @@ func (m *MockPriorityQueue) Remove(version int64) {
 func (mr *MockPriorityQueueMockRecorder) Remove(version any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Remove", reflect.TypeOf((*MockPriorityQueue)(nil).Remove), version)
+}
+
+// ResetBackoff mocks base method.
+func (m *MockPriorityQueue) ResetBackoff(version int64) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ResetBackoff", version)
+}
+
+// ResetBackoff indicates an expected call of ResetBackoff.
+func (mr *MockPriorityQueueMockRecorder) ResetBackoff(version any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResetBackoff", reflect.TypeOf((*MockPriorityQueue)(nil).ResetBackoff), version)
 }
 
 // SetFailed mocks base method.
