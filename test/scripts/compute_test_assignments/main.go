@@ -131,15 +131,45 @@ func printSummary(assignments map[string][]string, specTimings map[string]specTi
 	fmt.Println()
 }
 
+// partitionExclusive separates specs carrying any of the requested labels.
+// Each exclusive spec gets a shard of its own so a long VM setup cannot be
+// followed by unrelated suites on the same shard.
+func partitionExclusive(specs []specInfo, labels []string) (exclusive, rest []specInfo) {
+	if len(labels) == 0 {
+		return nil, specs
+	}
+	for _, spec := range specs {
+		matched := false
+		for _, label := range labels {
+			for _, candidate := range spec.Labels {
+				if candidate == label {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			exclusive = append(exclusive, spec)
+		} else {
+			rest = append(rest, spec)
+		}
+	}
+	return exclusive, rest
+}
+
 func newRootCmd() *cobra.Command {
 	var (
-		discovery   string
-		timingsPath string
-		nodes       int
-		procs       int
-		output      string
-		defSecs     float64
-		sigma       float64
+		discovery       string
+		timingsPath     string
+		nodes           int
+		procs           int
+		output          string
+		defSecs         float64
+		sigma           float64
+		exclusiveLabels []string
 	)
 
 	cmd := &cobra.Command{
@@ -208,6 +238,30 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 				return writeJSON(output, empty)
 			}
 
+			exclusive, rest := partitionExclusive(specs, exclusiveLabels)
+			if len(exclusive) > 0 {
+				if len(exclusive) >= nodes {
+					return fmt.Errorf("%d exclusive specs need their own shards, but --nodes is %d", len(exclusive), nodes)
+				}
+				assignments := make(map[string][]string, nodes)
+				for i, spec := range exclusive {
+					assignments[strconv.Itoa(i+1)] = []string{spec.Name}
+				}
+				restNodes := nodes - len(exclusive)
+				restAssignments, _ := e2etestutils.LPTAssign(rest, specTimings, suiteTimings, restNodes, def, sigma, procs)
+				for node := 1; node <= restNodes; node++ {
+					assignments[strconv.Itoa(node+len(exclusive))] = restAssignments[strconv.Itoa(node)]
+				}
+				fmt.Printf("Exclusive specs: %d, each on its own shard; remaining specs on %d shards\n",
+					len(exclusive), restNodes)
+				if err := writeJSON(output, assignments); err != nil {
+					return err
+				}
+				fmt.Printf("Assignments written to: %s\n", output)
+				printSummary(assignments, specTimings, suiteTimings, def, unknowns, specs, sigma, procs)
+				return nil
+			}
+
 			assignments, _ := e2etestutils.LPTAssign(specs, specTimings, suiteTimings, nodes, def, sigma, procs)
 			if err := writeJSON(output, assignments); err != nil {
 				return err
@@ -225,6 +279,7 @@ default weight so new tests do not overload an otherwise-fast shard.`,
 	cmd.Flags().StringVar(&output, "output", "assignments.json", "Output file")
 	cmd.Flags().Float64Var(&defSecs, "default-secs", -1, "Fallback duration for unknown specs in seconds (default: max(60, median))")
 	cmd.Flags().Float64Var(&sigma, "jitter-sigma", 1.0, "Std deviations added to each spec's avg when estimating weight (0 = avg only, 1 = avg+1σ pessimistic buffer)")
+	cmd.Flags().StringSliceVar(&exclusiveLabels, "exclusive-label", nil, "Give every spec with this label its own shard (repeatable)")
 	_ = cmd.MarkFlagRequired("nodes")
 
 	return cmd

@@ -22,6 +22,26 @@ var (
 type suiteReport = e2etestutils.SuiteReport
 type specReport = e2etestutils.SpecReport
 
+func TestPartitionExclusive(t *testing.T) {
+	specs := []specInfo{
+		{Name: "microshift one", Labels: []string{"sanity", "microshift"}},
+		{Name: "ordinary", Labels: []string{"sanity"}},
+		{Name: "backup", Labels: []string{"sanity", "backup-restore"}},
+	}
+
+	t.Run("When no labels are requested it should keep every spec in the normal pool", func(t *testing.T) {
+		exclusive, rest := partitionExclusive(specs, nil)
+		require.Empty(t, exclusive)
+		require.Equal(t, specs, rest)
+	})
+
+	t.Run("When labels are requested it should separate matching specs", func(t *testing.T) {
+		exclusive, rest := partitionExclusive(specs, []string{"microshift", "backup-restore"})
+		require.Equal(t, []specInfo{specs[0], specs[2]}, exclusive)
+		require.Equal(t, []specInfo{specs[1]}, rest)
+	})
+}
+
 func TestMedianFloat(t *testing.T) {
 	tests := []struct {
 		name   string

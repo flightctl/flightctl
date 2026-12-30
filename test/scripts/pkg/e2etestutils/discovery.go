@@ -20,6 +20,8 @@ type CodeLocation struct {
 type SpecReport struct {
 	LeafNodeType                string         `json:"LeafNodeType"`
 	LeafNodeText                string         `json:"LeafNodeText"`
+	LeafNodeLabels              []string       `json:"LeafNodeLabels"`
+	ContainerHierarchyLabels    [][]string     `json:"ContainerHierarchyLabels"`
 	ContainerHierarchyTexts     []string       `json:"ContainerHierarchyTexts"`
 	ContainerHierarchyLocations []CodeLocation `json:"ContainerHierarchyLocations"`
 	LeafNodeLocation            CodeLocation   `json:"LeafNodeLocation"`
@@ -64,9 +66,14 @@ func LoadDiscovery(path string) ([]SpecInfo, error) {
 				continue
 			}
 			seen[fullName] = struct{}{}
+			labels := append([]string{}, sr.LeafNodeLabels...)
+			for _, containerLabels := range sr.ContainerHierarchyLabels {
+				labels = append(labels, containerLabels...)
+			}
 			spec := SpecInfo{
-				Name:  fullName,
-				Suite: suite.SuiteDescription,
+				Name:   fullName,
+				Suite:  suite.SuiteDescription,
+				Labels: labels,
 			}
 			if isOrderedSpec(sr, sourceCache) {
 				spec.OrderedGroup = suite.SuiteDescription

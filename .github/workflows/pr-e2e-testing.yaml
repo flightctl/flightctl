@@ -511,10 +511,12 @@ jobs:
         include:
           # The numbers of nodes have to match the e2e-tests job.
           - label_filter: 'sanity'
-            ginkgo_total_nodes: 12
+            ginkgo_total_nodes: 15
+            exclusive_labels: '--exclusive-label microshift --exclusive-label backup-restore'
           # Explicitly selected labels also run on CS10, except microshift tests.
           - label_filter: 'sanity && agent && !microshift'
             ginkgo_total_nodes: 6
+            exclusive_labels: ''
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -603,12 +605,14 @@ jobs:
         working-directory: test/scripts
         env:
           GINKGO_PROCS: ${{ needs.select-e2e.outputs.ginkgo_procs }}
+          EXCLUSIVE_LABELS: ${{ matrix.exclusive_labels }}
         run: |
           go run ./compute_test_assignments \
             --discovery ../../discovery.json \
             --timings test-timings.json \
             --nodes ${{ matrix.ginkgo_total_nodes }} \
             --procs "${GINKGO_PROCS}" \
+            ${EXCLUSIVE_LABELS} \
             --output ../../assignments.json
 
       # The shards run these binaries instead of compiling the suites again.
@@ -661,8 +665,8 @@ jobs:
           - os_id: cs9-bootc
             backend_type: helm
             label_filter: 'sanity'
-            ginkgo_total_nodes: 12
-            ginkgo_nodes: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'
+            ginkgo_total_nodes: 15
+            ginkgo_nodes: '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]'
           ## CS10: sanity agent tests plus explicitly selected labels; microshift tests are
           ## excluded until its kernel includes xt_conntrack/xt_comment modules required by
           ## kube-proxy. CS9 provides full microshift coverage via the v12 OKD SCOS variant.
