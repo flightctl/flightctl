@@ -158,6 +158,12 @@ so a failing registry does not fail the tests.
 
 Set `TEST_IMAGE_MIRROR` to use another repository for the copies.
 
+### Finding other external dependencies
+
+Each e2e shard records the external hosts that its containers, kind nodes and VMs connect to, during
+setup and during the tests. The table is in the job summary, and nothing is blocked. To do the same
+around other commands, use `test/scripts/network_audit.py`.
+
 ## E2E testing
 
 This type of testing verifies the interaction of our software components with
