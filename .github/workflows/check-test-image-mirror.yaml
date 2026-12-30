@@ -56,8 +56,9 @@ jobs:
           docker run --detach --name mirror --publish 127.0.0.1:5000:5000 "${image}"
           curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-all-errors http://localhost:5000/v2/
           # Podman and skopeo use HTTPS unless told otherwise. Docker does not for localhost.
-          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' >"${RUNNER_TEMP}/registries.conf"
-          echo "CONTAINERS_REGISTRIES_CONF=${RUNNER_TEMP}/registries.conf" >>"${GITHUB_ENV}"
+          # The skopeo version on the runner ignores CONTAINERS_REGISTRIES_CONF.
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' |
+            sudo tee /etc/containers/registries.conf.d/test-image-mirror.conf
           # From here on, the scripts and tests use this registry as the mirror.
           echo "TEST_IMAGE_MIRROR=${LOCAL_MIRROR}" >>"${GITHUB_ENV}"
 
