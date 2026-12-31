@@ -27,7 +27,7 @@ kubectl label namespace <namespace> \
   pod-security.kubernetes.io/audit=privileged
 ```
 
-On OpenShift clusters, the chart automatically creates a security context constraint (SCC) for the `flightctl-imagebuilder-worker` and `flightctl-delta-worker` service accounts.
+On OpenShift clusters, the chart automatically creates a security context constraint (SCC) for the `flightctl-imagebuilder-worker` and `flightctl-delta-worker` service accounts. Each SCC name includes a `-<namespace>` suffix so that multiple installations can coexist on the same cluster.
 
 For additional ImageBuilder Worker configuration options (custom RPM repositories, RHEL entitlement certificates), see the [ImageBuilder configuration documentation](../../../docs/user/installing/configuring-imagebuilder.md).
 

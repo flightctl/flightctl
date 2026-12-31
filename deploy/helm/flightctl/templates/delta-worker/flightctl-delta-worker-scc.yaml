@@ -3,7 +3,7 @@
 apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata:
-  name: flightctl-delta-worker
+  name: flightctl-delta-worker-{{ .Release.Namespace }}
   labels:
     flightctl.service: flightctl-delta-worker
     {{- include "flightctl.standardLabels" . | nindent 4 }}
