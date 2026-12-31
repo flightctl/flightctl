@@ -30,6 +30,7 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
+	storemigrations "github.com/flightctl/flightctl/internal/store/migrations"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -191,6 +192,9 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 	}
 	if err := deltapreparegenerationstore.NewStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
+	}
+	if err := storemigrations.FederatedDevice(ctx, tx, log); err != nil {
+		return fmt.Errorf("migrate federated device inventory: %w", err)
 	}
 
 	return customizeMigration(ctx, tx, log, enrollmentSignerName)
