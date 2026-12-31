@@ -120,6 +120,20 @@ Image=quay.io/app/myapp:v2.0
 			expectedAuxImages: nil,
 		},
 		{
+			name: "drop-in larger than the network-check limit still parses",
+			files: map[string][]byte{
+				"app.container": []byte(`[Container]
+Image=quay.io/app/myapp:v1.0
+`),
+				"app.container.d/10-large.conf": append(
+					[]byte("[Container]\nImage=quay.io/app/myapp:v2.0\n"),
+					bytes.Repeat([]byte("# padding\n"), int(quadletFileReadLimit)/9+1)...,
+				),
+			},
+			expectedImage:     lo.ToPtr("quay.io/app/myapp:v2.0"),
+			expectedAuxImages: nil,
+		},
+		{
 			name: "container with multiple dropins - last one wins",
 			files: map[string][]byte{
 				"app.container": []byte(`[Container]
