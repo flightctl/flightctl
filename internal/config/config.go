@@ -1418,7 +1418,7 @@ func NewDefault(opts ...ConfigOption) *Config {
 			ActiveKeyID: "default",
 		},
 		InstanceReporting: &InstanceReportingConfig{
-			ReportInterval: util.Duration(5 * time.Minute),
+			ReportInterval: util.Duration(DefaultReportInterval),
 		},
 	}
 	c.CA = ca.NewDefault(CertificateDir())
@@ -1477,13 +1477,6 @@ func Load(cfgFile string) (*Config, error) {
 	}
 
 	return c, nil
-}
-
-// ApplyEnvVarOverrides applies environment variable overrides to a configuration
-// loaded outside the usual Config.Load path, such as the Kubernetes restore
-// deployer's ConfigMap-backed configuration.
-func ApplyEnvVarOverrides(c *Config) {
-	applyEnvVarOverrides(c)
 }
 
 func applyEnvVarOverrides(c *Config) {

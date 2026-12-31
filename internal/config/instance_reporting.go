@@ -8,9 +8,20 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/util"
+)
+
+const (
+	// DefaultReportInterval is the report cadence used when none is configured
+	// or negotiated.
+	DefaultReportInterval = 5 * time.Minute
+	// MinReportInterval is the shortest cadence a parent accepts.
+	MinReportInterval = time.Minute
+	// MaxReportInterval is the longest cadence a parent accepts.
+	MaxReportInterval = time.Hour
 )
 
 type InstanceReportingConfig struct {
@@ -82,6 +93,9 @@ func (c *InstanceReportingConfig) Validate() error {
 	}
 	if c.ReportInterval <= 0 {
 		return fmt.Errorf("reportInterval must be greater than 0")
+	}
+	if c.ReportInterval < util.Duration(MinReportInterval) || c.ReportInterval > util.Duration(MaxReportInterval) {
+		return fmt.Errorf("reportInterval must be between %d and %d seconds", int(MinReportInterval.Seconds()), int(MaxReportInterval.Seconds()))
 	}
 	if (strings.TrimSpace(c.BootstrapCertificate) == "") != (strings.TrimSpace(c.BootstrapKey.Value()) == "") {
 		return fmt.Errorf("bootstrapCertificate and bootstrapKey must be set together")

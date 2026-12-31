@@ -68,7 +68,7 @@ type ReportRecord struct {
 	InstanceID string
 	ReportID   string
 	ReceivedAt time.Time
-	Report     *instancev1.Report
+	Report     *instancev1.DeviceReport
 }
 
 type Option func(*Server)
@@ -299,9 +299,26 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 				Report:     payload.Report,
 			})
 			s.mu.Unlock()
+			results := make([]*instancev1.DeviceResult, 0, len(payload.Report.GetDevices())+len(payload.Report.GetTombstones()))
+			for _, device := range payload.Report.GetDevices() {
+				results = append(results, &instancev1.DeviceResult{
+					Fingerprint: device.GetFingerprint(),
+					Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+				})
+			}
+			for _, tombstone := range payload.Report.GetTombstones() {
+				results = append(results, &instancev1.DeviceResult{
+					Fingerprint: tombstone.GetFingerprint(),
+					Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+					Deleted:     true,
+				})
+			}
 			if err := stream.Send(&instancev1.InstanceChannelMessage{
 				Payload: &instancev1.InstanceChannelMessage_ReportAck{
-					ReportAck: &instancev1.ReportAck{ReportId: payload.Report.GetReportId()},
+					ReportAck: &instancev1.ReportAck{
+						ReportId: payload.Report.GetReportId(),
+						Results:  results,
+					},
 				},
 			}); err != nil {
 				return err

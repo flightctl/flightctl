@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestServerRegistrationAndApproval(t *testing.T) {
@@ -249,11 +250,78 @@ func TestServerAcceptsErrorMessages(t *testing.T) {
 		Payload: &instancev1.InstanceChannelMessage_Error{Error: &instancev1.Error{Code: "TEST", Message: "child error"}},
 	}))
 	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
-		Payload: &instancev1.InstanceChannelMessage_Report{Report: &instancev1.Report{ReportId: "report-1"}},
+		Payload: &instancev1.InstanceChannelMessage_Report{Report: &instancev1.DeviceReport{ReportId: "report-1"}},
 	}))
 	ack, err := stream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, "report-1", ack.GetReportAck().GetReportId())
+	require.Empty(t, ack.GetReportAck().GetResults())
+}
+
+func TestServerAcknowledgesDeviceReportsPerFingerprint(t *testing.T) {
+	server := reportertest.NewServer(t)
+	instanceID, certPEM, keyPEM := registerAndApprove(t, server)
+	conn := dialWithCertificate(t, server, certPEM, keyPEM)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, "flightctl-api-version", "v1")
+
+	client := instancev1.NewInstanceServiceClient(conn)
+	stream, err := client.InstanceChannel(ctx)
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
+		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: &instancev1.Hello{InstanceId: instanceID}},
+	}))
+	_, err = stream.Recv()
+	require.NoError(t, err)
+
+	orgID := uuid.NewString()
+	report := &instancev1.DeviceReport{
+		ReportId:     "report-devices",
+		Sequence:     7,
+		Organization: orgID,
+		Devices: []*instancev1.DeviceProjection{
+			{
+				Fingerprint:     "fingerprint-a",
+				Name:            "device-a",
+				SourceInstance:  instanceID,
+				SourceOrg:       orgID,
+				Labels:          map[string]string{"site": "factory-a"},
+				StatusJson:      []byte(`{"summary":{"status":"Online"}}`),
+				FleetRefJson:    []byte(`{"name":"fleet-a"}`),
+				CatalogRefsJson: [][]byte{[]byte(`{"catalog":"default","item":"rhel-9"}`)},
+				RepositoryRefsJson: [][]byte{
+					[]byte(`{"name":"app-config","type":"git","displayUrl":"https://git.example.com/org/repo.git"}`),
+				},
+			},
+			{
+				Fingerprint:    "fingerprint-b",
+				Name:           "device-b",
+				SourceInstance: instanceID,
+				SourceOrg:      orgID,
+			},
+		},
+		Tombstones: []*instancev1.DeviceTombstone{{Fingerprint: "fingerprint-gone"}},
+	}
+	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
+		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
+	}))
+	ack, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, "report-devices", ack.GetReportAck().GetReportId())
+	require.Equal(t, []*instancev1.DeviceResult{
+		{Fingerprint: "fingerprint-a", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
+		{Fingerprint: "fingerprint-b", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
+		{Fingerprint: "fingerprint-gone", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Deleted: true},
+	}, ack.GetReportAck().GetResults())
+
+	records := server.Reports()
+	require.Len(t, records, 1)
+	require.Equal(t, instanceID, records[0].InstanceID)
+	require.Equal(t, "report-devices", records[0].ReportID)
+	require.True(t, proto.Equal(report, records[0].Report), "recorded report should match the sent report")
 }
 
 func TestServerUnsupportedVersion(t *testing.T) {

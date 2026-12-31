@@ -86,6 +86,32 @@ func TestInstanceReportingConfigValidate(t *testing.T) {
 			wantErr: "reportInterval must be greater than 0",
 		},
 		{
+			name: "When report interval is below the minimum cadence it should fail",
+			mutate: func(cfg *InstanceReportingConfig) {
+				cfg.ReportInterval = util.Duration(59 * time.Second)
+			},
+			wantErr: "reportInterval must be between 60 and 3600 seconds",
+		},
+		{
+			name: "When report interval is above the maximum cadence it should fail",
+			mutate: func(cfg *InstanceReportingConfig) {
+				cfg.ReportInterval = util.Duration(3601 * time.Second)
+			},
+			wantErr: "reportInterval must be between 60 and 3600 seconds",
+		},
+		{
+			name: "When report interval is the minimum cadence it should pass",
+			mutate: func(cfg *InstanceReportingConfig) {
+				cfg.ReportInterval = util.Duration(MinReportInterval)
+			},
+		},
+		{
+			name: "When report interval is the maximum cadence it should pass",
+			mutate: func(cfg *InstanceReportingConfig) {
+				cfg.ReportInterval = util.Duration(MaxReportInterval)
+			},
+		},
+		{
 			name: "When only the bootstrap certificate is set it should fail",
 			mutate: func(cfg *InstanceReportingConfig) {
 				cfg.BootstrapKey = ""
