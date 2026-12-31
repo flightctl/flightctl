@@ -40,13 +40,13 @@ Rootless Podman user units wait for the host's `network-online.target`. A user m
 
 For applications that Flight Control starts, the agent requests `network-online.target` from the system manager before starting the application. If the request fails, the agent logs a warning and starts the application. Podman's own network wait then applies.
 
-For rootless Quadlet applications that you manage outside Flight Control, configure the host to activate `network-online.target`, for example by enabling `NetworkManager-wait-online.service`.
+For rootless Quadlet applications that you manage outside Flight Control, configure a system unit to pull in `network-online.target`. Enabling `NetworkManager-wait-online.service` alone does not activate the target; another unit must pull it in with a dependency such as `Wants=`.
 
 ### Starting applications at boot
 
 Applications with an `[Install]` section are also started by the user manager at boot, independently of the agent. On hosts where `network-online.target` is not active at boot, those applications can wait for the same network timeout.
 
-To start user managers only after the network is online, create a systemd drop-in for `user@.service`:
+To order user managers after `network-online.target` is active, create a systemd drop-in for `user@.service`:
 
 ```console
 sudo mkdir -p /etc/systemd/system/user@.service.d
@@ -64,7 +64,7 @@ EOF
 sudo systemctl daemon-reload
 ```
 
-Reboot the device to apply the change. This delays all user managers until `network-online.target` is active, so use it only when a service such as `NetworkManager-wait-online.service` activates that target. Ordering only `flightctl-agent.service` after the network does not affect user managers.
+Reboot the device to apply the change. The drop-in pulls in `network-online.target`, and `After=` delays user managers until the target is active. To make the target represent network connectivity, also enable a service such as `NetworkManager-wait-online.service`. Ordering only `flightctl-agent.service` after the network does not affect user managers.
 
 ## Registry authentication for non-root applications
 
