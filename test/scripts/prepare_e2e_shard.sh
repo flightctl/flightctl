@@ -84,6 +84,8 @@ services)
     # the external images.
     # shellcheck disable=SC2016
     "${background}" start aux-services bash -euc '
+        # Only needs the network, so do it while the binaries are on their way.
+        test/scripts/test_images.sh fetch aux
         "$0" wait e2e-binaries
         # Load the git server image that the e2e binaries carry, so starting the
         # auxiliary services does not build it from a public base image.
@@ -94,7 +96,6 @@ services)
                 podman load -i bin/git-server-image.tar
             fi
         fi
-        test/scripts/test_images.sh fetch aux
         bin/aux-service prepare all
     ' "${background}"
     # shellcheck disable=SC2016
