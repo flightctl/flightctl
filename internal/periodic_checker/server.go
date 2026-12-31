@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/delta_worker/service/deltaprepare"
 	deltapreparestore "github.com/flightctl/flightctl/internal/delta_worker/store/deltaprepare"
+	"github.com/flightctl/flightctl/internal/instance/localprojection"
 	periodicmetrics "github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -33,6 +34,7 @@ import (
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	vulnerabilityfindingservice "github.com/flightctl/flightctl/internal/service/vulnerabilityfinding"
+	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
@@ -78,6 +80,23 @@ func New(
 		log: log,
 		db:  db,
 	}
+}
+
+// newLocalProjectionWorker builds the local projection worker and its
+// dependencies. A construction failure leaves the worker nil; the periodic
+// executors report it and skip the run.
+func newLocalProjectionWorker(db *gorm.DB, log logrus.FieldLogger) *localprojection.Worker {
+	worker, err := localprojection.NewWorker(
+		localprojection.NewStore(db),
+		store.NewFederatedDeviceStore(db, log.WithField("pkg", "federated-device-store")),
+		localprojection.Config{},
+		log.WithField("pkg", "local-projection"),
+	)
+	if err != nil {
+		log.WithError(err).Error("Failed to create local projection worker")
+		return nil
+	}
+	return worker
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -127,6 +146,7 @@ func (s *Server) Run(ctx context.Context) error {
 	resourceSyncStore := resourcesyncstore.NewResourceSyncStore(s.db, s.log.WithField("pkg", "resourcesync-store"))
 	catalogStore := catalogstore.NewCatalogStore(s.db, s.log.WithField("pkg", "catalog-store"))
 	deviceStore := devicestore.NewDeviceStore(s.db, s.log.WithField("pkg", "device-store"))
+	localProjectionWorker := newLocalProjectionWorker(s.db, s.log)
 	eventStore := eventstore.NewEventStore(s.db, s.log.WithField("pkg", "event-store"))
 	checkpointStore := checkpointstore.NewCheckpointStore(s.db, s.log.WithField("pkg", "checkpoint-store"))
 	organizationStore := organizationstore.NewOrganizationStore(s.db)
@@ -210,7 +230,7 @@ func (s *Server) Run(ctx context.Context) error {
 	periodicTaskExecutors := InitializeTaskExecutors(s.log,
 		repositorySvc, fleetSvc, resourceSyncSvc, catalogSvc, deviceSvc, eventSvc,
 		checkpointSvc, labelSyncMappingSvc, organizationSvc, dependencyrefSvc, syncstateSvc,
-		s.cfg, queuesProvider, workerClient, nil, findingSvc, scanner, depSyncMetrics, deltaPrepareStore, deltaPrepareSvc, tvSvc, endpointBackfill)
+		s.cfg, queuesProvider, workerClient, nil, findingSvc, scanner, depSyncMetrics, deltaPrepareStore, deltaPrepareSvc, tvSvc, endpointBackfill, localProjectionWorker)
 
 	// Create channel manager for task distribution
 	channelManagerConfig := ChannelManagerConfig{

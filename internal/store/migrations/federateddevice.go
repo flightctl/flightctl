@@ -11,8 +11,9 @@ import (
 )
 
 // FederatedDevice creates the all_devices, device_report_state, and
-// federated_device_dirty tables. The migration is additive and leaves all
-// existing tables and primary keys untouched.
+// federated_device_dirty tables and installs the local dirty-key trigger. The
+// migration is additive and leaves all existing tables and primary keys
+// untouched.
 func FederatedDevice(ctx context.Context, db *gorm.DB, log logrus.FieldLogger) error {
 	return store.NewFederatedDeviceStore(db, log).InitialMigration(ctx)
 }

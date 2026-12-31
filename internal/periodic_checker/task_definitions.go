@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/delta_worker/service/deltaprepare"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instance/localprojection"
 	periodicmetrics "github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
@@ -62,6 +63,8 @@ const (
 	PeriodicTaskTypeLabelMappingScan             PeriodicTaskType = "label-sync-mapping-scan"
 	PeriodicTaskTypePackageModeTemplateMigration PeriodicTaskType = "package-mode-fleet-template-migration"
 	PeriodicTaskTypeDeviceEndpointBackfill       PeriodicTaskType = "device-endpoint-backfill"
+	PeriodicTaskTypeLocalDeviceProjection        PeriodicTaskType = "local-device-projection"
+	PeriodicTaskTypeLocalDeviceReconciliation    PeriodicTaskType = "local-device-reconciliation"
 )
 
 type PeriodicTaskMetadata struct {
@@ -84,6 +87,8 @@ var periodicTasks = map[PeriodicTaskType]PeriodicTaskMetadata{
 	PeriodicTaskTypeLabelMappingScan:             {Interval: config.DefaultLabelMappingScanTaskInterval, SystemWide: false},
 	PeriodicTaskTypePackageModeTemplateMigration: {Interval: config.DefaultPackageModeTemplateMigrationInterval, SystemWide: false},
 	PeriodicTaskTypeDeviceEndpointBackfill:       {Interval: config.DefaultDeviceEndpointBackfillInterval, SystemWide: false},
+	PeriodicTaskTypeLocalDeviceProjection:        {Interval: localprojection.DefaultProjectionInterval, SystemWide: true},
+	PeriodicTaskTypeLocalDeviceReconciliation:    {Interval: localprojection.DefaultReconciliationInterval, SystemWide: true},
 }
 
 // MergeTasksWithConfig merges configured task intervals with defaults.
@@ -253,6 +258,61 @@ func (e *DeviceEndpointBackfillExecutor) Execute(ctx context.Context, log logrus
 	defer span.End()
 	if err := e.backfill.RunBatch(taskCtx, orgID); err != nil {
 		log.WithError(err).WithField("org_id", orgID).Warn("Device endpoint backfill batch could not finish")
+	}
+}
+
+// LocalDeviceProjectionExecutor resolves dirty local device keys into the
+// federated inventory.
+type LocalDeviceProjectionExecutor struct {
+	log    logrus.FieldLogger
+	worker *localprojection.Worker
+}
+
+func (e *LocalDeviceProjectionExecutor) Execute(ctx context.Context, _ logrus.FieldLogger, _ uuid.UUID) {
+	if e.worker == nil {
+		e.log.Error("Local projection worker is not configured")
+		return
+	}
+	taskCtx := createTaskContext(ctx, PeriodicTaskTypeLocalDeviceProjection)
+	result, err := e.worker.Project(taskCtx)
+	if err != nil {
+		e.log.WithError(err).Warn("Local device projection completed with errors")
+		return
+	}
+	if result.Keys > 0 {
+		e.log.WithFields(logrus.Fields{
+			"keys":      result.Keys,
+			"projected": result.Projected,
+			"deleted":   result.Deleted,
+		}).Debug("Local device projection completed")
+	}
+}
+
+// LocalDeviceReconciliationExecutor repairs local projections whose dirty key
+// was missed, then resolves the repaired keys.
+type LocalDeviceReconciliationExecutor struct {
+	log    logrus.FieldLogger
+	worker *localprojection.Worker
+}
+
+func (e *LocalDeviceReconciliationExecutor) Execute(ctx context.Context, _ logrus.FieldLogger, _ uuid.UUID) {
+	if e.worker == nil {
+		e.log.Error("Local projection worker is not configured")
+		return
+	}
+	taskCtx := createTaskContext(ctx, PeriodicTaskTypeLocalDeviceReconciliation)
+	result, err := e.worker.Reconcile(taskCtx)
+	if err != nil {
+		e.log.WithError(err).Warn("Local device reconciliation completed with errors")
+		return
+	}
+	if result.MissingKeys > 0 || result.OrphanedKeys > 0 {
+		e.log.WithFields(logrus.Fields{
+			"missing_keys":  result.MissingKeys,
+			"orphaned_keys": result.OrphanedKeys,
+			"projected":     result.Projection.Projected,
+			"deleted":       result.Projection.Deleted,
+		}).Info("Local device reconciliation repaired projections")
 	}
 }
 
@@ -494,8 +554,17 @@ func InitializeTaskExecutors(
 	prepareSvc deltaprepare.Service,
 	tvSvc templateversionservice.Service,
 	endpointBackfill *tasks.DeviceEndpointBackfill,
+	localProjectionWorker *localprojection.Worker,
 ) map[PeriodicTaskType]PeriodicTaskExecutor {
 	executors := map[PeriodicTaskType]PeriodicTaskExecutor{
+		PeriodicTaskTypeLocalDeviceProjection: &LocalDeviceProjectionExecutor{
+			log:    log.WithField("pkg", "local-device-projection"),
+			worker: localProjectionWorker,
+		},
+		PeriodicTaskTypeLocalDeviceReconciliation: &LocalDeviceReconciliationExecutor{
+			log:    log.WithField("pkg", "local-device-reconciliation"),
+			worker: localProjectionWorker,
+		},
 		PeriodicTaskTypeRepositoryTester: &RepositoryTesterExecutor{
 			log:           log.WithField("pkg", "repository-tester"),
 			repositorySvc: repositorySvc,

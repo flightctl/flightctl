@@ -63,7 +63,8 @@ type FederatedDeviceList struct {
 type FederatedDeviceListResult = FederatedDeviceList
 
 // FederatedDeviceStore is the read/write store for the all_devices inventory.
-// It never touches the local devices table.
+// Its data methods never read or write local device rows; the migration only
+// installs the dirty-key trigger on the devices table.
 type FederatedDeviceStore struct {
 	dbHandler *gorm.DB
 }
@@ -95,12 +96,13 @@ func NewAllDeviceStore(db *gorm.DB, log logrus.FieldLogger) *FederatedDeviceStor
 }
 
 func (s *FederatedDeviceStore) getDB(ctx context.Context) *gorm.DB {
-	return s.dbHandler.WithContext(ctx)
+	return DB(ctx, s.dbHandler)
 }
 
-// InitialMigration creates only the three federated-inventory tables and
-// their indexes. It does not alter any existing table, so the previous
-// version can keep running while the migration is applied.
+// InitialMigration creates the three federated-inventory tables, their
+// indexes, and the local dirty-key trigger. It does not alter any existing
+// table, so the previous version can keep running while the migration is
+// applied.
 func (s *FederatedDeviceStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 	if err := db.AutoMigrate(
@@ -114,10 +116,72 @@ func (s *FederatedDeviceStore) InitialMigration(ctx context.Context) error {
 	if db.Dialector.Name() != "postgres" {
 		return nil
 	}
-	if db.Migrator().HasIndex(&model.FederatedDevice{}, "idx_all_devices_labels") {
+	if !db.Migrator().HasIndex(&model.FederatedDevice{}, "idx_all_devices_labels") {
+		if err := db.Exec("CREATE INDEX idx_all_devices_labels ON all_devices USING GIN (labels)").Error; err != nil {
+			return err
+		}
+	}
+	return s.createLocalDeviceDirtyTrigger(db)
+}
+
+// createLocalDeviceDirtyTrigger records local device keys in
+// federated_device_dirty. The trigger only writes the key; the projection
+// worker loads the device and builds the flattened projection asynchronously.
+// A delete marks the key so the worker removes the projection. Re-creating a
+// device with the same key clears the delete marker.
+func (s *FederatedDeviceStore) createLocalDeviceDirtyTrigger(db *gorm.DB) error {
+	// The device store is migrated before the federated inventory. The guard
+	// keeps the additive migration usable on its own in tests and tooling.
+	if !db.Migrator().HasTable(&model.Device{}) {
 		return nil
 	}
-	return db.Exec("CREATE INDEX idx_all_devices_labels ON all_devices USING GIN (labels)").Error
+	// Creating a trigger requires ownership of the table. The production
+	// migration runs as the owner; application-user callers (for example
+	// tests) leave trigger management to that migration.
+	var canManageTrigger bool
+	if err := db.Raw(`
+		SELECT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+		FROM pg_catalog.pg_class AS c
+		WHERE c.oid = 'devices'::regclass`).Scan(&canManageTrigger).Error; err != nil {
+		return err
+	}
+	if !canManageTrigger {
+		return nil
+	}
+
+	triggerSQL := `
+	DROP TRIGGER IF EXISTS federated_device_dirty_change ON devices;
+	DROP FUNCTION IF EXISTS mark_federated_device_dirty();
+
+	CREATE OR REPLACE FUNCTION mark_federated_device_dirty()
+	RETURNS TRIGGER AS $$
+	BEGIN
+		IF TG_OP = 'DELETE' THEN
+			INSERT INTO federated_device_dirty (org_id, fingerprint, deleted)
+			VALUES (OLD.org_id, OLD.name, TRUE)
+			ON CONFLICT (org_id, fingerprint) DO UPDATE SET deleted = TRUE;
+			RETURN OLD;
+		END IF;
+
+		IF TG_OP = 'UPDATE' AND (OLD.org_id <> NEW.org_id OR OLD.name <> NEW.name) THEN
+			INSERT INTO federated_device_dirty (org_id, fingerprint, deleted)
+			VALUES (OLD.org_id, OLD.name, TRUE)
+			ON CONFLICT (org_id, fingerprint) DO UPDATE SET deleted = TRUE;
+		END IF;
+
+		INSERT INTO federated_device_dirty (org_id, fingerprint, deleted)
+		VALUES (NEW.org_id, NEW.name, FALSE)
+		ON CONFLICT (org_id, fingerprint) DO UPDATE SET deleted = FALSE;
+		RETURN NEW;
+	END;
+	$$ LANGUAGE plpgsql;
+
+	CREATE TRIGGER federated_device_dirty_change
+	AFTER INSERT OR UPDATE OR DELETE ON devices
+	FOR EACH ROW
+	EXECUTE FUNCTION mark_federated_device_dirty();
+	`
+	return db.Exec(triggerSQL).Error
 }
 
 // Get returns the device with the given fingerprint in the organization.
