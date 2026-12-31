@@ -31,6 +31,8 @@ root="$(dirname "${script}")/../.."
 lock="${root}/test/harness/containers/images.lock"
 attempts=3
 wait_seconds="${TEST_IMAGE_WAIT_SECONDS:-5}"
+# A registry that hangs must not keep the others from being tried.
+pull_timeout="${TEST_IMAGE_PULL_TIMEOUT:-10m}"
 
 digest_of() { awk -v image="$1" '$1 == image { print $2 }' "${lock}"; }
 locked_images() { awk 'NF == 2 && $1 !~ /^#/ { print $1 }' "${lock}"; }
@@ -53,8 +55,10 @@ is_current() {
         [[ "${digests}" == *"$(digest_of "$1")"* ]]
 }
 
+limited() { timeout --foreground --kill-after=10s "${pull_timeout}" "$@"; }
+
 pull_local() {
-    "${cli}" pull -q "$1" >/dev/null || return 1
+    limited "${cli}" pull -q "$1" >/dev/null || return 1
     # A digest reference is already the name the tests use.
     [[ "$2" == *@* ]] || "${cli}" tag "$1" "$2"
 }
@@ -67,7 +71,7 @@ is_current_on_node() {
 }
 
 pull_node() {
-    "${cli}" exec "${node}" crictl pull "$1" >/dev/null || return 1
+    limited "${cli}" exec "${node}" crictl pull "$1" >/dev/null || return 1
     # containerd serves a pulled manifest by its digest without a tag.
     [[ "$2" == *@* ]] || "${cli}" exec "${node}" ctr -n k8s.io images tag --force "$1" "$2" >/dev/null
 }

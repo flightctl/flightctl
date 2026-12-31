@@ -3,12 +3,16 @@ package containers
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 func TestImageLock(t *testing.T) {
@@ -25,6 +29,99 @@ func TestImageLock(t *testing.T) {
 		seen[image] = true
 	}
 	require.NotEmpty(t, seen)
+}
+
+// unlockedImages have no copy on purpose: Flight Control's own images, images that need a
+// login, and the optional observability services of the quadlets.
+var unlockedImages = regexp.MustCompile(`(^|/)flightctl-[a-z0-9-]+:|^registry\.redhat\.io/|^docker\.io/grafana/grafana:|^docker\.io/prom/prometheus:v2\.13\.1$`)
+
+func TestUsedImagesAreLocked(t *testing.T) {
+	tests := []struct {
+		name  string
+		files []string
+		find  func(t *testing.T, content []byte) []string
+	}{
+		{
+			name:  "When an auxiliary service uses an image it should be locked",
+			files: []string{"test/e2e/infra/auxiliary/*.go", "test/scripts/test_images.sh"},
+			find:  imageReferences,
+		},
+		{
+			name:  "When an integration test service uses an image it should be locked",
+			files: []string{"test/integration/integrationstack/*.go"},
+			find:  imageReferences,
+		},
+		{
+			name:  "When a linter uses an image it should be locked",
+			files: []string{"Makefile"},
+			find:  imageReferences,
+		},
+		{
+			name:  "When a quadlet uses an image it should be locked",
+			files: []string{"deploy/podman/*/*.container"},
+			find:  imageReferences,
+		},
+		{
+			name:  "When the Helm chart or the quadlet configuration uses an image it should be locked",
+			files: []string{"deploy/helm/flightctl/values.yaml", "packaging/images/*/local-images.yaml"},
+			find:  yamlImages,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, pattern := range tt.files {
+				paths, err := filepath.Glob(filepath.Join("../../..", pattern))
+				require.NoError(t, err)
+				var found []string
+				for _, path := range paths {
+					if strings.HasSuffix(path, "_test.go") {
+						continue // These have made-up images.
+					}
+					content, err := os.ReadFile(path)
+					require.NoError(t, err)
+					images := tt.find(t, content)
+					found = append(found, images...)
+					for _, image := range images {
+						if !unlockedImages.MatchString(image) {
+							assert.NotEmpty(t, lockedDigest(imageLock, image),
+								"%s uses %s, which is not in test/harness/containers/images.lock. Add a line with the image and any digest, and run: make update-test-images", path, image)
+						}
+					}
+				}
+				require.NotEmpty(t, found, "found no images in %s", pattern)
+			}
+		})
+	}
+}
+
+var imageReference = regexp.MustCompile(`\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:io|com)/[a-z0-9./_-]+(?::[A-Za-z0-9][A-Za-z0-9._-]*|@sha256:[0-9a-f]{64})`)
+
+func imageReferences(_ *testing.T, content []byte) []string {
+	return imageReference.FindAllString(string(content), -1)
+}
+
+// yamlImages returns every image that has a tag next to it.
+func yamlImages(t *testing.T, content []byte) []string {
+	var root any
+	require.NoError(t, yaml.Unmarshal(content, &root))
+	var images []string
+	var walk func(node any)
+	walk = func(node any) {
+		fields, ok := node.(map[string]any)
+		if !ok {
+			return
+		}
+		image, _ := fields["image"].(string)
+		tag, _ := fields["tag"].(string)
+		if image != "" && tag != "" {
+			images = append(images, image+":"+tag)
+		}
+		for _, field := range fields {
+			walk(field)
+		}
+	}
+	walk(root)
+	return images
 }
 
 func TestImageSources(t *testing.T) {
