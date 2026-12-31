@@ -69,6 +69,44 @@ Precedence: `--credentials-file` > CLI flags > environment variables. See [Loggi
 
 ---
 
+## flightctl get parentconnection
+
+Display the child instance's connection to its parent.
+
+### Synopsis
+
+```shell
+flightctl get parentconnection [flags]
+```
+
+### Description
+
+Reads the connection state from the child instance database. The command does not contact the parent, so it also works when the parent is unreachable or the reporter has stopped.
+
+The output includes the connection state, instance ID, display name, parent address, last successful report, certificate expiration, last error, organization acceptance status, and refused devices. Each refused device is identified by its fingerprint and includes the device name, organization, reason, and next retry time.
+
+Only administrators and organization administrators can read the connection. Organization administrators see only the organizations that they administer.
+
+### Examples
+
+```shell
+# Show the child instance connection
+flightctl get parentconnection
+
+# Show the connection in JSON format
+flightctl get parentconnection -o json
+
+# Show the connection in YAML format
+flightctl get parentconnection -o yaml
+```
+
+### Exit Status
+
+* `0` - Success
+* Non-zero - Error
+
+---
+
 ## flightctl logs
 
 Print the logs for a resource.

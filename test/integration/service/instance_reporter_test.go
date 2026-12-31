@@ -49,8 +49,10 @@ var _ = Describe("Instance reporter", func() {
 
 		server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
 		var connectedState *model.InstanceExportState
+		var heartbeat *instancev1.DeviceReport
 		require.Eventually(t, func() bool {
-			if len(server.Reports()) == 0 {
+			reports := server.Reports()
+			if len(reports) == 0 {
 				return false
 			}
 			state, err := instanceStore.GetExportState(ctx)
@@ -58,10 +60,18 @@ var _ = Describe("Instance reporter", func() {
 				return false
 			}
 			connectedState = state
+			heartbeat = reports[0].Report
 			return true
 		}, 10*time.Second, 20*time.Millisecond)
 		require.NotNil(t, connectedState)
 		require.Empty(t, connectedState.LastErrorReason)
+		// The revised contract reports devices only. A heartbeat is an empty
+		// DeviceReport with no organization, projections, or tombstones.
+		require.NotNil(t, heartbeat)
+		require.NotEmpty(t, heartbeat.GetReportId())
+		require.Empty(t, heartbeat.GetOrganization())
+		require.Empty(t, heartbeat.GetDevices())
+		require.Empty(t, heartbeat.GetTombstones())
 		stop()
 
 		// After approval the bootstrap material is no longer needed.
@@ -277,3 +287,32 @@ func waitForIdentity(t reportertest.TestHelper, ctx context.Context, instanceSto
 func utilDuration(duration time.Duration) util.Duration {
 	return util.Duration(duration)
 }
+
+var _ = Describe("Instance reporter disabled", func() {
+	It("writes the not-configured state", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		instanceStore := newInstanceStore(t, ctx)
+
+		cfg, err := reporter.LoadConfig(config.InstanceReportingConfig{Enabled: false})
+		require.NoError(t, err)
+		orgSvc := organizationservice.NewMockService(gomock.NewController(t))
+		reporterUnderTest, err := reporter.New(cfg, reporter.Dependencies{
+			Store:         instanceStore,
+			Organizations: orgSvc,
+			Clients:       reporter.NewClientFactory(),
+			Clock:         clock.RealClock{},
+			Rand:          rand.New(rand.NewPCG(7, 8)), //nolint:gosec // G404: deterministic test randomness
+			Log:           logrus.New(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, reporterUnderTest.Run(ctx))
+
+		state, err := instanceStore.GetExportState(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, state)
+		require.False(t, state.Configured)
+		require.Equal(t, domain.ParentConnectionStateNotConfigured, state.State)
+	})
+})
