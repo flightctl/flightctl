@@ -598,3 +598,51 @@ func TestEncryptionConfigSurvivesRender(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyServiceConfigMappings_RegistryCredentials verifies the worker
+// registryCredentials section maps into service-config.yaml so the template
+// renders it at ExecStartPre instead of dropping the test's edits.
+func TestApplyServiceConfigMappings_RegistryCredentials(t *testing.T) {
+	configYAML := `
+worker:
+  renderTimeout: 60s
+registryCredentials:
+  seed:
+    enabled: true
+    registries: ["registry.redhat.io"]
+    source:
+      authFile: /run/secrets/flightctl-installation-pull-auth
+`
+	updates, err := applyServiceConfigMappings(infra.ServiceWorker, configYAML)
+	require.NoError(t, err)
+	require.NotNil(t, updates, "should return updates map")
+
+	value, exists := updates["registryCredentials"]
+	require.True(t, exists, "updates should contain registryCredentials key")
+	assert.Equal(t, map[string]interface{}{
+		"seed": map[string]interface{}{
+			"enabled":    true,
+			"registries": []interface{}{"registry.redhat.io"},
+			"source": map[string]interface{}{
+				"authFile": "/run/secrets/flightctl-installation-pull-auth",
+			},
+		},
+	}, value)
+}
+
+// TestApplyServiceConfigMappings_RegistryCredentialsMissing verifies that a
+// restored worker config without registryCredentials removes the section from
+// service-config.yaml, which renders seeding disabled.
+func TestApplyServiceConfigMappings_RegistryCredentialsMissing(t *testing.T) {
+	configYAML := `
+worker:
+  renderTimeout: 60s
+`
+	updates, err := applyServiceConfigMappings(infra.ServiceWorker, configYAML)
+	require.NoError(t, err)
+	require.NotNil(t, updates, "should return updates map")
+
+	value, exists := updates["registryCredentials"]
+	require.True(t, exists, "absent registryCredentials must signal deletion")
+	assert.Nil(t, value, "deletion signal must be nil")
+}
