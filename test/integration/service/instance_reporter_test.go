@@ -49,8 +49,10 @@ var _ = Describe("Instance reporter", func() {
 
 		server.SetRegistrationState(instancev1.RegistrationState_REGISTRATION_STATE_APPROVED, "")
 		var connectedState *model.InstanceExportState
+		var heartbeat *instancev1.DeviceReport
 		require.Eventually(t, func() bool {
-			if len(server.Reports()) == 0 {
+			reports := server.Reports()
+			if len(reports) == 0 {
 				return false
 			}
 			state, err := instanceStore.GetExportState(ctx)
@@ -58,10 +60,18 @@ var _ = Describe("Instance reporter", func() {
 				return false
 			}
 			connectedState = state
+			heartbeat = reports[0].Report
 			return true
 		}, 10*time.Second, 20*time.Millisecond)
 		require.NotNil(t, connectedState)
 		require.Empty(t, connectedState.LastErrorReason)
+		// The revised contract reports devices only. A heartbeat is an empty
+		// DeviceReport with no organization, projections, or tombstones.
+		require.NotNil(t, heartbeat)
+		require.NotEmpty(t, heartbeat.GetReportId())
+		require.Empty(t, heartbeat.GetOrganization())
+		require.Empty(t, heartbeat.GetDevices())
+		require.Empty(t, heartbeat.GetTombstones())
 		stop()
 
 		// After approval the bootstrap material is no longer needed.
@@ -277,6 +287,7 @@ func waitForIdentity(t reportertest.TestHelper, ctx context.Context, instanceSto
 func utilDuration(duration time.Duration) util.Duration {
 	return util.Duration(duration)
 }
+
 var _ = Describe("Instance reporter disabled", func() {
 	It("writes the not-configured state", func() {
 		t := GinkgoT()

@@ -2,9 +2,11 @@
 
 ## Overview
 
-You can configure a Flight Control instance to report to a parent Flight Control instance. The child instance opens an outbound connection to the parent, registers, waits for approval, and sends periodic reports. The parent does not need network access to the child.
+You can configure a Flight Control instance to report to a parent Flight Control instance. The child instance opens an outbound connection to the parent, registers, waits for approval, and sends periodic device reports. The parent does not need network access to the child.
 
 Use instance reporting to manage multiple Flight Control instances from a central parent.
+
+Reports contain only device information: device projections and device tombstones for one child organization. The child does not report fleets, catalogs, repositories, or other configuration objects. A report with no device changes is a heartbeat.
 
 ## Configuring instance reporting
 
@@ -28,7 +30,7 @@ The configuration fields are:
 * `caBundle`: The CA certificate that signs the parent's serving certificate. This field is required when reporting is enabled.
 * `bootstrapCertificate`: The certificate used to register and request approval. This field is optional after the parent approves the child.
 * `bootstrapKey`: The private key for the bootstrap certificate. Supply `bootstrapCertificate` and `bootstrapKey` together.
-* `reportInterval`: The interval between reports. The default is 5 minutes. The value must be positive.
+* `reportInterval`: The interval between reports. The default is 5 minutes. The value must be between 1 minute and 1 hour.
 * `displayName`: A human-readable name for the child instance.
 
 Certificate, key, and CA values accept a file path or inline PEM content. Certificate, key, and CA values are redacted from service logs.
@@ -66,7 +68,7 @@ The output includes:
 * The certificate expiration time
 * The last error, if any
 * The organizations proposed to the parent and whether the parent accepts each organization
-* Items that the parent refused
+* Devices that the parent refused, including the device fingerprint, name, organization, reason, and next retry time
 
 The same information is available from the child API:
 
@@ -90,7 +92,7 @@ Only administrators and organization administrators can read the connection. Org
 
 ## Connection behavior
 
-The child sends reports at the configured interval even when nothing changed. If the parent is unreachable, the child retries with exponential backoff and jitter. The delay between retries never exceeds the configured report interval.
+The child sends device reports at the configured interval even when nothing changed. A report with no device projections or tombstones is a heartbeat. If the parent is unreachable, the child retries with exponential backoff and jitter. The delay between retries never exceeds the configured report interval.
 
 The reporter runs as a separate loop in the `flightctl-periodic` service. Local device management continues when the parent is unreachable or when reporting is disabled.
 

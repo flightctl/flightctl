@@ -83,7 +83,7 @@ flightctl get parentconnection [flags]
 
 Reads the connection state from the child instance database. The command does not contact the parent, so it also works when the parent is unreachable or the reporter has stopped.
 
-The output includes the connection state, instance ID, display name, parent address, last successful report, certificate expiration, last error, organization acceptance status, and refused items.
+The output includes the connection state, instance ID, display name, parent address, last successful report, certificate expiration, last error, organization acceptance status, and refused devices. Each refused device is identified by its fingerprint and includes the device name, organization, reason, and next retry time.
 
 Only administrators and organization administrators can read the connection. Organization administrators see only the organizations that they administer.
 
