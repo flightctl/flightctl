@@ -131,6 +131,10 @@ if [[ "${mode}" == install ]]; then
         storage="${var}/lib/containers/storage"
         skopeo copy -q "containers-storage:${image}" \
             "containers-storage:[overlay@${storage}+/run/layers]localhost/flightctl-e2e-layers:latest" < /dev/null
+        # Podman records its network backend here when it is used for the first
+        # time. With images but without this record it takes the storage for that
+        # of an old version, and uses CNI.
+        printf netavark > "${storage}/defaultNetworkBackend"
         chmod 755 "${var}/lib/containers"
         # The labels that podman would have given them. setfiles reads the policy
         # of the image, but does not work when that of the host has fewer types.
