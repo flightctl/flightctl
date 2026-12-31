@@ -58,6 +58,7 @@ type Server struct {
 	reports       []ReportRecord
 	grants        []*instancev1.Grant
 	dropAcks      int
+	reportHandler ReportHandler
 }
 
 type registration struct {
@@ -73,6 +74,17 @@ type ReportRecord struct {
 	ReceivedAt time.Time
 	Report     *instancev1.DeviceReport
 }
+
+// ReportContext is the authenticated child and its latest Hello for a report.
+type ReportContext struct {
+	InstanceID string
+	Hello      *instancev1.Hello
+}
+
+// ReportHandler lets a test replace the default accept-everything report
+// behavior with real parent ingestion. Returning an error terminates the
+// stream; a nil acknowledgement leaves the report unanswered.
+type ReportHandler func(ctx context.Context, child ReportContext, report *instancev1.DeviceReport) (*instancev1.ReportAck, error)
 
 type Option func(*Server)
 
@@ -101,6 +113,14 @@ func WithGrants(grants ...*instancev1.Grant) Option {
 func WithDroppedReportAcks(count int) Option {
 	return func(s *Server) {
 		s.dropAcks = count
+	}
+}
+
+// WithReportHandler delegates report processing to a parent implementation.
+// The default behavior accepts every item.
+func WithReportHandler(handler ReportHandler) Option {
+	return func(s *Server) {
+		s.reportHandler = handler
 	}
 }
 
@@ -297,6 +317,7 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 		return err
 	}
 
+	var hello *instancev1.Hello
 	for {
 		msg, err := stream.Recv()
 		if err == io.EOF {
@@ -311,6 +332,7 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 			if payload.Hello.GetInstanceId() != instanceID {
 				return status.Error(codes.PermissionDenied, "hello instance ID does not match the client certificate")
 			}
+			hello = payload.Hello
 			if err := stream.Send(&instancev1.InstanceChannelMessage{
 				Payload: &instancev1.InstanceChannelMessage_Welcome{
 					Welcome: &instancev1.Welcome{
@@ -335,8 +357,24 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 			if dropAck {
 				s.dropAcks--
 			}
+			handler := s.reportHandler
 			s.mu.Unlock()
 			if dropAck {
+				continue
+			}
+			if handler != nil {
+				ack, err := handler(stream.Context(), ReportContext{InstanceID: instanceID, Hello: hello}, payload.Report)
+				if err != nil {
+					return status.Error(codes.Internal, err.Error())
+				}
+				if ack == nil {
+					continue
+				}
+				if err := stream.Send(&instancev1.InstanceChannelMessage{
+					Payload: &instancev1.InstanceChannelMessage_ReportAck{ReportAck: ack},
+				}); err != nil {
+					return err
+				}
 				continue
 			}
 			results := make([]*instancev1.DeviceResult, 0, len(payload.Report.GetDevices())+len(payload.Report.GetTombstones()))

@@ -81,6 +81,9 @@ type FederatedDeviceStoreAPI interface {
 	Upsert(ctx context.Context, device *model.FederatedDevice) error
 	Delete(ctx context.Context, orgID uuid.UUID, fingerprint string) (bool, error)
 	DeleteByInstance(ctx context.Context, orgID uuid.UUID, instance string) (int64, error)
+	ListOrganizationsBySourceInstance(ctx context.Context, instance string) ([]uuid.UUID, error)
+	DeleteByInstanceBatch(ctx context.Context, orgID uuid.UUID, instance string, limit int) (int64, error)
+	DeleteBySourceBatch(ctx context.Context, orgID uuid.UUID, instance, sourceOrg string, limit int) (int64, error)
 }
 
 var _ FederatedDeviceStoreAPI = (*FederatedDeviceStore)(nil)
@@ -436,6 +439,66 @@ func (s *FederatedDeviceStore) Delete(ctx context.Context, orgID uuid.UUID, fing
 // organization. It returns the number of deleted rows.
 func (s *FederatedDeviceStore) DeleteByInstance(ctx context.Context, orgID uuid.UUID, instance string) (int64, error) {
 	result := s.getDB(ctx).Where("org_id = ? AND source_instance = ?", orgID, instance).Delete(&model.FederatedDevice{})
+	if result.Error != nil {
+		return 0, ErrorFromGormError(result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+// ListOrganizationsBySourceInstance returns the parent organizations that
+// hold projections owned by the given source instance. It is used when an
+// instance is removed and its inventory must be deleted across every grant.
+func (s *FederatedDeviceStore) ListOrganizationsBySourceInstance(ctx context.Context, instance string) ([]uuid.UUID, error) {
+	if strings.TrimSpace(instance) == "" {
+		return nil, nil
+	}
+	var orgIDs []uuid.UUID
+	result := s.getDB(ctx).
+		Model(&model.FederatedDevice{}).
+		Where("source_instance = ?", instance).
+		Distinct().
+		Pluck("org_id", &orgIDs)
+	if result.Error != nil {
+		return nil, ErrorFromGormError(result.Error)
+	}
+	return orgIDs, nil
+}
+
+// DeleteByInstanceBatch removes at most limit projections owned by an
+// instance in one organization. Callers repeat the call until it returns zero
+// so a large inventory is removed in bounded transactions.
+func (s *FederatedDeviceStore) DeleteByInstanceBatch(ctx context.Context, orgID uuid.UUID, instance string, limit int) (int64, error) {
+	return s.deleteBatch(ctx, orgID, instance, "", limit)
+}
+
+// DeleteBySourceBatch removes at most limit projections owned by an instance
+// for one source organization. It is used when a single organization grant is
+// removed while other grants of the same child remain.
+func (s *FederatedDeviceStore) DeleteBySourceBatch(ctx context.Context, orgID uuid.UUID, instance, sourceOrg string, limit int) (int64, error) {
+	if strings.TrimSpace(sourceOrg) == "" {
+		return 0, fmt.Errorf("source organization is required")
+	}
+	return s.deleteBatch(ctx, orgID, instance, sourceOrg, limit)
+}
+
+func (s *FederatedDeviceStore) deleteBatch(ctx context.Context, orgID uuid.UUID, instance, sourceOrg string, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	query := `
+		DELETE FROM all_devices
+		WHERE (org_id, fingerprint) IN (
+			SELECT org_id, fingerprint FROM all_devices
+			WHERE org_id = ? AND source_instance = ?`
+	args := []any{orgID, instance}
+	if sourceOrg != "" {
+		query += " AND source_org = ?"
+		args = append(args, sourceOrg)
+	}
+	query += " LIMIT ? )"
+	args = append(args, limit)
+
+	result := s.getDB(ctx).Exec(query, args...)
 	if result.Error != nil {
 		return 0, ErrorFromGormError(result.Error)
 	}
