@@ -1,13 +1,91 @@
 package client
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/api/common"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
+
+func TestQuadletDefaultDependenciesRejectsUnsafeFiles(t *testing.T) {
+	newReaderWriter := func(root string) fileio.ReadWriter {
+		return fileio.NewReadWriter(
+			fileio.NewReader(fileio.WithReaderRootDir(root)),
+			fileio.NewWriter(fileio.WithWriterRootDir(root)),
+		)
+	}
+
+	readAsync := func(rw fileio.ReadWriter, dir, filename string) (bool, error, bool) {
+		type result struct {
+			enabled bool
+			err     error
+		}
+		done := make(chan result, 1)
+		go func() {
+			enabled, err := QuadletDefaultDependencies(rw, dir, filename)
+			done <- result{enabled: enabled, err: err}
+		}()
+		select {
+		case r := <-done:
+			return r.enabled, r.err, false
+		case <-time.After(2 * time.Second):
+			return false, nil, true
+		}
+	}
+
+	t.Run("When the Quadlet file is a FIFO it should fail without blocking", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o755))
+		require.NoError(t, syscall.Mkfifo(filepath.Join(root, "app", "app.container"), 0o600))
+
+		enabled, err, timedOut := readAsync(newReaderWriter(root), "/app", "app.container")
+		require.False(t, timedOut, "reading a FIFO must not block")
+		require.Error(t, err)
+		require.True(t, enabled)
+	})
+
+	t.Run("When a drop-in is a FIFO it should fail without blocking", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "app", "app.container.d"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "app", "app.container"), []byte("[Container]\nImage=alpine\n"), 0o600))
+		require.NoError(t, syscall.Mkfifo(filepath.Join(root, "app", "app.container.d", "10-fifo.conf"), 0o600))
+
+		enabled, err, timedOut := readAsync(newReaderWriter(root), "/app", "app.container")
+		require.False(t, timedOut, "reading a drop-in FIFO must not block")
+		require.Error(t, err)
+		require.True(t, enabled)
+	})
+
+	t.Run("When the Quadlet file exceeds the read limit it should fail", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "app"), 0o755))
+		oversized := bytes.Repeat([]byte("a"), int(quadletFileReadLimit)+1)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "app", "app.container"), oversized, 0o600))
+
+		enabled, err := QuadletDefaultDependencies(newReaderWriter(root), "/app", "app.container")
+		require.Error(t, err)
+		require.True(t, enabled)
+	})
+
+	t.Run("When a drop-in exceeds the read limit it should fail", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "app", "app.container.d"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "app", "app.container"), []byte("[Container]\nImage=alpine\n"), 0o600))
+		oversized := bytes.Repeat([]byte("a"), int(quadletFileReadLimit)+1)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "app", "app.container.d", "10-large.conf"), oversized, 0o600))
+
+		enabled, err := QuadletDefaultDependencies(newReaderWriter(root), "/app", "app.container")
+		require.Error(t, err)
+		require.True(t, enabled)
+	})
+}
 
 func TestParseQuadletReferencesFromDir(t *testing.T) {
 	require := require.New(t)
@@ -37,6 +115,20 @@ Image=quay.io/app/myapp:v1.0
 				"app.container.d/10-override.conf": []byte(`[Container]
 Image=quay.io/app/myapp:v2.0
 `),
+			},
+			expectedImage:     lo.ToPtr("quay.io/app/myapp:v2.0"),
+			expectedAuxImages: nil,
+		},
+		{
+			name: "drop-in larger than the network-check limit still parses",
+			files: map[string][]byte{
+				"app.container": []byte(`[Container]
+Image=quay.io/app/myapp:v1.0
+`),
+				"app.container.d/10-large.conf": append(
+					[]byte("[Container]\nImage=quay.io/app/myapp:v2.0\n"),
+					bytes.Repeat([]byte("# padding\n"), int(quadletFileReadLimit)/9+1)...,
+				),
 			},
 			expectedImage:     lo.ToPtr("quay.io/app/myapp:v2.0"),
 			expectedAuxImages: nil,

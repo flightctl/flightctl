@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strconv"
 
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -15,11 +16,29 @@ import (
 const (
 	QuadletProjectLabelKey = "io.flightctl.quadlet.project"
 
-	dropinExtension = ".conf"
+	dropinExtension      = ".conf"
+	quadletFileReadLimit = int64(1 << 20) // 1 MiB
 )
 
-// mergeDropins loads and merges drop-in .conf files into the base unit.
+type readFileFunc func(reader fileio.Reader, path string) ([]byte, error)
+
+// mergeDropins loads and merges drop-in .conf files into the base unit using
+// the reader's default file semantics.
 func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *quadlet.Unit) error {
+	return mergeDropinsWith(reader, baseDir, filename, unit, func(r fileio.Reader, path string) ([]byte, error) {
+		return r.ReadFile(path)
+	})
+}
+
+// mergeDropinsSafe loads drop-ins with type and size checks. It is used for
+// files in user-controlled application directories.
+func mergeDropinsSafe(reader fileio.Reader, baseDir string, filename string, unit *quadlet.Unit) error {
+	return mergeDropinsWith(reader, baseDir, filename, unit, func(r fileio.Reader, path string) ([]byte, error) {
+		return r.ReadFileInRoot(filepath.Dir(path), filepath.Base(path), quadletFileReadLimit)
+	})
+}
+
+func mergeDropinsWith(reader fileio.Reader, baseDir string, filename string, unit *quadlet.Unit, readFile readFileFunc) error {
 	dropins := quadlet.DropinDirectories(filename)
 	dropinDirs := make([]string, 0, len(dropins))
 	for _, dropinPath := range dropins {
@@ -70,7 +89,7 @@ func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *q
 	for _, dropinName := range dropinNames {
 		dropinPath := dropinFiles[dropinName]
 
-		content, err := reader.ReadFile(dropinPath)
+		content, err := readFile(reader, dropinPath)
 		if err != nil {
 			return fmt.Errorf("reading drop-in file %q: %w", dropinPath, err)
 		}
@@ -84,6 +103,32 @@ func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *q
 	}
 
 	return nil
+}
+
+// QuadletDefaultDependencies reports whether the Quadlet file enables Quadlet's
+// implicit network dependencies. Drop-ins are merged before the lookup. Missing
+// or unparseable values default to true, matching Quadlet's default.
+func QuadletDefaultDependencies(reader fileio.Reader, dir, filename string) (bool, error) {
+	content, err := reader.ReadFileInRoot(dir, filename, quadletFileReadLimit)
+	if err != nil {
+		return true, fmt.Errorf("reading quadlet file %q: %w", filename, err)
+	}
+	unit, err := quadlet.NewUnit(content)
+	if err != nil {
+		return true, fmt.Errorf("deserializing quadlet file %q: %w", filename, err)
+	}
+	if err := mergeDropinsSafe(reader, dir, filename, unit); err != nil {
+		return true, fmt.Errorf("merging drop-ins for %q: %w", filename, err)
+	}
+	value, err := unit.Lookup("Quadlet", "DefaultDependencies")
+	if err != nil {
+		return true, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return true, nil
+	}
+	return enabled, nil
 }
 
 // ParseQuadletReferencesFromDir reads quadlet specs from the given directory.

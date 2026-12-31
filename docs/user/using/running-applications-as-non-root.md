@@ -34,6 +34,38 @@ command -v newuidmap newgidmap
 
 The `flightctl-agent` package creates the `flightctl` user, its home directory, and enables lingering. Verify the configuration after installation. If you use a different user, create the account and configure its home directory, lingering, and subordinate ID ranges before deploying the application.
 
+## Network readiness for rootless applications
+
+Rootless Podman user units wait for the host's `network-online.target`. A user manager cannot activate that system target.
+
+For applications that Flight Control starts, the agent requests `network-online.target` from the system manager before starting the application. If the request fails, the agent logs a warning and starts the application. Podman's own network wait then applies.
+
+For rootless Quadlet applications that you manage outside Flight Control, configure a system unit to pull in `network-online.target`. Enabling `NetworkManager-wait-online.service` alone does not activate the target; another unit must pull it in with a dependency such as `Wants=`.
+
+### Starting applications at boot
+
+Applications with an `[Install]` section that enables them, such as `WantedBy=default.target`, are also started by the user manager at boot, independently of the agent. An `[Install]` section with only `Alias=` gives the unit another name but does not make it start. On hosts where `network-online.target` is not active at boot, those applications can wait for the same network timeout.
+
+To order user managers after `network-online.target` is active, create a systemd drop-in for `user@.service`:
+
+```console
+sudo mkdir -p /etc/systemd/system/user@.service.d
+```
+
+```console
+sudo tee /etc/systemd/system/user@.service.d/network-online.conf > /dev/null <<'EOF'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+EOF
+```
+
+```console
+sudo systemctl daemon-reload
+```
+
+Reboot the device to apply the change. The drop-in pulls in `network-online.target`, and `After=` delays user managers until the target is active. To make the target represent network connectivity, also enable a service such as `NetworkManager-wait-online.service`. Ordering only `flightctl-agent.service` after the network does not affect user managers.
+
 ## Registry authentication for non-root applications
 
 When a matching OCI Repository has device delivery enabled, the agent resolves the `runAs` user's home directory and writes `.config/containers/auth.json` there with mode `0600`. The user must exist on the device and have a writable home directory. No manually placed auth file is required for supported container, Compose, Quadlet, and VM pulls.
