@@ -347,6 +347,7 @@ const (
 	EventReasonFleetRolloutFailed                 EventReason = "FleetRolloutFailed"
 	EventReasonFleetRolloutStarted                EventReason = "FleetRolloutStarted"
 	EventReasonFleetValid                         EventReason = "FleetValid"
+	EventReasonInstanceDeviceRefused              EventReason = "InstanceDeviceRefused"
 	EventReasonInternalTaskFailed                 EventReason = "InternalTaskFailed"
 	EventReasonInternalTaskPermanentlyFailed      EventReason = "InternalTaskPermanentlyFailed"
 	EventReasonPrepareDeltas                      EventReason = "PrepareDeltas"

@@ -94,6 +94,9 @@ The event `details` contain `detailType: DeviceVulnerabilityCVE` with the follow
 | **Fleet Rollouts**    | `FleetRolloutCreated`, `FleetRolloutStarted`, `FleetRolloutBatchCompleted`                     |
 | **Repositories**      | `RepositoryAccessible`, `RepositoryInaccessible`                                              |
 | **ResourceSync**      | `ResourceSyncAccessible`, `ResourceSyncInaccessible`, `ResourceSyncCommitDetected`, `ResourceSyncParsed`, `ResourceSyncParsingFailed`, `ResourceSyncSynced`, `ResourceSyncSyncFailed`, `ResourceSyncCompleted` |
+| **Instance reporting** | `InstanceDeviceRefused` |
+
+`InstanceDeviceRefused` is a warning event recorded on the parent when a device projection or tombstone reported by a child instance is refused. Its message identifies the reporting instance, the child organization, the device fingerprint, and the refusal reason. The parent still accepts the valid items of the same report.
 
 For an automatic approval, the `EnrollmentRequestApproved` event uses the `service:enrollment-approval-policy` actor. The event annotations record the details of the approval, including the policy that approved it.
 

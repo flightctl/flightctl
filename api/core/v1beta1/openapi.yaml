@@ -11297,6 +11297,7 @@ components:
             - EnrollmentHookFailed
             - EnrollmentHookNotifyFailed
             - EnrollmentHookManualOverride
+            - InstanceDeviceRefused
         message:
           type: string
           description: A human-readable description of the status of this operation.

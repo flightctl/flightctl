@@ -113,6 +113,7 @@ const (
 	EventReasonEnrollmentHookFailed               = v1beta1.EventReasonEnrollmentHookFailed
 	EventReasonEnrollmentHookNotifyFailed         = v1beta1.EventReasonEnrollmentHookNotifyFailed
 	EventReasonEnrollmentHookManualOverride       = v1beta1.EventReasonEnrollmentHookManualOverride
+	EventReasonInstanceDeviceRefused              = v1beta1.EventReasonInstanceDeviceRefused
 )
 
 const EventReasonGenerateDelta EventReason = "GenerateDelta"
@@ -218,6 +219,7 @@ var warningReasons = map[EventReason]struct{}{
 	EventReasonDependencySyncProbeFailed:       {},
 	EventReasonEnrollmentHookFailed:            {},
 	EventReasonEnrollmentHookNotifyFailed:      {},
+	EventReasonInstanceDeviceRefused:           {},
 	EventReasonDeltaGenerationFailed:           {},
 }
 
