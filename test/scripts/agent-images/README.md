@@ -66,12 +66,12 @@ More than 90% of the disk image and of the agent images bundle does not depend o
 
 | Artifact               | Content                                                        | Needs the RPMs |
 |------------------------|----------------------------------------------------------------|----------------|
-| `agent-prebase-disk`   | A disk with the `prebase` stage installed                      | No             |
 | `agent-prebase-layers` | The layers of the `prebase` stage                              | No             |
+| `agent-prebase-disk`   | A disk with the `prebase` stage installed                      | No             |
 | `agent-qcow2-image`    | The blocks of the final disk that differ from the first disk   | Yes            |
 | `agent-images-bundle`  | The images, without the layers that were already shipped       | Yes            |
 
-`test/scripts/combine_agent_artifacts.sh` puts them together. The result has the same content as a local build, which always writes complete files. The summary of the image build job in a workflow run has the commands to download and combine them.
+The job uploads each artifact as soon as it is ready, in the order of the table. `test/scripts/combine_agent_artifacts.sh` puts them together. The result has the same content as a local build, which always writes complete files. The summary of the image build job in a workflow run has the commands to download and combine them.
 
 ### Image Tagging
 
@@ -119,7 +119,7 @@ agent-images/
 │   ├── build_and_qcow2.sh # Orchestrates parallel builds
 │   ├── bundle.sh          # Create image bundles
 │   ├── qcow2.sh           # Generate QCOW2 disk images
-│   ├── prepare_split_artifacts.sh # RPM-independent part of the disk and bundle (CI)
+│   ├── export_prebase_layers.sh  # RPM-independent part of the bundle (CI)
 │   └── upload-images.sh   # Upload images to registry
 ├── create_agent_images.sh        # Agent images wrapper
 └── create_application_image.sh   # App OCI images
@@ -135,7 +135,7 @@ The `scripts/` directory contains modular build automation:
 - **`build_and_qcow2.sh`** - Orchestrates bootc variant, bundle, and QCOW2 builds
 - **`bundle.sh`** - Creates tar bundles of built images for distribution
 - **`qcow2.sh`** - Generates bootable QCOW2 disk images by letting the base image install itself with `bootc install`
-- **`prepare_split_artifacts.sh`** - Creates the part of the disk image and of the bundle that does not need the flightctl RPMs, see [Split artifacts in CI](#split-artifacts-in-ci)
+- **`export_prebase_layers.sh`** - Writes the part of the bundle that does not need the flightctl RPMs, see [Split artifacts in CI](#split-artifacts-in-ci)
 - **`upload-images.sh`** - Uploads image bundles to container registries
 
 Use `./scripts/build.sh --help` for detailed usage and options.

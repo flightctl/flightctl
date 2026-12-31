@@ -10,9 +10,11 @@ QEMU_IMG_IMAGE="ghcr.io/osbuild/bootc-image-builder:v93.0.0"
 # flightctl RPMs that take minutes to build:
 #
 #   qcow2.sh --prepare  installs the image without the RPMs, and writes the disk
-#                       to prebase.qcow2.
+#                       to bin/output/qcow2/prebase.qcow2. Has to run as the
+#                       background step agent-prebase-disk.
 #   qcow2.sh            with E2E_SPLIT_ARTIFACTS=true, updates that disk to the
-#                       final image. disk.qcow2 then only has the difference,
+#                       final image as soon as it is installed. The result,
+#                       bin/output/qcow2/disk.qcow2, only has the difference,
 #                       with prebase.qcow2 as its backing file.
 #                       combine_agent_artifacts.sh puts them together.
 #
@@ -37,13 +39,11 @@ BASE_IMAGE="${IMAGE_REPO}:base-${OS_ID}-${TAG}"
 ROOTFS="${ROOTFS:-xfs}"
 
 PREBASE_IMAGE="${IMAGE_REPO}:prebase-${OS_ID}"
-# The raw disk of --prepare. The update removes it, so it is used only once.
-PREBASE_RAW="${OUTPUT_DIR}/image/prebase.raw"
 PREBASE_QCOW2="${ROOT_DIR}/bin/output/qcow2/prebase.qcow2"
 
 mkdir -p "${OUTPUT_DIR}/image" "${OUTPUT_DIR}/qcow2"
 
-# write_disk install|update <image>: write image/disk.raw, or update it.
+# write_disk install|update <image> <name>: write image/<name>.raw, or update it.
 #
 # Let the image install itself. bootc-image-builder does the same, but first
 # copies the image into a build root of its own, and copies the finished disk
@@ -64,12 +64,12 @@ write_disk() {
                     -v "${OUTPUT_DIR}":/output \
                     --entrypoint /bin/bash \
                     "$2" \
-                    -s -- "$1" "$2" "${ROOTFS}" <<'EOF'
+                    -s -- "$1" "$2" "$3" "${ROOTFS}" <<'EOF'
 set -euo pipefail
 mode="$1"
 image="$2"
-rootfs="$3"
-raw=/output/image/disk.raw
+raw="/output/image/$3.raw"
+rootfs="$4"
 target=/run/target
 
 if [[ "${mode}" == install ]]; then
@@ -164,49 +164,63 @@ qemu_img() {
 # Compressing with zstd is much faster than with zlib and gives the same size.
 compression="compression_type=${QCOW2_COMPRESSION_TYPE:-zstd}"
 
+# convert_disk <name>: compress image/<name>.raw to qcow2/<name>.qcow2.
 convert_disk() {
     qemu_img convert -t unsafe -f raw -O qcow2 -c -o "${compression}" -W -m 16 \
-        /output/image/disk.raw /output/qcow2/disk.qcow2
-}
-
-own_output() {
-    sudo chown -R "${USER}:$(id -gn "${USER}")" "${OUTPUT_DIR}"
+        "/output/image/$1.raw" "/output/qcow2/$1.qcow2"
 }
 
 if [ "${1:-}" = "--prepare" ]; then
     echo -e "\033[32mInstalling ${PREBASE_IMAGE} ahead of the flightctl RPMs\033[m"
-    write_disk install "${PREBASE_IMAGE}"
-    convert_disk
-    own_output
+    rm -f "${OUTPUT_DIR}/image/disk.raw"
+    write_disk install "${PREBASE_IMAGE}" prebase
+    # The update changes this copy, and is then compared with the original. It
+    # starts when the copy appears.
+    cp --reflink=auto --sparse=always "${OUTPUT_DIR}/image/prebase.raw" "${OUTPUT_DIR}/image/copy.raw"
+    mv "${OUTPUT_DIR}/image/copy.raw" "${OUTPUT_DIR}/image/disk.raw"
+    printf '%(%T)T compressing the prepared disk\n' -1
+    convert_disk prebase
     mkdir -p "$(dirname "${PREBASE_QCOW2}")"
-    mv "${OUTPUT_DIR}/qcow2/disk.qcow2" "${PREBASE_QCOW2}"
-    mv "${OUTPUT_DIR}/image/disk.raw" "${PREBASE_RAW}"
-    # The update changes this copy, and is then compared with the original.
-    cp --reflink=auto --sparse=always "${PREBASE_RAW}" "${OUTPUT_DIR}/image/disk.raw"
+    mv "${OUTPUT_DIR}/qcow2/prebase.qcow2" "${PREBASE_QCOW2}"
     ls -lh "${PREBASE_QCOW2}"
     exit 0
 fi
 
 echo -e "\033[32mProducing qcow2 image for ${BASE_IMAGE}, writing to ${OUTPUT_DIR}\033[m"
 
-if [[ "${E2E_SPLIT_ARTIFACTS:-false}" == "true" && -f "${PREBASE_RAW}" ]]; then
+if [[ "${E2E_SPLIT_ARTIFACTS:-false}" == "true" ]]; then
+    background="${ROOT_DIR}/test/scripts/background_step.sh"
+    until [[ -f "${OUTPUT_DIR}/image/disk.raw" ]] || "${background}" finished agent-prebase-disk; do
+        sleep 1
+    done
+    if [[ ! -f "${OUTPUT_DIR}/image/disk.raw" ]]; then
+        echo "There is no prepared disk to update" >&2
+        exit 1
+    fi
     printf '%(%T)T updating the prepared disk\n' -1
-    write_disk update "${BASE_IMAGE}"
+    write_disk update "${BASE_IMAGE}" disk
     printf '%(%T)T comparing it with the prepared disk\n' -1
     # An empty overlay on the new disk, moved to the old one: this stores the
     # blocks that differ.
     sudo rm -f "${OUTPUT_DIR}/qcow2/disk.qcow2"
     qemu_img create -q -f qcow2 -o "${compression}" -b /output/image/disk.raw -F raw /output/qcow2/disk.qcow2
     qemu_img rebase -c -t unsafe -T unsafe -f qcow2 -b /output/image/prebase.raw -F raw /output/qcow2/disk.qcow2
+    # The disk of --prepare is still in use until it is compressed.
+    "${background}" wait agent-prebase-disk > /dev/null
     qemu_img rebase -u -f qcow2 -b "$(basename "${PREBASE_QCOW2}")" -F qcow2 /output/qcow2/disk.qcow2
     printf '%(%T)T done\n' -1
 else
-    write_disk install "${BASE_IMAGE}"
-    convert_disk
+    write_disk install "${BASE_IMAGE}" disk
+    convert_disk disk
 fi
-sudo rm -f "${OUTPUT_DIR}/image/disk.raw" "${PREBASE_RAW}"
-own_output
+sudo rm -f "${OUTPUT_DIR}/image/disk.raw" "${OUTPUT_DIR}/image/prebase.raw"
+sudo chown -R "${USER}:$(id -gn "${USER}")" "${OUTPUT_DIR}"
 
 echo -e "\033[32mqcow2 image created at ${OUTPUT_DIR}/qcow2/disk.qcow2\033[m"
 
 ls -lh "${OUTPUT_DIR}" "${OUTPUT_DIR}/qcow2"
+
+if [[ "${E2E_SPLIT_ARTIFACTS:-false}" == "true" ]]; then
+    # CI uploads the disk from here, while the other images are still being built.
+    mv "${OUTPUT_DIR}/qcow2/disk.qcow2" "$(dirname "${PREBASE_QCOW2}")/disk.qcow2"
+fi

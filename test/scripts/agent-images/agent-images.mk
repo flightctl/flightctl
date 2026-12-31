@@ -84,18 +84,21 @@ $(E2E_AGENT_IMAGES_SENTINEL): e2e-agent-image-bundle-check | bin
 endif
 
 # The part of e2e-agent-images that does not need the flightctl RPMs. CI runs it
-# while the RPMs are being built; e2e-agent-images then reuses the results. With
-# E2E_SPLIT_ARTIFACTS=true, also write the RPM-independent part of the artifacts.
-.PHONY: e2e-agent-images-prepare
-e2e-agent-images-prepare: | bin
+# while the RPMs are being built; e2e-agent-images then reuses the results. The
+# parts do not depend on each other, so make -j can run them side by side.
+.PHONY: e2e-agent-images-prepare e2e-agent-prebase-image e2e-qemu-img-image e2e-app-images
+e2e-agent-images-prepare: e2e-agent-prebase-image e2e-qemu-img-image e2e-app-images
+
+e2e-agent-prebase-image: | bin
 	SOURCE_GIT_TAG=$(SOURCE_GIT_TAG) SOURCE_GIT_TREE_STATE=$(SOURCE_GIT_TREE_STATE) SOURCE_GIT_COMMIT=$(SOURCE_GIT_COMMIT) \
 		AGENT_OS_ID=$(AGENT_OS_ID) sudo -E $(ROOT_DIR)/test/scripts/agent-images/scripts/build.sh --prebase
+
+e2e-qemu-img-image:
 	$(ROOT_DIR)/test/scripts/agent-images/scripts/qcow2.sh --pull
+
+e2e-app-images: | bin
 	SOURCE_GIT_TAG=$(SOURCE_GIT_TAG) SOURCE_GIT_TREE_STATE=$(SOURCE_GIT_TREE_STATE) SOURCE_GIT_COMMIT=$(SOURCE_GIT_COMMIT) \
 		PUSH_IMAGES=false $(ROOT_DIR)/test/scripts/agent-images/create_application_image.sh
-ifeq ($(E2E_SPLIT_ARTIFACTS),true)
-	OS_ID=$(AGENT_OS_ID) ARTIFACTS_OUTPUT_DIR=$(AGENT_BUNDLE_DIR) $(ROOT_DIR)/test/scripts/agent-images/scripts/prepare_split_artifacts.sh
-endif
 
 # Convenience alias: build the Fedora onboarding device image + qcow2 directly,
 # regardless of the current AGENT_OS_ID. Equivalent to the fedora-bootc sentinel

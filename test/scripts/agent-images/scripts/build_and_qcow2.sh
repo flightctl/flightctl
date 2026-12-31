@@ -142,11 +142,12 @@ create_bundle() {
   fi
   local staging="${BUNDLE_STAGING_DIR}"
   mkdir -p "${staging}/oci"
-  # Leave out the layers that prepare_split_artifacts.sh already shipped. skopeo
+  # Leave out the layers that export_prebase_layers.sh already shipped. skopeo
   # does not copy layers that the layout has.
   local prebase="${ARTIFACTS_OUTPUT_DIR}/prebase-${OS_ID}"
   local -a exclude=()
-  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ] && [ -d "${prebase}/oci/blobs" ]; then
+  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+    "${ROOT_DIR}/test/scripts/background_step.sh" wait agent-prebase-layers
     (cd "${prebase}" && find oci/blobs -type f) > "${staging}/shipped"
     exclude=(--exclude-from="${staging}/shipped")
     cp -al "${prebase}/oci/blobs" "${staging}/oci/blobs"
