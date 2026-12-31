@@ -6,6 +6,18 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 # Only used for the qemu-img that it contains.
 QEMU_IMG_IMAGE="ghcr.io/osbuild/bootc-image-builder:v93.0.0"
 
+# CI builds the disk in two steps, because most of it does not depend on the
+# flightctl RPMs that take minutes to build:
+#
+#   qcow2.sh --prepare  installs the image without the RPMs, and writes the disk
+#                       to prebase.qcow2.
+#   qcow2.sh            with E2E_SPLIT_ARTIFACTS=true, updates that disk to the
+#                       final image. disk.qcow2 then only has the difference,
+#                       with prebase.qcow2 as its backing file.
+#                       combine_agent_artifacts.sh puts them together.
+#
+# Otherwise this script writes the complete disk.
+
 # Only fetch the image with qemu-img, for callers that can do so ahead of the build.
 # It comes from the test image mirror when it is in images.lock.
 if [ "${1:-}" = "--pull" ]; then
@@ -24,10 +36,15 @@ BASE_IMAGE="${IMAGE_REPO}:base-${OS_ID}-${TAG}"
 # (the WiFi onboarding image) set ROOTFS.
 ROOTFS="${ROOTFS:-xfs}"
 
-mkdir -p "${OUTPUT_DIR}/qcow2"
+PREBASE_IMAGE="${IMAGE_REPO}:prebase-${OS_ID}"
+# The raw disk of --prepare. The update removes it, so it is used only once.
+PREBASE_RAW="${OUTPUT_DIR}/image/prebase.raw"
+PREBASE_QCOW2="${ROOT_DIR}/bin/output/qcow2/prebase.qcow2"
 
-echo -e "\033[32mProducing qcow2 image for ${BASE_IMAGE}, writing to ${OUTPUT_DIR}\033[m"
+mkdir -p "${OUTPUT_DIR}/image" "${OUTPUT_DIR}/qcow2"
 
+# write_disk install|update <image>: write image/disk.raw, or update it.
+#
 # Let the image install itself. bootc-image-builder does the same, but first
 # copies the image into a build root of its own, and copies the finished disk
 # once more. The partitions are the ones that it creates.
@@ -36,33 +53,37 @@ echo -e "\033[32mProducing qcow2 image for ${BASE_IMAGE}, writing to ${OUTPUT_DI
 # storage through the mounts of process 1 (--pid=host), and the partitions of
 # the loop device appear in the /dev of the host. bootc-image-builder was also
 # privileged. The container only runs the image that was just built.
-sudo podman run --rm -i \
-                --privileged \
-                --pid=host \
-                --pull=never \
-                --security-opt label=type:unconfined_t \
-                -v /dev:/dev \
-                -v /var/lib/containers:/var/lib/containers \
-                -v "${OUTPUT_DIR}":/output \
-                --entrypoint /bin/bash \
-                "${BASE_IMAGE}" \
-                -s -- "${ROOTFS}" <<'EOF'
+write_disk() {
+    sudo podman run --rm -i \
+                    --privileged \
+                    --pid=host \
+                    --pull=never \
+                    --security-opt label=type:unconfined_t \
+                    -v /dev:/dev \
+                    -v /var/lib/containers:/var/lib/containers \
+                    -v "${OUTPUT_DIR}":/output \
+                    --entrypoint /bin/bash \
+                    "$2" \
+                    -s -- "$1" "$2" "${ROOTFS}" <<'EOF'
 set -euo pipefail
-rootfs="$1"
+mode="$1"
+image="$2"
+rootfs="$3"
 raw=/output/image/disk.raw
 target=/run/target
 
-mkdir -p "$(dirname "${raw}")"
-rm -f "${raw}"
-truncate -s 10G "${raw}"
-# BIOS boot, EFI system, /boot and the root filesystem.
-sfdisk --quiet "${raw}" <<'LAYOUT'
+if [[ "${mode}" == install ]]; then
+    rm -f "${raw}"
+    truncate -s 10G "${raw}"
+    # BIOS boot, EFI system, /boot and the root filesystem.
+    sfdisk --quiet "${raw}" <<'LAYOUT'
 label: gpt
 start=2048, size=2048, bootable, type=21686148-6449-6E6F-744E-656564454649
 size=1026048, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 size=2097152, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 LAYOUT
+fi
 
 loop="$(losetup --find --show --partscan "${raw}")"
 trap 'umount -R "${target}" 2>/dev/null || true; losetup -d "${loop}"' EXIT
@@ -77,37 +98,106 @@ for ((i = 0; i < 50; i++)); do
     fi
     sleep 0.2
 done
-mkfs.vfat -n EFI-SYSTEM "${loop}p2"
-"mkfs.${rootfs}" -q -L boot "${loop}p3"
-"mkfs.${rootfs}" -q -L root "${loop}p4"
+if [[ "${mode}" == install ]]; then
+    mkfs.vfat -n EFI-SYSTEM "${loop}p2"
+    "mkfs.${rootfs}" -q -L boot "${loop}p3"
+    "mkfs.${rootfs}" -q -L root "${loop}p4"
+fi
 mkdir -p "${target}"
 mount "${loop}p4" "${target}"
-mkdir "${target}/boot"
+mkdir -p "${target}/boot"
 mount "${loop}p3" "${target}/boot"
-mkdir "${target}/boot/efi"
+mkdir -p "${target}/boot/efi"
 mount "${loop}p2" "${target}/boot/efi"
 exec 9<&-
 
-# stdin is the rest of this script.
-bootc install to-filesystem --generic-image --skip-fetch-check \
-    --karg rw --karg console=tty0 --karg console=ttyS0 "${target}" < /dev/null
+# stdin is the rest of this script, so no command may read it.
+if [[ "${mode}" == install ]]; then
+    bootc install to-filesystem --generic-image --skip-fetch-check \
+        --karg rw --karg console=tty0 --karg console=ttyS0 "${target}" < /dev/null
+    exit
+fi
+
+# Deploy the image next to the one on the disk, as an update of a running system
+# does, and then remove the old one. Only layers that the disk does not have are
+# copied. The kernel arguments are kept.
+bootc=/usr/bin/bootc
+if grep -qw selinuxfs /proc/filesystems; then
+    # The policy of the host does not know all labels of the image, and only
+    # lets an installer write them. "bootc install" does the same for itself.
+    bootc=/output/image/bootc
+    cp /usr/bin/bootc "${bootc}"
+    chcon system_u:object_r:install_exec_t:s0 "${bootc}"
+fi
+repo="${target}/ostree/repo"
+old="$("${bootc}" internals ostree-ext container image list --repo "${repo}" < /dev/null)"
+"${bootc}" internals ostree-ext container image deploy --sysroot "${target}" --stateroot default \
+    --imgref "ostree-unverified-image:containers-storage:${image}" \
+    --target-imgref "ostree-unverified-image:docker://${image}" < /dev/null
+ostree admin undeploy --sysroot="${target}" 1 < /dev/null
+# shellcheck disable=SC2086
+"${bootc}" internals ostree-ext container image remove --repo "${repo}" ${old} < /dev/null
+ostree admin cleanup --sysroot="${target}" < /dev/null
+rm -f /output/image/bootc
+# Do not ship what was deleted.
+fstrim "${target}"
 EOF
+}
+
+# The disk only has to reach another process of this host, so do not flush it.
+qemu_img() {
+    sudo podman run --rm \
+        --entrypoint qemu-img \
+        -v "${OUTPUT_DIR}:/output:z" \
+        "${QEMU_IMG_IMAGE}" "$@"
+}
 
 # Compressing with zstd is much faster than with zlib and gives the same size.
-sudo podman run --rm \
-    --entrypoint qemu-img \
-    -v "${OUTPUT_DIR}:/output:Z" \
-    "${QEMU_IMG_IMAGE}" \
-    convert -f raw -O qcow2 -c -o "compression_type=${QCOW2_COMPRESSION_TYPE:-zstd}" -W -m 16 \
-    /output/image/disk.raw /output/qcow2/disk.qcow2
-sudo rm -f "${OUTPUT_DIR}/image/disk.raw"
+compression="compression_type=${QCOW2_COMPRESSION_TYPE:-zstd}"
 
-sudo chown -R "${USER}:$(id -gn ${USER})" "${OUTPUT_DIR}"
+convert_disk() {
+    qemu_img convert -t unsafe -f raw -O qcow2 -c -o "${compression}" -W -m 16 \
+        /output/image/disk.raw /output/qcow2/disk.qcow2
+}
+
+own_output() {
+    sudo chown -R "${USER}:$(id -gn "${USER}")" "${OUTPUT_DIR}"
+}
+
+if [ "${1:-}" = "--prepare" ]; then
+    echo -e "\033[32mInstalling ${PREBASE_IMAGE} ahead of the flightctl RPMs\033[m"
+    write_disk install "${PREBASE_IMAGE}"
+    convert_disk
+    own_output
+    mkdir -p "$(dirname "${PREBASE_QCOW2}")"
+    mv "${OUTPUT_DIR}/qcow2/disk.qcow2" "${PREBASE_QCOW2}"
+    mv "${OUTPUT_DIR}/image/disk.raw" "${PREBASE_RAW}"
+    # The update changes this copy, and is then compared with the original.
+    cp --reflink=auto --sparse=always "${PREBASE_RAW}" "${OUTPUT_DIR}/image/disk.raw"
+    ls -lh "${PREBASE_QCOW2}"
+    exit 0
+fi
+
+echo -e "\033[32mProducing qcow2 image for ${BASE_IMAGE}, writing to ${OUTPUT_DIR}\033[m"
+
+if [[ "${E2E_SPLIT_ARTIFACTS:-false}" == "true" && -f "${PREBASE_RAW}" ]]; then
+    printf '%(%T)T updating the prepared disk\n' -1
+    write_disk update "${BASE_IMAGE}"
+    printf '%(%T)T comparing it with the prepared disk\n' -1
+    # An empty overlay on the new disk, moved to the old one: this stores the
+    # blocks that differ.
+    sudo rm -f "${OUTPUT_DIR}/qcow2/disk.qcow2"
+    qemu_img create -q -f qcow2 -o "${compression}" -b /output/image/disk.raw -F raw /output/qcow2/disk.qcow2
+    qemu_img rebase -c -t unsafe -T unsafe -f qcow2 -b /output/image/prebase.raw -F raw /output/qcow2/disk.qcow2
+    qemu_img rebase -u -f qcow2 -b "$(basename "${PREBASE_QCOW2}")" -F qcow2 /output/qcow2/disk.qcow2
+    printf '%(%T)T done\n' -1
+else
+    write_disk install "${BASE_IMAGE}"
+    convert_disk
+fi
+sudo rm -f "${OUTPUT_DIR}/image/disk.raw" "${PREBASE_RAW}"
+own_output
 
 echo -e "\033[32mqcow2 image created at ${OUTPUT_DIR}/qcow2/disk.qcow2\033[m"
 
-ls -lh "${OUTPUT_DIR}"
-
-
-
-
+ls -lh "${OUTPUT_DIR}" "${OUTPUT_DIR}/qcow2"

@@ -219,9 +219,15 @@ echo "  Variants to build: ${variants_list:-none}"
   # of them takes a second.
   if [ "${BUILD_PREBASE}" = "true" ] || [ "${BUILD_BASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building the RPM-independent base layers\033[m"
+    # Only CI uses this stage by itself, see prepare_split_artifacts.sh.
+    PREBASE_TAG_FLAGS=()
+    if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+      PREBASE_TAG_FLAGS=(-t "${IMAGE_REPO}:prebase-${OS_ID}")
+    fi
     "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
       "${BASE_BUILD_FLAGS[@]}" \
+      ${PREBASE_TAG_FLAGS[@]+"${PREBASE_TAG_FLAGS[@]}"} \
       --target prebase \
       "${BASE_DIR}"
   fi

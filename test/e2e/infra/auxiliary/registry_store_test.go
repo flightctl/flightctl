@@ -133,3 +133,79 @@ func TestImportOCIBundle(t *testing.T) {
 		})
 	}
 }
+
+func TestPreloadOCIBlobs(t *testing.T) {
+	const config, layer = `{"os":"linux"}`, "layer content"
+	configDigest, layerDigest := digest.FromString(config), digest.FromString(layer)
+	manifest := toJSON(t, imagespec.Manifest{
+		MediaType: imagespec.MediaTypeImageManifest,
+		Config:    imagespec.Descriptor{Digest: configDigest},
+		Layers:    []imagespec.Descriptor{{Digest: layerDigest}},
+	})
+	manifestDigest := digest.FromString(manifest)
+	index := toJSON(t, imagespec.Index{Manifests: []imagespec.Descriptor{{
+		Digest:      manifestDigest,
+		Annotations: map[string]string{imagespec.AnnotationRefName: "v2"},
+	}}})
+	blobName := func(d digest.Digest) string { return "oci/blobs/sha256/" + d.Encoded() }
+	imagesWithoutLayer := []bundleFile{
+		{"e2e-refs.tsv", "v2\tquay.io/flightctl/device:v2\n"},
+		{blobName(manifestDigest), manifest},
+		{blobName(configDigest), config},
+		{"oci/index.json", index},
+	}
+
+	tests := []struct {
+		name       string
+		preload    []bundleFile
+		wantCount  int
+		preloadErr string
+		importErr  string
+	}{
+		{
+			name:      "When the missing layer was preloaded it should import the images",
+			preload:   []bundleFile{{blobName(layerDigest), layer}},
+			wantCount: 1,
+		},
+		{
+			name:      "When another layer was preloaded it should reject the images",
+			preload:   []bundleFile{{blobName(digest.FromString("other")), "other"}},
+			wantCount: 1,
+			importErr: "no such file",
+		},
+		{
+			name:       "When a preloaded layer does not match its digest it should fail",
+			preload:    []bundleFile{{blobName(layerDigest), "Layer content"}},
+			preloadErr: "does not match its digest",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := registryStore(t.TempDir())
+			count, err := store.preloadOCIBlobs(context.Background(), writeBundle(t, tt.preload))
+			if tt.preloadErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.preloadErr) {
+					t.Fatalf("preloadOCIBlobs() error = %v, want %q", err, tt.preloadErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("preloadOCIBlobs() error = %v", err)
+			}
+			if count != tt.wantCount {
+				t.Fatalf("preloadOCIBlobs() = %d, want %d", count, tt.wantCount)
+			}
+			if _, err := os.Stat(store.path("repositories")); !os.IsNotExist(err) {
+				t.Fatalf("preloading must not create a repository, got %v", err)
+			}
+
+			_, err = store.importOCIBundle(context.Background(), writeBundle(t, imagesWithoutLayer))
+			if tt.importErr == "" && err != nil {
+				t.Fatalf("importOCIBundle() error = %v", err)
+			}
+			if tt.importErr != "" && (err == nil || !strings.Contains(err.Error(), tt.importErr)) {
+				t.Fatalf("importOCIBundle() error = %v, want %q", err, tt.importErr)
+			}
+		})
+	}
+}

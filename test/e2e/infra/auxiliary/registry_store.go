@@ -76,26 +76,20 @@ func (s registryStore) blobPath(d digest.Digest) string {
 	return s.path("blobs", d.Algorithm().String(), d.Encoded()[:2], d.Encoded(), "data")
 }
 
-// importOCIBundle adds the images of an agent bundle to the storage. The tags
-// are written last, so the registry never serves an image without its layers.
-func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) ([]e2eRef, error) {
-	bundle, err := os.Open(bundlePath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := bundle.Close(); err != nil {
-			logrus.Warnf("Failed to close bundle %s: %v", bundlePath, err)
-		}
-	}()
+// ociBundle is the content of an agent bundle. The blobs are read from the open
+// file when they are needed.
+type ociBundle struct {
+	blobs       map[digest.Digest]*io.SectionReader
+	refs, index []byte
+}
 
-	blobs := map[digest.Digest]*io.SectionReader{}
-	var refsFile, indexFile []byte
+func readOCIBundle(bundle *os.File) (*ociBundle, error) {
+	content := &ociBundle{blobs: map[digest.Digest]*io.SectionReader{}}
 	reader := tar.NewReader(bundle)
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			break
+			return content, nil
 		}
 		if err != nil {
 			return nil, err
@@ -105,9 +99,9 @@ func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) (
 		}
 		switch name := filepath.ToSlash(filepath.Clean(header.Name)); {
 		case name == "e2e-refs.tsv":
-			refsFile, err = io.ReadAll(reader)
+			content.refs, err = io.ReadAll(reader)
 		case name == ociLayoutPrefix+"index.json":
-			indexFile, err = io.ReadAll(reader)
+			content.index, err = io.ReadAll(reader)
 		case strings.HasPrefix(name, ociBlobPrefix):
 			d := digest.Digest(strings.Replace(strings.TrimPrefix(name, ociBlobPrefix), "/", ":", 1))
 			if err := d.Validate(); err != nil {
@@ -115,22 +109,17 @@ func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) (
 			}
 			offset, seekErr := bundle.Seek(0, io.SeekCurrent)
 			err = seekErr
-			blobs[d] = io.NewSectionReader(bundle, offset, header.Size)
+			content.blobs[d] = io.NewSectionReader(bundle, offset, header.Size)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", header.Name, err)
 		}
 	}
+}
 
-	refs, err := parseE2ERefs(refsFile)
-	if err != nil {
-		return nil, err
-	}
-	var index imagespec.Index
-	if err := json.Unmarshal(indexFile, &index); err != nil {
-		return nil, fmt.Errorf("parse OCI index: %w", err)
-	}
-
+// importBlobs adds the blobs of a bundle to the storage. Blobs that are already
+// there are not written again.
+func (s registryStore) importBlobs(ctx context.Context, blobs map[digest.Digest]*io.SectionReader) error {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(uploadConcurrency)
 	for d, content := range blobs {
@@ -141,7 +130,52 @@ func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) (
 			return s.writeBlob(d, content)
 		})
 	}
-	if err := group.Wait(); err != nil {
+	return group.Wait()
+}
+
+func closeBundle(bundle *os.File) {
+	if err := bundle.Close(); err != nil {
+		logrus.Warnf("Failed to close bundle %s: %v", bundle.Name(), err)
+	}
+}
+
+// preloadOCIBlobs adds only the blobs of a bundle. The registry does not serve
+// them until a later import adds an image that uses them.
+func (s registryStore) preloadOCIBlobs(ctx context.Context, bundlePath string) (int, error) {
+	bundle, err := os.Open(bundlePath)
+	if err != nil {
+		return 0, err
+	}
+	defer closeBundle(bundle)
+	content, err := readOCIBundle(bundle)
+	if err != nil {
+		return 0, err
+	}
+	return len(content.blobs), s.importBlobs(ctx, content.blobs)
+}
+
+// importOCIBundle adds the images of an agent bundle to the storage. The tags
+// are written last, so the registry never serves an image without its layers.
+func (s registryStore) importOCIBundle(ctx context.Context, bundlePath string) ([]e2eRef, error) {
+	bundle, err := os.Open(bundlePath)
+	if err != nil {
+		return nil, err
+	}
+	defer closeBundle(bundle)
+	content, err := readOCIBundle(bundle)
+	if err != nil {
+		return nil, err
+	}
+
+	refs, err := parseE2ERefs(content.refs)
+	if err != nil {
+		return nil, err
+	}
+	var index imagespec.Index
+	if err := json.Unmarshal(content.index, &index); err != nil {
+		return nil, fmt.Errorf("parse OCI index: %w", err)
+	}
+	if err := s.importBlobs(ctx, content.blobs); err != nil {
 		return nil, err
 	}
 
@@ -288,6 +322,28 @@ func (s *Services) importOCIBundle(ctx context.Context, bundlePath string) bool 
 	}
 	logrus.Infof("Added %d images to the registry storage", len(refs))
 	return true
+}
+
+// PreloadRegistry adds the layers in an OCI bundle to the storage of the running
+// registry, before the bundle with the images that use them exists. Importing
+// that bundle then only writes what is new. It does nothing for a registry
+// whose storage is not a local directory: the complete bundle is pushed later.
+func PreloadRegistry(ctx context.Context, bundlePath string) error {
+	registry := &Registry{deferRemap: true}
+	if err := registry.Start(ctx, GetDockerNetwork(), true); err != nil {
+		return fmt.Errorf("failed to start registry: %w", err)
+	}
+	store := registry.localStore(ctx)
+	if store == "" {
+		logrus.Info("Registry storage is not writable from here; nothing to preload")
+		return nil
+	}
+	count, err := store.preloadOCIBlobs(ctx, bundlePath)
+	if err != nil {
+		return fmt.Errorf("preload %s: %w", filepath.Base(bundlePath), err)
+	}
+	logrus.Infof("Preloaded %d blobs into the registry storage", count)
+	return nil
 }
 
 var (
