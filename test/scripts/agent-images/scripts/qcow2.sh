@@ -130,11 +130,20 @@ if grep -qw selinuxfs /proc/filesystems; then
     chcon system_u:object_r:install_exec_t:s0 "${bootc}"
 fi
 repo="${target}/ostree/repo"
+# ostree only fills an empty /var with the files of the image. Nothing has booted
+# from this disk, so remove those of the old image, to get the files of this one.
+find "${target}/ostree/deploy/default/var" -mindepth 1 -delete
 old="$("${bootc}" internals ostree-ext container image list --repo "${repo}" < /dev/null)"
 "${bootc}" internals ostree-ext container image deploy --sysroot "${target}" --stateroot default \
     --imgref "ostree-unverified-image:containers-storage:${image}" \
     --target-imgref "ostree-unverified-image:docker://${image}" < /dev/null
 ostree admin undeploy --sysroot="${target}" 1 < /dev/null
+# To keep the changes in /etc, ostree has also compiled the SELinux policy again.
+# There are no changes, so use the policy of the image.
+for etc in "${target}"/ostree/deploy/default/deploy/*/etc; do
+    rm -rf "${etc}/selinux"
+    cp -a "${etc%/etc}/usr/etc/selinux" "${etc}/selinux"
+done
 # shellcheck disable=SC2086
 "${bootc}" internals ostree-ext container image remove --repo "${repo}" ${old} < /dev/null
 ostree admin cleanup --sysroot="${target}" < /dev/null
