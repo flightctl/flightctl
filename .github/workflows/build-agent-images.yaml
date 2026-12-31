@@ -111,6 +111,7 @@ jobs:
           scripts=test/scripts/agent-images/scripts
           "${background}" start agent-prebase-disk "${scripts}/qcow2.sh" --prepare
           "${background}" start agent-prebase-layers "${scripts}/export_prebase_layers.sh"
+          "${background}" start agent-variant-packages nice -n 10 sudo -E "${scripts}/build.sh" --warm-variants
           # bin/.rpm marks the RPMs as provided, so make does not build them.
           # shellcheck disable=SC2016
           "${background}" start agent-images bash -euc '

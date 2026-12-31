@@ -4,8 +4,10 @@
 
 ARG BASE_IMAGE=quay.io/flightctl/flightctl-device:base
 
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS microshift
 
+# Only fill the package cache, see "build.sh --warm-variants".
+ARG DOWNLOAD_ONLY=
 ARG MICROSHIFT_TAG=4.21.0_g29f429c21_4.21.0_okd_scos.ec.15
 
 # Upstream microshift contains scripts for installing microshift on a machine that is currently running. The following
@@ -26,8 +28,9 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
         -o /tmp/create_repos.sh && chmod +x /tmp/create_repos.sh && \
     /tmp/create_repos.sh -create /tmp/microshift-rpms && \
     # Install packages (disable weak deps to avoid microshift-networking)
-    dnf install -y --setopt=install_weak_deps=False \
+    dnf install -y ${DOWNLOAD_ONLY:+--downloadonly} --setopt=install_weak_deps=False \
         microshift microshift-kindnet microshift-topolvm helm && \
+    { [ -z "${DOWNLOAD_ONLY}" ] || exit 0; } && \
     # Download and run postinstall.sh (firewall config + systemctl enable)
     curl -fSsL --retry 5 \
         "https://github.com/microshift-io/microshift/raw/${MICROSHIFT_TAG}/src/rpm/postinstall.sh" \
@@ -36,6 +39,8 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
     # Clean up repos and temp files
     /tmp/create_repos.sh -delete && \
     rm -rf /tmp/microshift-rpms /tmp/*.sh
+
+FROM microshift
 
 # Create the required directory structure in /var/crio instead of /opt/crio
 RUN mkdir -p /var/crio && \

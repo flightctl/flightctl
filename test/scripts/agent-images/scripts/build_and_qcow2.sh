@@ -80,6 +80,10 @@ sudo rm -f "${variants_log}" "${qcow2_log}"
 (
   set -euo pipefail
   echo "Building variants for ${OS_ID}"
+  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+    # Two builds must not use the package cache at the same time.
+    "${ROOT_DIR}/test/scripts/background_step.sh" wait agent-variant-packages > /dev/null || true
+  fi
   # The disk image takes longer, so let it go first where both need the CPU.
   sudo -E nice -n 10 "${SCRIPT_DIR}/build.sh" --variants 2>&1 | tee "${variants_log}"
   sudo chown -R "$(id -un)":"$(id -gn)" "${ARTIFACTS_OUTPUT_DIR}" || true
