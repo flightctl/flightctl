@@ -10,9 +10,9 @@ metadata:
 spec:
   parentRefs:
     - name: flightctl-gateway
-      sectionName: api
+      sectionName: {{ include "flightctl.getGatewayPassthroughListenerName" (dict "root" . "name" "agent-api") }}
   hostnames:
-    - agent-api.{{ include "flightctl.getBaseDomain" . }}
+    - {{ include "flightctl.getHostname" (dict "root" . "component" "agentApi") }}
   rules:
     - backendRefs:
       - name: flightctl-api-agent

@@ -11,7 +11,7 @@ spec:
   listeners:
   {{- if .Values.ui.enabled }}
   - name: ui
-    hostname: ui.{{ include "flightctl.getBaseDomain" . }}
+    hostname: {{ include "flightctl.getHostname" (dict "root" . "component" "ui") }}
     {{- if .Values.global.baseDomainTlsSecretName }}
     port: {{ .Values.global.gateway.ports.tls }}
     protocol: HTTPS
@@ -25,7 +25,7 @@ spec:
     protocol: HTTP
     {{- end }}
   - name: cli-artifacts
-    hostname: cli-artifacts.{{ include "flightctl.getBaseDomain" . }}
+    hostname: {{ include "flightctl.getHostname" (dict "root" . "component" "cliArtifacts") }}
     {{- if .Values.global.baseDomainTlsSecretName }}
     port: {{ .Values.global.gateway.ports.tls }}
     protocol: HTTPS
@@ -39,10 +39,23 @@ spec:
     protocol: HTTP
     {{- end }}
   {{- end }}
+  {{- $passthroughWildcard := include "flightctl.getGatewayPassthroughWildcard" . }}
+  {{- if $passthroughWildcard }}
   - name: api
-    hostname: '*.{{ include "flightctl.getBaseDomain" . }}'
+    hostname: '{{ $passthroughWildcard }}'
     port: {{ .Values.global.gateway.ports.tls }}
     protocol: TLS
     tls:
       mode: Passthrough
+  {{- else }}
+  {{- /* No wildcard covers the custom hostnames, so give each one its own listener. */}}
+  {{- range $listener := (include "flightctl.gatewayPassthroughListeners" . | fromJson).listeners }}
+  - name: {{ $listener.name }}
+    hostname: {{ include "flightctl.getHostname" (dict "root" $ "component" $listener.component) }}
+    port: {{ $.Values.global.gateway.ports.tls }}
+    protocol: TLS
+    tls:
+      mode: Passthrough
+  {{- end }}
+  {{- end }}
 {{ end }}

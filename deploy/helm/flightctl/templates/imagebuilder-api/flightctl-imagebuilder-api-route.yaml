@@ -16,7 +16,7 @@ metadata:
   name: flightctl-imagebuilder-api
   namespace: {{ .Release.Namespace }}
 spec:
-  host: imagebuilder-api.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "imagebuilderApi") }}
   port:
     targetPort: 8445
   tls:

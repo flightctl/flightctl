@@ -3,6 +3,20 @@
   "title": "Helm Chart Values Schema",
   "type": "object",
   "additionalProperties": false,
+  "$defs": {
+    "hostnamePrefix": {
+      "type": "string",
+      "description": "A single DNS label, or empty to keep the default prefix.",
+      "maxLength": 63,
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "hostname": {
+      "type": "string",
+      "description": "A fully qualified DNS hostname, or empty to keep the constructed hostname.",
+      "maxLength": 253,
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    }
+  },
   "properties": {
     "global": {
       "type": "object",
@@ -64,6 +78,50 @@
           "type": "string",
           "description": "Secret containing TLS ca/cert/key. It should be valid for *.${baseDomain}. This certificate is only used for non-mTLS endpoints, mTLS endpoints like agent-api, etc will use different certificates.",
           "default": "flightctl-api-server-tls"
+        },
+        "hostnames": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Hostnames of the endpoints the chart exposes.",
+          "properties": {
+            "separator": {
+              "type": "string",
+              "description": "Separator between the component prefix and baseDomain. A hyphen generates single-level hostnames such as ui-rhem.example.com.",
+              "enum": [".", "-"]
+            },
+            "prefixes": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Prefix of each component hostname, which is ${prefix}${separator}${baseDomain}. Empty keeps the default prefix.",
+              "properties": {
+                "ui": { "$ref": "#/$defs/hostnamePrefix" },
+                "api": { "$ref": "#/$defs/hostnamePrefix" },
+                "agentApi": { "$ref": "#/$defs/hostnamePrefix" },
+                "cliArtifacts": { "$ref": "#/$defs/hostnamePrefix" },
+                "telemetry": { "$ref": "#/$defs/hostnamePrefix" },
+                "alertmanagerProxy": { "$ref": "#/$defs/hostnamePrefix" },
+                "imagebuilderApi": { "$ref": "#/$defs/hostnamePrefix" },
+                "remoteAccess": { "$ref": "#/$defs/hostnamePrefix" },
+                "agentRemoteAccess": { "$ref": "#/$defs/hostnamePrefix" }
+              }
+            },
+            "overrides": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Fully qualified hostname of a component, overriding the one constructed from its prefix and baseDomain. Empty keeps the constructed hostname.",
+              "properties": {
+                "ui": { "$ref": "#/$defs/hostname" },
+                "api": { "$ref": "#/$defs/hostname" },
+                "agentApi": { "$ref": "#/$defs/hostname" },
+                "cliArtifacts": { "$ref": "#/$defs/hostname" },
+                "telemetry": { "$ref": "#/$defs/hostname" },
+                "alertmanagerProxy": { "$ref": "#/$defs/hostname" },
+                "imagebuilderApi": { "$ref": "#/$defs/hostname" },
+                "remoteAccess": { "$ref": "#/$defs/hostname" },
+                "agentRemoteAccess": { "$ref": "#/$defs/hostname" }
+              }
+            }
+          }
         },
         "uiUrl": {
           "type": "string",

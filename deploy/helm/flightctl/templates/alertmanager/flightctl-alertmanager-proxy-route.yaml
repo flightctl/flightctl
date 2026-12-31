@@ -16,7 +16,7 @@ metadata:
   name: flightctl-alertmanager-proxy
   namespace: {{ .Release.Namespace }}
 spec:
-  host: alertmanager-proxy.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "alertmanagerProxy") }}
   port:
     targetPort: 8443
   tls:

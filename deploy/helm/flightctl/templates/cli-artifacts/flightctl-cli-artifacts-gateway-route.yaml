@@ -12,7 +12,7 @@ spec:
     - name: flightctl-gateway
       sectionName: cli-artifacts
   hostnames:
-    - cli-artifacts.{{ include "flightctl.getBaseDomain" . }}
+    - {{ include "flightctl.getHostname" (dict "root" . "component" "cliArtifacts") }}
   rules:
     - backendRefs:
       - name: flightctl-cli-artifacts

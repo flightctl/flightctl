@@ -28,7 +28,7 @@ metadata:
   name: flightctl-cli-artifacts-route
   namespace: {{ .Release.Namespace }}
 spec:
-  host: cli-artifacts.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "cliArtifacts") }}
   port:
     targetPort: 8090
   tls:

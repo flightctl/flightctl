@@ -32,6 +32,37 @@ global:
   baseDomain: ""
   # -- Secret containing TLS ca/cert/key. It should be valid for *.${baseDomain}. This certificate is only used for non-mTLS endpoints, mTLS endpoints like agent-api, etc will use different certificates.
   baseDomainTlsSecretName: ""
+  # -- Hostnames of the endpoints the chart exposes, which are also used in the service configuration,
+  # the generated certificates and the OIDC redirect URIs.
+  hostnames:
+    # -- Separator between the component prefix and baseDomain. Set it to "-" to generate single-level
+    # hostnames such as ui-rhem.example.com, which a single-level wildcard certificate such as
+    # *.example.com covers, instead of ui.rhem.example.com.
+    separator: "."
+    # -- Prefix of each component hostname, which is ${prefix}${separator}${baseDomain}. Empty keeps the default.
+    prefixes:
+      # -- Prefix of the UI hostname.
+      ui: "ui"
+      # -- Prefix of the API hostname.
+      api: "api"
+      # -- Prefix of the agent API hostname.
+      agentApi: "agent-api"
+      # -- Prefix of the CLI artifacts hostname.
+      cliArtifacts: "cli-artifacts"
+      # -- Prefix of the telemetry gateway hostname.
+      telemetry: "telemetry"
+      # -- Prefix of the Alertmanager proxy hostname.
+      alertmanagerProxy: "alertmanager-proxy"
+      # -- Prefix of the image builder API hostname.
+      imagebuilderApi: "imagebuilder-api"
+      # -- Prefix of the remote access hostname.
+      remoteAccess: "remote-access"
+      # -- Prefix of the agent remote access hostname.
+      agentRemoteAccess: "agent-remote-access"
+    # -- Fully qualified hostname of a component, overriding the one constructed from its prefix and
+    # baseDomain. Keyed by the component names of prefixes above, for example `ui: console.example.com`.
+    # Empty by default, which keeps the constructed hostnames.
+    overrides: {}
   # -- Base URL of the UI, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.
   uiUrl: ""
   # -- Base URL of the API, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.

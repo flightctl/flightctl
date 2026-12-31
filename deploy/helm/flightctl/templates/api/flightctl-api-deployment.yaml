@@ -15,6 +15,11 @@ spec:
     type: Recreate
   template:
     metadata:
+      annotations:
+        # Roll the pod when the hostnames it serves change: the configuration and the server
+        # certificate are mounted with subPath, so neither is refreshed in a running pod.
+        checksum/config: {{ include (print $.Template.BasePath "/api/flightctl-api-config.yaml") . | sha256sum }}
+        checksum/server-sans: {{ include "flightctl.getApiServerDNSSans" . | sha256sum }}
       labels:
         flightctl.service: flightctl-api
         {{- include "flightctl.standardLabels" . | nindent 8 }}

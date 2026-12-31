@@ -14,7 +14,7 @@ metadata:
   name: flightctl-telemetry
   namespace: {{ .Release.Namespace }}
 spec:
-  host: telemetry.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "telemetry") }}
   port:
     targetPort: 4317
   tls:
