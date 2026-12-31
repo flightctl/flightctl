@@ -32,6 +32,7 @@ type Manager struct {
 
 	activeSessions   []*session
 	inactiveSessions []*session
+	desiredIDs       map[string]struct{}
 	executor         executer.Executer
 	mu               sync.Mutex
 	sessionWg        sync.WaitGroup
@@ -81,20 +82,27 @@ func (c *Manager) add(newSession *session) bool {
 	return true
 }
 
+func (c *Manager) removeActiveLocked(s *session) bool {
+	_, index, exists := lo.FindIndexOf(c.activeSessions, func(as *session) bool { return s.id == as.id })
+	if !exists {
+		return false
+	}
+	c.activeSessions = append(c.activeSessions[:index], c.activeSessions[index+1:]...)
+	return true
+}
+
 func (c *Manager) inactivate(s *session) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cleanup()
-	_, index, exists := lo.FindIndexOf(c.activeSessions, func(as *session) bool { return s.id == as.id })
-	if !exists {
+	if !c.removeActiveLocked(s) {
 		return
 	}
-	c.activeSessions = append(c.activeSessions[:index], c.activeSessions[index+1:]...)
 	c.inactiveSessions = append(c.inactiveSessions, s)
 }
 
 func (c *Manager) close(s *session) {
-	c.log.Debugf("closing session %s", s.id)
+	c.log.Debug("closing console session")
 	_ = s.close()
 	c.inactivate(s)
 }
@@ -121,15 +129,33 @@ func (c *Manager) selectProtocol(requestedProtocols []string) (string, error) {
 }
 
 func (c *Manager) start(ctx context.Context, dc v1beta1.DeviceConsole) {
+	ctx, cancel := context.WithCancel(ctx)
 	s := &session{
 		id:       dc.SessionID,
 		executor: c.executor,
 		log:      c.log,
 		user:     c.user,
+		cancel:   cancel,
 	}
 	if !c.add(s) {
+		cancel()
 		return
 	}
+
+	// A sync may have removed this console after the goroutine was spawned
+	// but before add registered it. Do not let such a session start.
+	c.mu.Lock()
+	_, desired := c.desiredIDs[s.id]
+	if !desired {
+		c.removeActiveLocked(s)
+	}
+	c.mu.Unlock()
+	if !desired {
+		cancel()
+		return
+	}
+
+	defer cancel()
 	defer c.close(s)
 
 	c.log.Debugf("starting session %s, metadata %s", dc.SessionID, dc.SessionMetadata)
@@ -164,6 +190,30 @@ func (c *Manager) sync(ctx context.Context, desired *v1beta1.DeviceSpec) {
 	defer c.log.Debug("Finished syncing console status")
 
 	desiredConsoles := desired.GetConsoles()
+	desiredIDs := make(map[string]struct{}, len(desiredConsoles))
+	for _, d := range desiredConsoles {
+		desiredIDs[d.SessionID] = struct{}{}
+	}
+
+	// A console removed from the desired spec must not leave its session and
+	// process running on the device. Publish the desired set before scanning so
+	// a start goroutine that registers later can detect it is no longer wanted.
+	c.mu.Lock()
+	c.desiredIDs = desiredIDs
+	var removed []*session
+	for _, s := range c.activeSessions {
+		if _, ok := desiredIDs[s.id]; !ok {
+			removed = append(removed, s)
+		}
+	}
+	c.mu.Unlock()
+
+	if len(removed) > 0 {
+		c.log.Debugf("stopping %d console session(s) removed from desired spec", len(removed))
+	}
+	for _, s := range removed {
+		s.stop()
+	}
 
 	for _, d := range desiredConsoles {
 		c.sessionWg.Add(1)
