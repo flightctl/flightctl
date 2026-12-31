@@ -152,9 +152,9 @@ deployments take from public registries, with the digest of each. CI keeps a cop
   adds or changes an image gets it from its own registry until it is merged.
 - **Adding or changing an image:** put it in `images.lock` with any digest and run
   `make update-test-images`. An image without an entry still works, but has no copy.
-- **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs
-  `make update-test-images`, which updates every entry. This also applies to the images in
-  `quay.io/flightctl-tests`.
+- **Updating:** a moved tag, such as a new `latest`, has no effect until `images.lock` is updated.
+  This also applies to the images in `quay.io/flightctl-tests`. A weekly workflow runs
+  `make update-test-images`, which updates every entry, and opens a pull request with the changes.
 
 Set `TEST_IMAGE_MIRROR` to use another repository for the copies. To fill it, log in to its registry
 with `skopeo login` and run `make publish-test-images`, which copies the images it does not have yet.
