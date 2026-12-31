@@ -19,10 +19,9 @@ type ParentConnectionOrganization struct {
 }
 
 type ParentConnectionRefusedItem struct {
-	Kind         string     `json:"kind"`
+	Fingerprint  string     `json:"fingerprint"`
 	Name         string     `json:"name"`
 	Organization string     `json:"organization"`
-	InstanceID   string     `json:"instanceId,omitempty"`
 	Reason       string     `json:"reason"`
 	NextTryTime  *time.Time `json:"nextTryTime,omitempty"`
 }

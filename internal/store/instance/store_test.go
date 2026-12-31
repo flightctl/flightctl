@@ -87,7 +87,7 @@ func TestStoreExportStateLifecycle(t *testing.T) {
 		}}},
 		RefusedItemCount: 1,
 		RefusedItems: model.JSONField[[]domain.ParentConnectionRefusedItem]{Data: []domain.ParentConnectionRefusedItem{{
-			Kind:         "Device",
+			Fingerprint:  "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f",
 			Name:         "edge-1",
 			Organization: "org-1",
 			Reason:       "Invalid",
@@ -102,6 +102,7 @@ func TestStoreExportStateLifecycle(t *testing.T) {
 	require.Equal(t, instanceID, state.InstanceID)
 	require.Equal(t, "child", state.DisplayName)
 	require.Equal(t, "org-1", state.Organizations.Data[0].ID)
+	require.Equal(t, "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f", state.RefusedItems.Data[0].Fingerprint)
 	require.Equal(t, "edge-1", state.RefusedItems.Data[0].Name)
 
 	state.State = domain.ParentConnectionStateConnected
