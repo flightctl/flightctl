@@ -203,10 +203,10 @@ update_overlay() {
     device="/dev/${device##*/}"
     # Without --verbose, qemu-nbd moves to the background and the container ends.
     sudo podman run --rm -d --name "${container}" \
-        --privileged \
+        --cap-add SYS_ADMIN \
+        --device "${device}" \
         --security-opt label=type:unconfined_t \
         --entrypoint qemu-nbd \
-        -v /dev:/dev \
         -v "${OUTPUT_DIR}:/output" \
         "${QEMU_IMG_IMAGE}" \
         --verbose --connect="${device}" --cache=unsafe --discard=unmap --format=qcow2 "/output/image/$2.qcow2" > /dev/null
