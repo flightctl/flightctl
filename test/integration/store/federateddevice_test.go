@@ -105,6 +105,7 @@ var _ = Describe("Federated device inventory", func() {
 		Expect(err).NotTo(HaveOccurred())
 		federatedStore = store.NewFederatedDeviceStore(db, log.WithField("pkg", "federated-device-store"))
 		organizationStore = organizationstore.NewOrganizationStore(db)
+		ensureFederatedInventorySchema(ctx, db, cfg, log)
 
 		orgID = uuid.New()
 		otherOrgID = uuid.New()

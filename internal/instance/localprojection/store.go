@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
@@ -92,6 +93,54 @@ func (s *Store) GetDevice(ctx context.Context, orgID uuid.UUID, name string) (*m
 		return nil, store.ErrorFromGormError(result.Error)
 	}
 	return &device, nil
+}
+
+// GetFleet resolves a fleet from this instance's own objects. It returns nil
+// when the fleet does not exist, leaving the reference unresolved.
+func (s *Store) GetFleet(ctx context.Context, orgID uuid.UUID, name string) (*domain.Fleet, error) {
+	var fleet model.Fleet
+	result := s.getDB(ctx).
+		Where("org_id = ? AND name = ?", orgID, name).
+		Take(&fleet)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if result.Error != nil {
+		return nil, store.ErrorFromGormError(result.Error)
+	}
+	return fleet.ToApiResource()
+}
+
+// GetCatalogItem resolves a catalog item from this instance's own objects. It
+// returns nil when the catalog or item does not exist.
+func (s *Store) GetCatalogItem(ctx context.Context, orgID uuid.UUID, catalogName, itemName string) (*domain.CatalogItem, error) {
+	var item model.CatalogItem
+	result := s.getDB(ctx).
+		Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgID, catalogName, itemName).
+		Take(&item)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if result.Error != nil {
+		return nil, store.ErrorFromGormError(result.Error)
+	}
+	return item.ToApiResource(), nil
+}
+
+// GetRepository resolves a repository from this instance's own objects. It
+// returns nil when the repository does not exist.
+func (s *Store) GetRepository(ctx context.Context, orgID uuid.UUID, name string) (*domain.Repository, error) {
+	var repository model.Repository
+	result := s.getDB(ctx).
+		Where("org_id = ? AND name = ?", orgID, name).
+		Take(&repository)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if result.Error != nil {
+		return nil, store.ErrorFromGormError(result.Error)
+	}
+	return repository.ToApiResource()
 }
 
 // ReconcileLocalKeys compares local device keys with local all_devices rows

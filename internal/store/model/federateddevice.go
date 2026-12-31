@@ -1,8 +1,10 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -67,7 +69,9 @@ func (FederatedDevice) TableName() string {
 }
 
 // Validate checks the identity and required projection fields of a federated
-// device. It intentionally does not resolve references.
+// device. It intentionally does not resolve references. Reference records are
+// checked against the projection allowlist: credential material, rendered
+// configuration, and unsanitized repository URLs are refused.
 func (d *FederatedDevice) Validate() error {
 	if d == nil {
 		return fmt.Errorf("federated device must not be nil")
@@ -90,13 +94,16 @@ func (d *FederatedDevice) Validate() error {
 	if err := validateRawJSON("status", d.Status); err != nil {
 		return err
 	}
-	if err := validateRawJSON("fleet_ref", d.FleetRef); err != nil {
+	if err := validateStatusPayload(d.Status); err != nil {
 		return err
 	}
-	if err := validateRawJSON("catalog_refs", d.CatalogRefs); err != nil {
+	if err := validateReferencePayload("fleet_ref", d.FleetRef, referenceFleet); err != nil {
 		return err
 	}
-	if err := validateRawJSON("repository_refs", d.RepositoryRefs); err != nil {
+	if err := validateReferencePayload("catalog_refs", d.CatalogRefs, referenceCatalogItems); err != nil {
+		return err
+	}
+	if err := validateReferencePayload("repository_refs", d.RepositoryRefs, referenceRepositories); err != nil {
 		return err
 	}
 	return nil
@@ -110,6 +117,306 @@ func validateRawJSON(field string, value *JSONField[json.RawMessage]) error {
 		return fmt.Errorf("%s must contain valid JSON", field)
 	}
 	return nil
+}
+
+type referencePayloadKind int
+
+const (
+	referenceFleet referencePayloadKind = iota
+	referenceCatalogItems
+	referenceRepositories
+)
+
+// forbiddenProjectionKeyParts are normalized key fragments that must never
+// appear in an allowlisted reference record. Unknown non-sensitive fields are
+// allowed so a newer child can add display data without breaking an older
+// parent.
+var forbiddenProjectionKeyParts = []string{
+	"password",
+	"passwd",
+	"passphrase",
+	"privatekey",
+	"secret",
+	"credential",
+	"token",
+	"encrypted",
+	"apikey",
+	"accesskey",
+	"sshkey",
+	"tlskey",
+	"tlscrt",
+	"cacrt",
+	"certificate",
+	"username",
+	"signature",
+	"renderedconfig",
+	"renderedapplication",
+}
+
+// forbiddenStatusKeyParts is narrower than the reference list because device
+// status legitimately carries non-secret fields such as enrollmentCredential.
+var forbiddenStatusKeyParts = []string{
+	"password",
+	"passwd",
+	"passphrase",
+	"privatekey",
+	"secret",
+	"token",
+	"encrypted",
+	"apikey",
+	"accesskey",
+	"sshkey",
+	"tlskey",
+	"tlscrt",
+	"cacrt",
+	"renderedconfig",
+	"renderedapplication",
+}
+
+func normalizeProjectionKey(key string) string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	return strings.NewReplacer("_", "", "-", "", ".", "", " ", "").Replace(key)
+}
+
+func containsKeyPart(normalized string, parts []string) bool {
+	for _, part := range parts {
+		if strings.Contains(normalized, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func isForbiddenProjectionKey(key string) bool {
+	normalized := normalizeProjectionKey(key)
+	if normalized == "" {
+		return false
+	}
+	switch normalized {
+	case "auth", "authorization", "bearer", "cookie", "session", "jwt", "sig", "sas", "key":
+		return true
+	}
+	return containsKeyPart(normalized, forbiddenProjectionKeyParts)
+}
+
+func isForbiddenStatusKey(key string) bool {
+	normalized := normalizeProjectionKey(key)
+	if normalized == "" {
+		return false
+	}
+	if normalized == "spec" {
+		return true
+	}
+	return containsKeyPart(normalized, forbiddenStatusKeyParts)
+}
+
+// rejectForbiddenProjectionKeys walks a decoded JSON value and refuses any
+// credential-bearing field. Error messages name the field only; they never
+// include the rejected value.
+func rejectForbiddenProjectionKeys(path string, value any) error {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			if isForbiddenProjectionKey(key) {
+				return fmt.Errorf("%s contains forbidden field %q", path, key)
+			}
+			if text, ok := child.(string); ok {
+				normalized := normalizeProjectionKey(key)
+				if (strings.HasSuffix(normalized, "url") || strings.HasSuffix(normalized, "uri")) && URLContainsCredentials(text) {
+					return fmt.Errorf("%s contains an unsanitized URL in %q", path, key)
+				}
+			}
+			if err := rejectForbiddenProjectionKeys(path+"."+key, child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, child := range typed {
+			if err := rejectForbiddenProjectionKeys(fmt.Sprintf("%s[%d]", path, i), child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func decodeJSON(field string, value *JSONField[json.RawMessage]) (any, error) {
+	if value == nil || len(value.Data) == 0 {
+		return nil, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(value.Data))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("%s must contain valid JSON", field)
+	}
+	return decoded, nil
+}
+
+func validateStatusPayload(status *JSONField[json.RawMessage]) error {
+	decoded, err := decodeJSON("status", status)
+	if err != nil || decoded == nil {
+		return err
+	}
+	// Status is stored as reported, including free-form system information.
+	// Only top-level fields are checked so custom system-info keys cannot
+	// cause a false refusal. Nested credential material is not part of the
+	// flattened allowlist and is rejected when it appears in a reference.
+	object, ok := decoded.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for key := range object {
+		if isForbiddenStatusKey(key) {
+			return fmt.Errorf("status contains forbidden field %q", key)
+		}
+	}
+	return nil
+}
+
+func validateReferencePayload(field string, value *JSONField[json.RawMessage], kind referencePayloadKind) error {
+	decoded, err := decodeJSON(field, value)
+	if err != nil || decoded == nil {
+		return err
+	}
+	if err := rejectForbiddenProjectionKeys(field, decoded); err != nil {
+		return err
+	}
+
+	switch kind {
+	case referenceFleet:
+		if _, ok := decoded.(map[string]any); !ok {
+			return fmt.Errorf("%s must be a JSON object", field)
+		}
+	case referenceCatalogItems:
+		items, ok := decoded.([]any)
+		if !ok {
+			return fmt.Errorf("%s must be a JSON array", field)
+		}
+		for i, item := range items {
+			if _, ok := item.(map[string]any); !ok {
+				return fmt.Errorf("%s[%d] must be a JSON object", field, i)
+			}
+		}
+	case referenceRepositories:
+		items, ok := decoded.([]any)
+		if !ok {
+			return fmt.Errorf("%s must be a JSON array", field)
+		}
+		for i, item := range items {
+			object, ok := item.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%s[%d] must be a JSON object", field, i)
+			}
+			rawURL, exists := object["displayUrl"]
+			if !exists {
+				continue
+			}
+			displayURL, ok := rawURL.(string)
+			if !ok {
+				return fmt.Errorf("%s[%d].displayUrl must be a string", field, i)
+			}
+			if URLContainsCredentials(displayURL) {
+				return fmt.Errorf("%s[%d].displayUrl must not contain credentials", field, i)
+			}
+		}
+	}
+	return nil
+}
+
+// SanitizeRepositoryURL removes user information and credential-bearing
+// query parameters or fragments from a repository URL. Credentials are often
+// carried as the userinfo or as token query parameters, so only non-sensitive
+// display data remains.
+func SanitizeRepositoryURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+
+	// scp-like git syntax (for example git@host:org/repo.git) has no scheme.
+	if !strings.Contains(trimmed, "://") {
+		if at := strings.LastIndex(trimmed, "@"); at >= 0 {
+			trimmed = trimmed[at+1:]
+		}
+		if strings.TrimSpace(trimmed) == "" {
+			return "", fmt.Errorf("repository URL has no host")
+		}
+		return trimmed, nil
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "", fmt.Errorf("invalid repository URL")
+	}
+	parsed.User = nil
+	if parsed.RawQuery != "" {
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil || hasSensitiveURLParameter(query) {
+			parsed.RawQuery = ""
+			parsed.ForceQuery = false
+		}
+	}
+	if parsed.Fragment != "" {
+		fragment, err := url.ParseQuery(parsed.Fragment)
+		if err != nil || hasSensitiveURLParameter(fragment) {
+			parsed.Fragment = ""
+			parsed.RawFragment = ""
+		}
+	}
+	return parsed.String(), nil
+}
+
+func hasSensitiveURLParameter(values url.Values) bool {
+	for key := range values {
+		if isForbiddenProjectionKey(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// URLContainsCredentials reports whether a repository display URL still
+// carries userinfo, a credential-bearing query parameter, or scp-like user
+// information. Unparseable URLs are treated as unsafe.
+func URLContainsCredentials(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if !strings.Contains(trimmed, "://") {
+		at := strings.LastIndex(trimmed, "@")
+		if at <= 0 {
+			return false
+		}
+		// scp-like userinfo is a short user/password prefix. Paths and
+		// data URIs can legitimately contain '@' after a slash, comma,
+		// or semicolon, so they are not credentials.
+		prefix := trimmed[:at]
+		return !strings.ContainsAny(prefix, "/,;")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return true
+	}
+	if parsed.User != nil {
+		return true
+	}
+	for key := range parsed.Query() {
+		if isForbiddenProjectionKey(key) {
+			return true
+		}
+	}
+	if parsed.Fragment != "" {
+		if fragmentValues, err := url.ParseQuery(parsed.Fragment); err == nil {
+			for key := range fragmentValues {
+				if isForbiddenProjectionKey(key) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // StatusValue decodes the stored status using the public device status shape.
