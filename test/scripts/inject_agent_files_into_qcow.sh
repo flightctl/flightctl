@@ -422,6 +422,7 @@ if [[ "$SYSROOT_ETC" != "$DEPLOY_ETC" ]]; then
   inject_hosts_entry "$SYSROOT_ETC"
 fi
 
-sync
 log "done"
-# cleanup by trap
+# Cleanup by trap. Unmounting writes everything to the image. Do not use "sync":
+# it waits for all disks of the host, and the CI shards unpack gigabytes of
+# images at the same time.
