@@ -4,14 +4,15 @@
 #
 # Usage: prepare_e2e_shard.sh fetch <os id> <tag> <label filter hash> <node>
 #        prepare_e2e_shard.sh services <os id>
-#        prepare_e2e_shard.sh vm
+#        prepare_e2e_shard.sh vm <node>
 #        prepare_e2e_shard.sh connect
 #
 #   fetch     Start downloading the test binaries and the agent artifacts, each
 #             as soon as it exists.
 #   services  Start the shared auxiliary services, and upload the agent and app
 #             images to their registry once "fetch" has them.
-#   vm        Start booting the worker VMs. Needs a running backend.
+#   vm        Start booting the worker VMs, one for each of GINKGO_PROCS but not
+#             more than the node has specs. Needs a running backend.
 #   connect   Make the backend use the registry, and wait until the registry has
 #             all images. Needs a running backend.
 #
@@ -93,14 +94,20 @@ services)
     ' "${background}" "${downloads}" "${os_id}"
     ;;
 vm)
+    node="${1:?node number is required}"
     # shellcheck disable=SC2016
     "${background}" start agent-vm bash -euc '
         "$0" wait agent-qcow2
         "$0" wait e2e-binaries
         make E2E_QCOW2_PREBUILT=true prepare-e2e-qcow-config
+        specs="$(jq --arg node "$1" ".[\$node] | length" assignments.json)"
+        # Same limit as in run_e2e_tests.sh.
+        if (( specs > 0 && specs < ${GINKGO_PROCS:-1} )); then
+            export GINKGO_PROCS="${specs}"
+        fi
         printf "%(%T)T prewarm started\n" -1
         bin/prewarm-e2e-vm
-    ' "${background}"
+    ' "${background}" "${node}"
     ;;
 connect)
     "${background}" wait aux-services

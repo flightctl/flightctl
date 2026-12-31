@@ -42,6 +42,23 @@ func (h *Harness) WaitForMicroshiftReady(kubeconfigPath string) error {
 	return fmt.Errorf("timeout waiting for microshift pods to be ready: %w", lastErr)
 }
 
+// PrintMicroshiftPodRestarts prints the pods with their restarts and the warning
+// events, to show what held up microshift. It never fails the spec.
+func (h *Harness) PrintMicroshiftPodRestarts() {
+	for _, args := range [][]string{
+		{"get", "pods", "-A"},
+		{"get", "events", "-A", "--field-selector", "type=Warning", "--sort-by", ".lastTimestamp"},
+	} {
+		cmd := append([]string{"sudo", "oc", "--kubeconfig", MicroshiftKubeconfigPath}, args...)
+		out, err := h.VM.RunSSH(cmd, nil)
+		if err != nil {
+			GinkgoWriter.Printf("Warning: failed to run oc %s: %v\n", strings.Join(args, " "), err)
+			continue
+		}
+		GinkgoWriter.Printf("oc %s:\n%s\n", strings.Join(args, " "), out.String())
+	}
+}
+
 func (h *Harness) EnsureMicroshiftConfigs() error {
 	stdout, err := h.WaitForFileInDevice(MicroshiftPullSecretPath, util.TIMEOUT_5M, util.SHORT_POLLING)
 	if err != nil {

@@ -609,6 +609,16 @@ func (h *Harness) UpdateAgentConfigWith(mutate func(*agentcfg.Config)) error {
 	return h.RestartFlightCtlAgent()
 }
 
+// LimitImagePullRetries makes the agent of this VM give up on an image after one
+// retry. With the default it retries for more than two minutes before it reports
+// a missing image. Use it only in specs that wait for that report: specs that
+// interrupt the access to the registry need the default.
+func (h *Harness) LimitImagePullRetries() error {
+	return h.UpdateAgentConfigWith(func(cfg *agentcfg.Config) {
+		cfg.PullRetrySteps = 2
+	})
+}
+
 // ReloadFlightCtlAgent reloads the flightctl-agent service
 func (h *Harness) ReloadFlightCtlAgent() error {
 	_, err := h.VM.RunSSH([]string{"sudo", "systemctl", "reload", "flightctl-agent"}, nil)

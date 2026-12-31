@@ -478,6 +478,12 @@ if [[ "${GINKGO_TOTAL_NODES}" -gt 1 ]]; then
         exit 0
     fi
 
+    # A process without a spec only takes memory and CPU for its VM.
+    # prepare_e2e_shard.sh has the same limit.
+    if (( NODE_TEST_COUNT < GINKGO_PROCS )); then
+        GINKGO_PROCS="${NODE_TEST_COUNT}"
+    fi
+
     echo "Node ${GINKGO_NODE} will run the following tests:"
     jq -r '.[] | @json' "${NODE_TESTS}"
 
