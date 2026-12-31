@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/utils/clock"
 )
 
@@ -281,14 +280,13 @@ func (r *Reporter) openChannel(ctx, streamCtx context.Context, streamCancel cont
 	}
 
 	hello := &instancev1.Hello{
-		InstanceId:           identity.InstanceID.String(),
-		ProductVersion:       version.Get().String(),
-		CadenceSeconds:       durationSeconds(r.cfg.ReportInterval),
-		Features:             []string{},
-		Organizations:        &instancev1.OrganizationList{Organizations: organizations},
-		InstancesBelow:       &instancev1.InstanceList{},
-		LastReportId:         "",
-		SynchronizedGrantIds: []string{},
+		InstanceId:     identity.InstanceID.String(),
+		ProductVersion: version.Get().String(),
+		CadenceSeconds: durationSeconds(r.cfg.ReportInterval),
+		Features:       []string{},
+		Organizations:  &instancev1.OrganizationList{Organizations: organizations},
+		InstancesBelow: &instancev1.InstanceList{},
+		LastReportId:   "",
 	}
 	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Hello{Hello: hello},
@@ -357,8 +355,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 	go r.readChannel(ctx, stream, incoming, errCh)
 
 	stable := false
-	lastOrganizations := organizations
-	reportID, err := r.sendHeartbeat(ctx, streamCancel, stream, organizations, false)
+	reportID, err := r.sendHeartbeat(ctx, streamCancel, stream)
 	if err != nil {
 		if ctx.Err() != nil {
 			// The send error is the expected context error during shutdown.
@@ -403,7 +400,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 			if ctx.Err() != nil {
 				return stable, nil
 			}
-			acked, err := r.handleChannelMessage(ctx, identity, lastOrganizations, msg, reportID)
+			acked, err := r.handleChannelMessage(ctx, identity, organizations, msg, reportID)
 			if err != nil {
 				r.markDisconnected(ctx)
 				return stable, err
@@ -421,17 +418,7 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 				return stable, nil
 			}
 			if !inFlight {
-				currentOrganizations, orgErr := r.proposedOrganizations(ctx)
-				includeOrganizations := false
-				if orgErr != nil {
-					r.recordError(ctx, "OrganizationsUnavailable", orgErr)
-				} else {
-					includeOrganizations = !sameOrganizations(currentOrganizations, lastOrganizations)
-					if includeOrganizations {
-						lastOrganizations = currentOrganizations
-					}
-				}
-				id, err := r.sendHeartbeat(ctx, streamCancel, stream, currentOrganizations, includeOrganizations)
+				id, err := r.sendHeartbeat(ctx, streamCancel, stream)
 				if err != nil {
 					if ctx.Err() != nil {
 						// The send error is the expected context error during shutdown.
@@ -474,16 +461,10 @@ func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceSe
 	}
 }
 
-func (r *Reporter) sendHeartbeat(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, organizations []*instancev1.ProposedOrganization, includeOrganizations bool) (string, error) {
-	report := &instancev1.Report{
-		ReportId:             uuid.NewString(),
-		SentAt:               timestamppb.New(r.deps.Clock.Now()),
-		LastReportId:         "",
-		StoreId:              false,
-		SynchronizedGrantIds: []string{},
-	}
-	if includeOrganizations {
-		report.OrganizationList = &instancev1.OrganizationList{Organizations: organizations}
+func (r *Reporter) sendHeartbeat(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient) (string, error) {
+	// A report with no device projections or tombstones is the heartbeat.
+	report := &instancev1.DeviceReport{
+		ReportId: uuid.NewString(),
 	}
 	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
@@ -537,8 +518,6 @@ func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.Ins
 		}
 		return false, &terminalChannelError{err: err}
 	case *instancev1.InstanceChannelMessage_Command,
-		*instancev1.InstanceChannelMessage_RepairCheckResult,
-		*instancev1.InstanceChannelMessage_RepairEntries,
 		*instancev1.InstanceChannelMessage_RenewalResponse:
 		return false, nil
 	default:

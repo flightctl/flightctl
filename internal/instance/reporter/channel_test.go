@@ -157,8 +157,9 @@ func TestRunSendsHeartbeatsAndMarksConnected(t *testing.T) {
 	report := nextChannelMessage(t, stream.sent)
 	require.NotNil(t, report.GetReport())
 	require.NotEmpty(t, report.GetReport().GetReportId())
-	require.Empty(t, report.GetReport().GetOrganizations())
-	require.Nil(t, report.GetReport().GetOrganizationList())
+	require.Empty(t, report.GetReport().GetOrganization())
+	require.Empty(t, report.GetReport().GetDevices())
+	require.Empty(t, report.GetReport().GetTombstones())
 
 	require.Eventually(t, func() bool {
 		_, state := store.snapshot()
@@ -503,7 +504,7 @@ func TestEnsureLoadableConfigRetriesUntilCredentialsAreAvailable(t *testing.T) {
 		Enabled:        true,
 		ParentURL:      "https://parent:7445",
 		CABundle:       caPath,
-		ReportInterval: util.Duration(20 * time.Millisecond),
+		ReportInterval: util.Duration(time.Minute),
 	}
 	store := &channelStore{}
 	fakeClock := clocktesting.NewFakeClock(time.Now())
@@ -588,7 +589,7 @@ func TestRunRejectsWrongDirectionMessage(t *testing.T) {
 		}
 		stream.recv <- &instancev1.InstanceChannelMessage{
 			Payload: &instancev1.InstanceChannelMessage_Report{
-				Report: &instancev1.Report{ReportId: "parent-originated-report"},
+				Report: &instancev1.DeviceReport{ReportId: "parent-originated-report"},
 			},
 		}
 	}
