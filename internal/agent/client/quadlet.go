@@ -16,7 +16,8 @@ import (
 const (
 	QuadletProjectLabelKey = "io.flightctl.quadlet.project"
 
-	dropinExtension = ".conf"
+	dropinExtension      = ".conf"
+	quadletFileReadLimit = int64(1 << 20) // 1 MiB
 )
 
 // mergeDropins loads and merges drop-in .conf files into the base unit.
@@ -71,7 +72,7 @@ func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *q
 	for _, dropinName := range dropinNames {
 		dropinPath := dropinFiles[dropinName]
 
-		content, err := reader.ReadFile(dropinPath)
+		content, err := reader.ReadFileInRoot(filepath.Dir(dropinPath), dropinName, quadletFileReadLimit)
 		if err != nil {
 			return fmt.Errorf("reading drop-in file %q: %w", dropinPath, err)
 		}
@@ -91,7 +92,7 @@ func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *q
 // implicit network dependencies. Drop-ins are merged before the lookup. Missing
 // or unparseable values default to true, matching Quadlet's default.
 func QuadletDefaultDependencies(reader fileio.Reader, dir, filename string) (bool, error) {
-	content, err := reader.ReadFile(filepath.Join(dir, filename))
+	content, err := reader.ReadFileInRoot(dir, filename, quadletFileReadLimit)
 	if err != nil {
 		return true, fmt.Errorf("reading quadlet file %q: %w", filename, err)
 	}
