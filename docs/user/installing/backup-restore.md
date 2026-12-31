@@ -214,6 +214,16 @@ After the external database is restored, press Enter in the `flightctl-restore` 
 
 **Important**: Ensure the external database is fully restored and accessible before continuing. The restore process validates database connectivity before proceeding.
 
+### Overriding the external database connection
+
+By default, the restore process uses the database connection stored in the archive. To restore into a different external database, override the connection for the restore process:
+
+1. Prepare a separate database for the restored copy.
+2. Set the `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables for the process that runs `flightctl-restore`. These variables override the archived database configuration for the restore process and do not change the archive checksum.
+3. After the restore completes, update the restored service configuration or Helm values to point to the separate database, then restart the Flight Control services.
+
+For a bundled database, the restore uses the database in the archive, and no endpoint override is required.
+
 ### Post-restore verification
 
 After the restore operation completes, verify the restore:

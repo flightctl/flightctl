@@ -417,6 +417,8 @@ func (p *PodmanRestoreDeployer) GetConfig(ctx context.Context) (*config.Config, 
 			p.log.Debugf("Could not read KV password from Podman secret %q; using config value", p.kvSecretName)
 		}
 	}
+	// Explicit environment overrides take precedence over file and secret values.
+	config.ApplyEnvVarOverrides(cfg)
 	p.cachedCfg = cfg
 	return cfg, nil
 }
@@ -578,24 +580,38 @@ func (p *PodmanRestoreDeployer) RestoreDatabase(ctx context.Context, extractDir 
 // for that user — this allows integration tests (which have no Podman secrets) to run unaffected.
 func (p *PodmanRestoreDeployer) syncDatabasePasswords(ctx context.Context) error {
 	if p.dbSecretName != "" {
-		if appPass, ok := readPodmanSecret(ctx, p.containerCLI, p.dbSecretName); ok {
-			sql := fmt.Sprintf(`ALTER USER flightctl_app WITH PASSWORD '%s'`, strings.ReplaceAll(appPass, "'", "''"))
-			if err := p.execDBCommand(ctx, "postgres", sql); err != nil {
-				return fmt.Errorf("failed to update flightctl_app password: %w", err)
-			}
+		const appUser = "flightctl_app"
+		oldPass, hadSecret := readPodmanSecret(ctx, p.containerCLI, p.dbSecretName)
+		appPass := oldPass
+		envPass := os.Getenv("DB_PASSWORD")
+		if envPass != "" {
+			appPass = envPass
+		}
+		if appPass == "" {
+			p.log.Debugf("Could not read DB password from Podman secret %q; skipping %s password sync", p.dbSecretName, appUser)
 		} else {
-			p.log.Debugf("Could not read DB password from Podman secret %q; skipping flightctl_app password sync", p.dbSecretName)
+			if err := p.setDatabasePassword(ctx, appUser, appPass); err != nil {
+				return fmt.Errorf("failed to update %s password: %w", appUser, err)
+			}
+			if envPass != "" {
+				if err := p.replaceSecret(ctx, p.dbSecretName, envPass); err != nil {
+					if !hadSecret {
+						return fmt.Errorf("failed to update database password secret after changing the role; role and secret are out of sync: %w", err)
+					}
+					if rollbackErr := p.setDatabasePassword(ctx, appUser, oldPass); rollbackErr != nil {
+						return fmt.Errorf("failed to update database password secret: %v; failed to restore the previous role password, role and secret are out of sync: %w", err, rollbackErr)
+					}
+					return fmt.Errorf("failed to update database password secret: %w", err)
+				}
+			}
 		}
 	}
 
 	masterPassword, err := p.readSecret(ctx, "flightctl-postgresql-master-password")
 	if err != nil {
 		p.log.Warnf("Failed to read master credentials secret: %v (skipping admin credentials sync)", err)
-	} else {
-		sql := fmt.Sprintf(`ALTER USER admin WITH PASSWORD '%s'`, strings.ReplaceAll(masterPassword, "'", "''"))
-		if err := p.execDBCommand(ctx, "postgres", sql); err != nil {
-			return fmt.Errorf("failed to update admin password: %w", err)
-		}
+	} else if err := p.setDatabasePassword(ctx, "admin", masterPassword); err != nil {
+		return fmt.Errorf("failed to update admin password: %w", err)
 	}
 
 	p.log.Info("Database credentials synchronized successfully")
@@ -647,6 +663,33 @@ func (p *PodmanRestoreDeployer) execDBCommand(ctx context.Context, dbName, sql s
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("psql in container %q failed: %w (output: %s)", p.containerName, err, out.String())
+	}
+	return nil
+}
+
+func (p *PodmanRestoreDeployer) setDatabasePassword(ctx context.Context, user, password string) error {
+	// psql's :'password' form quotes the value as a SQL literal, so passwords
+	// containing quotes, backslashes, or newlines cannot alter the statement.
+	sql := fmt.Sprintf("ALTER USER %s WITH PASSWORD :'password'", quoteIdentifier(user))
+	cmd := exec.CommandContext(ctx, p.containerCLI, "exec", p.containerName,
+		"psql", "-U", "postgres", "-d", "postgres", "-v", "password="+password, "-c", sql)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("psql in container %q failed: %w (output: %s)", p.containerName, err, out.String())
+	}
+	return nil
+}
+
+func (p *PodmanRestoreDeployer) replaceSecret(ctx context.Context, name, value string) error {
+	cmd := exec.CommandContext(ctx, p.containerCLI, "secret", "create", "--replace", name, "-")
+	cmd.Stdin = strings.NewReader(value)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("podman secret create %q failed: %w (output: %s)", name, err, out.String())
 	}
 	return nil
 }
@@ -1258,6 +1301,10 @@ func (k *KubernetesRestoreDeployer) GetConfig(ctx context.Context) (*config.Conf
 	cfg.Database.User = dbUser
 	cfg.Database.Password = api.SecureString(dbPassword)
 	cfg.KV.Password = api.SecureString(kvPassword)
+
+	// Match the Podman path: DB_* environment variables override the restored
+	// configuration for this restore process.
+	config.ApplyEnvVarOverrides(cfg)
 
 	k.cachedCfg = cfg
 	return cfg, nil

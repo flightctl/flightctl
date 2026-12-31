@@ -199,6 +199,142 @@ func TestPodmanRestoreDeployer_GetConfig_ValidFile(t *testing.T) {
 	require.Equal(t, "flightctl", cfg.Database.Name)
 }
 
+func TestPodmanRestoreDeployer_GetConfig_EnvOverridesSecrets(t *testing.T) {
+	log, _ := test.NewNullLogger()
+	cfgPath := writeServiceConfig(t, defaultServiceConfig())
+	secretCLI := filepath.Join(t.TempDir(), "podman")
+	require.NoError(t, os.WriteFile(secretCLI, []byte("#!/bin/sh\necho '[{\"SecretData\":\"secret-password\"}]'\n"), 0o700))
+
+	newDeployer := func() *PodmanRestoreDeployer {
+		return NewPodmanRestoreDeployer(log,
+			WithServiceConfigPath(cfgPath),
+			WithContainerCLI(secretCLI),
+			WithDBSecretName("db-secret"),
+			WithKVSecretName("kv-secret"),
+		)
+	}
+
+	t.Setenv("DB_PASSWORD", "env-db-password")
+	t.Setenv("KV_PASSWORD", "env-kv-password")
+	cfg, err := newDeployer().GetConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "env-db-password", string(cfg.Database.Password))
+	require.Equal(t, "env-kv-password", string(cfg.KV.Password))
+
+	t.Setenv("DB_PASSWORD", "")
+	t.Setenv("KV_PASSWORD", "")
+	cfg, err = newDeployer().GetConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "secret-password", string(cfg.Database.Password))
+	require.Equal(t, "secret-password", string(cfg.KV.Password))
+}
+
+func TestPodmanRestoreDeployer_SyncDatabasePasswords_EnvOverridesSecret(t *testing.T) {
+	log, _ := test.NewNullLogger()
+
+	newDeployer := func(t *testing.T) (*PodmanRestoreDeployer, string) {
+		t.Helper()
+		dir := t.TempDir()
+		syncLog := filepath.Join(dir, "sync.log")
+		secretCLI := writeSyncScript(t, dir)
+		t.Setenv("SYNC_LOG", syncLog)
+		return NewPodmanRestoreDeployer(log,
+			WithContainerCLI(secretCLI),
+			WithDBSecretName("db-secret"),
+		), syncLog
+	}
+
+	t.Run("When the secret update succeeds it should use the environment password for the role and secret", func(t *testing.T) {
+		t.Setenv("DB_PASSWORD", "env-password")
+		d, syncLog := newDeployer(t)
+		require.NoError(t, d.syncDatabasePasswords(context.Background()))
+
+		contents, err := os.ReadFile(syncLog)
+		require.NoError(t, err)
+		require.Contains(t, string(contents), `password=env-password`)
+		require.Contains(t, string(contents), `ALTER USER "flightctl_app" WITH PASSWORD :'password'`)
+		require.Contains(t, string(contents), "secret create --replace db-secret -")
+	})
+
+	t.Run("When the password has special characters it should pass it as a psql variable", func(t *testing.T) {
+		specialPassword := "p'a\\ss\nword"
+		t.Setenv("DB_PASSWORD", specialPassword)
+		d, syncLog := newDeployer(t)
+		require.NoError(t, d.syncDatabasePasswords(context.Background()))
+
+		contents, err := os.ReadFile(syncLog)
+		require.NoError(t, err)
+		require.Contains(t, string(contents), "password="+specialPassword)
+	})
+
+	t.Run("When the secret update fails it should roll back the role password", func(t *testing.T) {
+		t.Setenv("DB_PASSWORD", "env-password")
+		t.Setenv("FAIL_CREATE", "1")
+		d, syncLog := newDeployer(t)
+		err := d.syncDatabasePasswords(context.Background())
+		require.ErrorContains(t, err, "failed to update database password secret")
+		require.NotContains(t, err.Error(), "out of sync")
+
+		contents, readErr := os.ReadFile(syncLog)
+		require.NoError(t, readErr)
+		require.Contains(t, string(contents), "password=env-password")
+		require.Contains(t, string(contents), "password=secret-password")
+	})
+
+	t.Run("When no old secret exists it should report an out-of-sync error", func(t *testing.T) {
+		t.Setenv("DB_PASSWORD", "env-password")
+		t.Setenv("NO_SECRET", "1")
+		t.Setenv("FAIL_CREATE", "1")
+		d, _ := newDeployer(t)
+		err := d.syncDatabasePasswords(context.Background())
+		require.ErrorContains(t, err, "out of sync")
+	})
+
+	t.Run("When the role update fails it should not update the secret", func(t *testing.T) {
+		t.Setenv("DB_PASSWORD", "env-password")
+		t.Setenv("FAIL_EXEC", "1")
+		d, syncLog := newDeployer(t)
+		err := d.syncDatabasePasswords(context.Background())
+		require.ErrorContains(t, err, "failed to update flightctl_app password")
+
+		contents, readErr := os.ReadFile(syncLog)
+		require.NoError(t, readErr)
+		require.NotContains(t, string(contents), "secret create")
+	})
+}
+
+func writeSyncScript(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "podman")
+	script := `#!/bin/sh
+if [ "$1" = "secret" ] && [ "$3" = "--showsecret" ]; then
+  if [ "$NO_SECRET" = "1" ]; then
+    exit 1
+  fi
+  echo '[{"SecretData":"secret-password"}]'
+  exit 0
+fi
+if [ "$1" = "secret" ] && [ "$2" = "create" ]; then
+  echo "secret create $*" >> "$SYNC_LOG"
+  cat >> "$SYNC_LOG"
+  if [ "$FAIL_CREATE" = "1" ]; then
+    exit 1
+  fi
+  exit 0
+fi
+if [ "$1" = "exec" ]; then
+  echo "$@" >> "$SYNC_LOG"
+  if [ "$FAIL_EXEC" = "1" ]; then
+    exit 1
+  fi
+  exit 0
+fi
+exit 1
+`
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	return path
+}
+
 // TestKubernetesRestoreDeployer_Type validates the Type() method.
 func TestKubernetesRestoreDeployer_Type(t *testing.T) {
 	log, _ := test.NewNullLogger()
@@ -1097,6 +1233,20 @@ kv:
 	require.Equal(t, uint(dbInternalPort), cfg.Database.Port)
 	require.Equal(t, "flightctl-kv", cfg.KV.Hostname)
 	require.Equal(t, uint(kvInternalPort), cfg.KV.Port)
+
+	t.Setenv("DB_HOST", "separate-db.example.com")
+	t.Setenv("DB_PORT", "5433")
+	t.Setenv("DB_NAME", "separate-db")
+	d = NewKubernetesRestoreDeployer(log,
+		WithRestoreNamespace("flightctl"),
+		WithRestoreClientset(fake.NewSimpleClientset(dbSecret, kvSecret, apiConfigMap)),
+		WithRestoreRestConfig(&rest.Config{}),
+	)
+	cfg, err = d.GetConfig(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "separate-db.example.com", cfg.Database.Hostname)
+	require.Equal(t, uint(5433), cfg.Database.Port)
+	require.Equal(t, "separate-db", cfg.Database.Name)
 }
 
 // buildExtractDirWithEncryption creates an extract directory containing an encryption/
