@@ -178,11 +178,13 @@ message DeviceProjection {
   bytes fleet_ref_json = 7;
   repeated bytes catalog_refs_json = 8;
   repeated bytes repository_refs_json = 9;
+  int64 token = 10;                // device_report_state.current_token being sent
 }
 
 // DeviceTombstone deletes the device identified by fingerprint.
 message DeviceTombstone {
   string fingerprint = 1;
+  int64 token = 2;                 // device_report_state.current_token being sent
 }
 
 // InstanceList is the complete list of the instances below the reporting instance.
@@ -217,6 +219,8 @@ message DeviceResult {
   ItemStatus status = 2;
   string reason = 3;               // machine-readable refusal reason; empty when accepted
   bool deleted = 4;                // true when acknowledging a tombstone
+  int64 token = 5;                 // echoed unchanged from the projection or tombstone
+  string name = 6;                 // refusal display: projection name, or fingerprint for tombstones
 }
 
 message RenewalRequest {

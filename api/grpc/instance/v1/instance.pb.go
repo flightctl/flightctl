@@ -1238,6 +1238,7 @@ type DeviceProjection struct {
 	FleetRefJson       []byte                 `protobuf:"bytes,7,opt,name=fleet_ref_json,json=fleetRefJson,proto3" json:"fleet_ref_json,omitempty"`
 	CatalogRefsJson    [][]byte               `protobuf:"bytes,8,rep,name=catalog_refs_json,json=catalogRefsJson,proto3" json:"catalog_refs_json,omitempty"`
 	RepositoryRefsJson [][]byte               `protobuf:"bytes,9,rep,name=repository_refs_json,json=repositoryRefsJson,proto3" json:"repository_refs_json,omitempty"`
+	Token              int64                  `protobuf:"varint,10,opt,name=token,proto3" json:"token,omitempty"` // device_report_state.current_token being sent
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1335,10 +1336,18 @@ func (x *DeviceProjection) GetRepositoryRefsJson() [][]byte {
 	return nil
 }
 
+func (x *DeviceProjection) GetToken() int64 {
+	if x != nil {
+		return x.Token
+	}
+	return 0
+}
+
 // DeviceTombstone deletes the device identified by fingerprint.
 type DeviceTombstone struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Fingerprint   string                 `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Token         int64                  `protobuf:"varint,2,opt,name=token,proto3" json:"token,omitempty"` // device_report_state.current_token being sent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1378,6 +1387,13 @@ func (x *DeviceTombstone) GetFingerprint() string {
 		return x.Fingerprint
 	}
 	return ""
+}
+
+func (x *DeviceTombstone) GetToken() int64 {
+	if x != nil {
+		return x.Token
+	}
+	return 0
 }
 
 // InstanceList is the complete list of the instances below the reporting instance.
@@ -1561,6 +1577,8 @@ type DeviceResult struct {
 	Status        ItemStatus             `protobuf:"varint,2,opt,name=status,proto3,enum=flightctl.instance.v1.ItemStatus" json:"status,omitempty"`
 	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`    // machine-readable refusal reason; empty when accepted
 	Deleted       bool                   `protobuf:"varint,4,opt,name=deleted,proto3" json:"deleted,omitempty"` // true when acknowledging a tombstone
+	Token         int64                  `protobuf:"varint,5,opt,name=token,proto3" json:"token,omitempty"`     // echoed unchanged from the projection or tombstone
+	Name          string                 `protobuf:"bytes,6,opt,name=name,proto3" json:"name,omitempty"`        // refusal display: projection name, or fingerprint for tombstones
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1621,6 +1639,20 @@ func (x *DeviceResult) GetDeleted() bool {
 		return x.Deleted
 	}
 	return false
+}
+
+func (x *DeviceResult) GetToken() int64 {
+	if x != nil {
+		return x.Token
+	}
+	return 0
+}
+
+func (x *DeviceResult) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
 }
 
 type RenewalRequest struct {
@@ -2022,7 +2054,7 @@ const file_instance_proto_rawDesc = "" +
 	"\adevices\x18\x04 \x03(\v2'.flightctl.instance.v1.DeviceProjectionR\adevices\x12F\n" +
 	"\n" +
 	"tombstones\x18\x05 \x03(\v2&.flightctl.instance.v1.DeviceTombstoneR\n" +
-	"tombstones\"\xbd\x03\n" +
+	"tombstones\"\xd3\x03\n" +
 	"\x10DeviceProjection\x12 \n" +
 	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12'\n" +
@@ -2034,12 +2066,15 @@ const file_instance_proto_rawDesc = "" +
 	"statusJson\x12$\n" +
 	"\x0efleet_ref_json\x18\a \x01(\fR\ffleetRefJson\x12*\n" +
 	"\x11catalog_refs_json\x18\b \x03(\fR\x0fcatalogRefsJson\x120\n" +
-	"\x14repository_refs_json\x18\t \x03(\fR\x12repositoryRefsJson\x1a9\n" +
+	"\x14repository_refs_json\x18\t \x03(\fR\x12repositoryRefsJson\x12\x14\n" +
+	"\x05token\x18\n" +
+	" \x01(\x03R\x05token\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"3\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"I\n" +
 	"\x0fDeviceTombstone\x12 \n" +
-	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\"S\n" +
+	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\x12\x14\n" +
+	"\x05token\x18\x02 \x01(\x03R\x05token\"S\n" +
 	"\fInstanceList\x12C\n" +
 	"\tinstances\x18\x01 \x03(\v2%.flightctl.instance.v1.InstanceOriginR\tinstances\"\xb5\x02\n" +
 	"\x0eInstanceOrigin\x12\x1f\n" +
@@ -2053,12 +2088,14 @@ const file_instance_proto_rawDesc = "" +
 	"\rorganizations\x18\x05 \x03(\v2+.flightctl.instance.v1.ProposedOrganizationR\rorganizations\"g\n" +
 	"\tReportAck\x12\x1b\n" +
 	"\treport_id\x18\x01 \x01(\tR\breportId\x12=\n" +
-	"\aresults\x18\x02 \x03(\v2#.flightctl.instance.v1.DeviceResultR\aresults\"\x9d\x01\n" +
+	"\aresults\x18\x02 \x03(\v2#.flightctl.instance.v1.DeviceResultR\aresults\"\xc7\x01\n" +
 	"\fDeviceResult\x12 \n" +
 	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\x129\n" +
 	"\x06status\x18\x02 \x01(\x0e2!.flightctl.instance.v1.ItemStatusR\x06status\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x18\n" +
-	"\adeleted\x18\x04 \x01(\bR\adeleted\")\n" +
+	"\adeleted\x18\x04 \x01(\bR\adeleted\x12\x14\n" +
+	"\x05token\x18\x05 \x01(\x03R\x05token\x12\x12\n" +
+	"\x04name\x18\x06 \x01(\tR\x04name\")\n" +
 	"\x0eRenewalRequest\x12\x17\n" +
 	"\acsr_pem\x18\x01 \x01(\tR\x06csrPem\":\n" +
 	"\x0fRenewalResponse\x12'\n" +

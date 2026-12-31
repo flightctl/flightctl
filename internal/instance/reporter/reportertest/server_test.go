@@ -295,15 +295,17 @@ func TestServerAcknowledgesDeviceReportsPerFingerprint(t *testing.T) {
 				RepositoryRefsJson: [][]byte{
 					[]byte(`{"name":"app-config","type":"git","displayUrl":"https://git.example.com/org/repo.git"}`),
 				},
+				Token: 101,
 			},
 			{
 				Fingerprint:    "fingerprint-b",
 				Name:           "device-b",
 				SourceInstance: instanceID,
 				SourceOrg:      orgID,
+				Token:          102,
 			},
 		},
-		Tombstones: []*instancev1.DeviceTombstone{{Fingerprint: "fingerprint-gone"}},
+		Tombstones: []*instancev1.DeviceTombstone{{Fingerprint: "fingerprint-gone", Token: 103}},
 	}
 	require.NoError(t, stream.Send(&instancev1.InstanceChannelMessage{
 		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
@@ -312,9 +314,9 @@ func TestServerAcknowledgesDeviceReportsPerFingerprint(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "report-devices", ack.GetReportAck().GetReportId())
 	require.Equal(t, []*instancev1.DeviceResult{
-		{Fingerprint: "fingerprint-a", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
-		{Fingerprint: "fingerprint-b", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
-		{Fingerprint: "fingerprint-gone", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Deleted: true},
+		{Fingerprint: "fingerprint-a", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: 101, Name: "device-a"},
+		{Fingerprint: "fingerprint-b", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: 102, Name: "device-b"},
+		{Fingerprint: "fingerprint-gone", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Deleted: true, Token: 103, Name: "fingerprint-gone"},
 	}, ack.GetReportAck().GetResults())
 
 	records := server.Reports()

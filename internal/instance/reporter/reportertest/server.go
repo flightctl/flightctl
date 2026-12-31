@@ -304,6 +304,8 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 				results = append(results, &instancev1.DeviceResult{
 					Fingerprint: device.GetFingerprint(),
 					Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+					Token:       device.GetToken(),
+					Name:        device.GetName(),
 				})
 			}
 			for _, tombstone := range payload.Report.GetTombstones() {
@@ -311,6 +313,8 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 					Fingerprint: tombstone.GetFingerprint(),
 					Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
 					Deleted:     true,
+					Token:       tombstone.GetToken(),
+					Name:        tombstone.GetFingerprint(),
 				})
 			}
 			if err := stream.Send(&instancev1.InstanceChannelMessage{
