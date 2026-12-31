@@ -56,6 +56,7 @@ type Config struct {
 	DeltaGeneration            *deltaconfig.DeltaGenerationConfig        `json:"deltaGeneration,omitempty"`
 	DependenciesSync           *DependenciesSyncConfig                   `json:"dependenciesSync,omitempty"`
 	Encryption                 *EncryptionConfig                         `json:"encryption,omitempty"`
+	InstanceReporting          *InstanceReportingConfig                  `json:"instanceReporting,omitempty"`
 	RegistryCredentials        *RegistryCredentialsConfig                `json:"registryCredentials,omitempty"`
 }
 
@@ -1416,6 +1417,9 @@ func NewDefault(opts ...ConfigOption) *Config {
 			},
 			ActiveKeyID: "default",
 		},
+		InstanceReporting: &InstanceReportingConfig{
+			ReportInterval: util.Duration(DefaultReportInterval),
+		},
 	}
 	c.CA = ca.NewDefault(CertificateDir())
 	// CA certs are stored in the same location as Server Certs by default
@@ -2180,6 +2184,18 @@ func (cfg *Config) sanitizeForLogging() *Config {
 	if sanitized.DeltaGeneration != nil && sanitized.DeltaGeneration.DefaultRepository != nil && sanitized.DeltaGeneration.DefaultRepository.CaCrt != nil {
 		redacted := "[REDACTED]"
 		sanitized.DeltaGeneration.DefaultRepository.CaCrt = &redacted
+	}
+
+	if sanitized.InstanceReporting != nil {
+		if sanitized.InstanceReporting.CABundle != "" {
+			sanitized.InstanceReporting.CABundle = "[REDACTED]"
+		}
+		if sanitized.InstanceReporting.BootstrapCertificate != "" {
+			sanitized.InstanceReporting.BootstrapCertificate = "[REDACTED]"
+		}
+		if sanitized.InstanceReporting.BootstrapKey != "" {
+			sanitized.InstanceReporting.BootstrapKey = "[REDACTED]"
+		}
 	}
 
 	return &sanitized

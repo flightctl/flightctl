@@ -1,0 +1,256 @@
+syntax = "proto3";
+
+package flightctl.instance.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/flightctl/flightctl/api/grpc/instance/v1;instancev1";
+
+// Wire compatibility: field numbers are never reused. Within flightctl.instance.v1
+// changes are additive only; a breaking change creates flightctl.instance.v2.
+service InstanceService {
+  // Register creates a pending instance from a CSR.
+  // Client certificate: the instance bootstrap certificate.
+  // Status codes: INVALID_ARGUMENT for an invalid request or CSR;
+  // UNAUTHENTICATED for a missing or invalid bootstrap certificate;
+  // ALREADY_EXISTS when the instance ID is registered with a different active
+  // CSR; UNIMPLEMENTED when the requested API version is not served.
+  // UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+  // retry with backoff.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+
+  // GetRegistration returns the approval state and, once approved, the signed
+  // certificate. Client certificate: the instance bootstrap certificate.
+  // Status codes: UNAUTHENTICATED for a missing or invalid bootstrap
+  // certificate; NOT_FOUND when the instance has no registration;
+  // UNIMPLEMENTED when the requested API version is not served.
+  // UNAVAILABLE and DEADLINE_EXCEEDED are transient failures that callers may
+  // retry with backoff.
+  rpc GetRegistration(GetRegistrationRequest) returns (GetRegistrationResponse);
+
+  // InstanceChannel is the single child-initiated stream for device reports,
+  // acknowledgements, renewal, and future commands.
+  // Client certificate: the instance certificate. Metadata: flightctl-api-version.
+  // Status codes: INVALID_ARGUMENT for an invalid message;
+  // UNAUTHENTICATED for a missing or invalid instance certificate;
+  // PERMISSION_DENIED when the instance is not approved or its certificate or
+  // hello does not match the approved registration; UNIMPLEMENTED when the
+  // requested API version is not served. UNAVAILABLE and DEADLINE_EXCEEDED are
+  // transient failures that callers may retry with backoff.
+  rpc InstanceChannel(stream InstanceChannelMessage) returns (stream InstanceChannelMessage);
+}
+
+message RegisterRequest {
+  string instance_id = 1;          // UUID; must match the CSR CN
+  string csr_pem = 2;              // PEM-encoded PKCS#10 request
+  string display_name = 3;         // proposed alias
+  string product_version = 4;      // e.g. "1.6.0"
+  uint32 cadence_seconds = 5;      // advertised report interval, 60-3600 seconds; 0 uses the default 300
+  repeated ProposedOrganization organizations = 6;
+}
+
+message ProposedOrganization {
+  string id = 1;                   // child organization UUID; nil UUID = default
+  string display_name = 2;
+}
+
+message RegisterResponse {
+  Instance instance = 1;
+}
+
+message GetRegistrationRequest {
+  string instance_id = 1;
+}
+
+message GetRegistrationResponse {
+  RegistrationState state = 1;
+  string certificate_pem = 2;      // set when state is APPROVED
+  string reason = 3;               // set when state is REJECTED or REVOKED
+}
+
+enum RegistrationState {
+  REGISTRATION_STATE_UNSPECIFIED = 0;
+  REGISTRATION_STATE_PENDING = 1;
+  REGISTRATION_STATE_APPROVED = 2;
+  REGISTRATION_STATE_REJECTED = 3;
+  REGISTRATION_STATE_REVOKED = 4;
+}
+
+message Instance {
+  string id = 1;
+  string display_name = 2;
+  repeated Grant grants = 3;
+  InstanceStatus status = 4;
+}
+
+message Grant {
+  string child_org_id = 1;         // uuid.Nil is the child default organization
+  string parent_org_id = 2;
+  string grant_id = 3;             // changes when the grant is added again or moved
+}
+
+message InstanceStatus {
+  ConnectionState connection = 1;
+  string product_version = 2;
+  google.protobuf.Timestamp last_report_time = 3;
+  bool version_supported = 4;
+  string version_message = 5;
+}
+
+enum ConnectionState {
+  CONNECTION_STATE_UNSPECIFIED = 0;
+  CONNECTION_STATE_NEVER_REPORTED = 1;
+  CONNECTION_STATE_CONNECTED = 2;
+  CONNECTION_STATE_STALE = 3;
+}
+
+message InstanceChannelMessage {
+  oneof payload {
+    // child to parent
+    Hello hello = 1;
+    DeviceReport report = 2;
+    RenewalRequest renewal_request = 5;
+    CommandAck command_ack = 6;       // reserved for future parent commands
+
+    // parent to child
+    Welcome welcome = 10;
+    ReportAck report_ack = 11;
+    RenewalResponse renewal_response = 14;
+    Command command = 15;             // reserved; Phase 1 never sends
+    GrantSet grant_set = 16;          // sent when the grants change
+
+    // either direction
+    Error error = 20;
+  }
+}
+
+message Hello {
+  string instance_id = 1;
+  string product_version = 2;
+  uint32 cadence_seconds = 3;      // advertised report interval, 60-3600 seconds
+  repeated string features = 4;
+  OrganizationList organizations = 5; // always set
+  InstanceList instances_below = 6; // always set; empty for a leaf instance
+  string last_report_id = 7;       // last acknowledged report; empty if none
+  reserved 8;
+  reserved "synchronized_grant_ids";
+}
+
+// OrganizationList is the complete list of the child's organizations.
+message OrganizationList {
+  repeated ProposedOrganization organizations = 1;
+}
+
+message Welcome {
+  string parent_version = 1;
+  repeated string features = 2;
+  GrantSet grants = 3;             // always set
+  uint32 expected_cadence_seconds = 4; // accepted report interval, 60-3600 seconds
+  string last_report_id = 5;       // last applied report; empty if none
+}
+
+message GrantSet {
+  uint64 revision = 1;
+  repeated Grant grants = 2;       // all grants in effect (§4.3); empty means none
+}
+
+// DeviceReport carries the flattened device projections and tombstones for one
+// child organization. A report holds at most 1,000 devices and 3 MiB,
+// whichever is reached first. A report with no changes is the heartbeat.
+message DeviceReport {
+  string report_id = 1;            // random UUID; echoed in the ack
+  uint64 sequence = 2;
+  string organization = 3;         // child organization
+  repeated DeviceProjection devices = 4;
+  repeated DeviceTombstone tombstones = 5;
+}
+
+// DeviceProjection is the minimal, flattened device record stored by the
+// parent. Reference data is display-only and is never resolved against parent
+// objects.
+message DeviceProjection {
+  string fingerprint = 1;          // device identity derived from its public key
+  string name = 2;
+  string source_instance = 3;      // original owner, also for forwarded devices
+  string source_org = 4;           // original organization on that owner
+  map<string, string> labels = 5;
+  bytes status_json = 6;
+  bytes fleet_ref_json = 7;
+  repeated bytes catalog_refs_json = 8;
+  repeated bytes repository_refs_json = 9;
+  int64 token = 10;                // device_report_state.current_token being sent
+}
+
+// DeviceTombstone deletes the device identified by fingerprint.
+message DeviceTombstone {
+  string fingerprint = 1;
+  int64 token = 2;                 // device_report_state.current_token being sent
+}
+
+// InstanceList is the complete list of the instances below the reporting instance.
+message InstanceList {
+  repeated InstanceOrigin instances = 1;
+}
+
+message InstanceOrigin {
+  string instance_id = 1;
+  string display_name = 2;
+  ConnectionState connection = 3;  // as seen by the instance above it
+  google.protobuf.Timestamp last_report_time = 4;
+  repeated ProposedOrganization organizations = 5; // only those that report
+}
+
+message ReportAck {
+  string report_id = 1;
+  repeated DeviceResult results = 2;
+}
+
+// ItemStatus is the outcome of one reported device projection or tombstone.
+enum ItemStatus {
+  ITEM_STATUS_UNSPECIFIED = 0;
+  ITEM_STATUS_ACCEPTED = 1;
+  ITEM_STATUS_REFUSED = 2;
+}
+
+// DeviceResult is the per-fingerprint result of a device projection or
+// tombstone. One invalid device does not roll back the rest of the report.
+message DeviceResult {
+  string fingerprint = 1;
+  ItemStatus status = 2;
+  string reason = 3;               // machine-readable refusal reason; empty when accepted
+  bool deleted = 4;                // true when acknowledging a tombstone
+  int64 token = 5;                 // echoed unchanged from the projection or tombstone
+  string name = 6;                 // refusal display: projection name, or fingerprint for tombstones
+}
+
+message RenewalRequest {
+  string csr_pem = 1;
+}
+
+message RenewalResponse {
+  string certificate_pem = 1;
+}
+
+message Command {
+  string command_id = 1;
+  bytes payload_json = 2;          // reserved for future control
+}
+
+message CommandAck {
+  string command_id = 1;
+  bool accepted = 2;
+  string reason = 3;
+}
+
+message Error {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}
+
+// UnsupportedVersion is returned in google.rpc.Status details when the
+// requested flightctl-api-version is not served.
+message UnsupportedVersion {
+  string requested_version = 1;
+  repeated string supported_versions = 2;
+}
