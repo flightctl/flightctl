@@ -188,6 +188,31 @@ var _ = Describe("Encryption migration", func() {
 		}
 	})
 
+	It("When the instance identity private key is plaintext it should migrate it to the active key", func() {
+		const privateKey = "instance-private-key"
+		Expect(db.WithContext(ctx).Exec(
+			`INSERT INTO instance_identity (id, instance_id, private_key, csr, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, NOW(), NOW())`,
+			model.InstanceIdentityRowID, uuid.New(), privateKey, []byte("csr"),
+		).Error).To(Succeed())
+		migrator := newMigrator()
+
+		work, err := migrator.IncompleteWork(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(work).To(ContainElement(tasks.EncryptionMigrationWork{Kind: model.InstanceIdentityKind, OrgID: uuid.Nil}))
+
+		runUntilComplete(migrator, model.InstanceIdentityKind, uuid.Nil)
+
+		var stored model.InstanceIdentity
+		Expect(db.WithContext(ctx).First(&stored, model.InstanceIdentityRowID).Error).To(Succeed())
+		Expect(stored.PrivateKey).To(ContainSubstring("enc:v1:default:"))
+		Expect(decryptString(stored.PrivateKey)).To(Equal(privateKey))
+
+		work, err = migrator.IncompleteWork(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(work).ToNot(ContainElement(tasks.EncryptionMigrationWork{Kind: model.InstanceIdentityKind, OrgID: uuid.Nil}))
+	})
+
 	It("When Device rendered fields are plaintext it should migrate them to the active key", func() {
 		Expect(db.WithContext(ctx).Exec(
 			`INSERT INTO devices (org_id, name, generation, resource_version, created_at, updated_at, rendered_config, rendered_applications)

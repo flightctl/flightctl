@@ -130,6 +130,7 @@ func NewEncryptionMigrator(lifecycleCtx context.Context, db *gorm.DB, manager *e
 	m.RegisterResource(newDeviceEncryptionResource(db, manager))
 	m.RegisterResource(newEnrollmentHookPolicyEncryptionResource(db, manager))
 	m.RegisterResource(newEnrollmentHookNotifySecretEncryptionResource(db, manager))
+	m.RegisterResource(newInstanceIdentityEncryptionResource(db, manager))
 	return m
 }
 

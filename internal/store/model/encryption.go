@@ -20,6 +20,8 @@ var ErrUnsupportedEncryptionType = errors.New("unsupported encryption map value 
 
 const EnrollmentHookNotifySecretKind = "EnrollmentHookNotifySecret"
 
+const InstanceIdentityKind = "InstanceIdentity"
+
 // EncryptedField defines a single sensitive field that must be encrypted at rest.
 // Path segments use JSON key names from the struct root (e.g., {"Spec", "httpConfig", "password"}).
 type EncryptedField struct {
@@ -43,6 +45,7 @@ var encryptionRegistry = []EncryptedField{
 	{domain.DeviceKind, []string{"RenderedConfigResources"}},
 	{domain.DeviceKind, []string{"RenderedApplications"}},
 	{EnrollmentHookNotifySecretKind, []string{"BearerToken"}},
+	{InstanceIdentityKind, []string{"PrivateKey"}},
 }
 
 // encryptionPathsByKind is built from encryptionRegistry on init for O(1) lookup.
@@ -88,6 +91,7 @@ func EncryptionHandlers() map[string]encryption.ModelEncryptHandler {
 		domain.DeviceKind:               genericEncryptHandler(domain.DeviceKind),
 		domain.EnrollmentHookPolicyKind: enrollmentHookPolicyEncryptHandler(),
 		EnrollmentHookNotifySecretKind:  genericEncryptHandler(EnrollmentHookNotifySecretKind),
+		InstanceIdentityKind:            genericEncryptHandler(InstanceIdentityKind),
 	}
 }
 

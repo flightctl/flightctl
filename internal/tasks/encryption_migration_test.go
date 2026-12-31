@@ -563,6 +563,19 @@ func TestEnqueueEncryptionMigrationIfNeeded_WhenIncompleteItShouldEnqueueOrgs(t 
 	}, publisher.workItems())
 }
 
+func TestIncompleteWork_WhenInstanceIdentityIsGlobalItShouldUseNilOrg(t *testing.T) {
+	mgr := newLocalEncryptionManager(t)
+	migrator := newTestMigrator(t, mgr, newMemoryCheckpointStore())
+	migrator.SetOrganizations([]uuid.UUID{uuid.New(), uuid.New()})
+	migrator.resources = map[string]EncryptionMigrationResource{
+		model.InstanceIdentityKind: &fakeResource{kind: model.InstanceIdentityKind},
+	}
+
+	work, err := migrator.IncompleteWork(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []EncryptionMigrationWork{{Kind: model.InstanceIdentityKind, OrgID: uuid.Nil}}, work)
+}
+
 func TestEnqueueEncryptionMigrationIfNeeded_WhenCompleteItShouldEnqueueNothing(t *testing.T) {
 	mgr := newLocalEncryptionManager(t)
 	checkpoints := newMemoryCheckpointStore()
