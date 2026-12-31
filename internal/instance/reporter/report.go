@@ -23,11 +23,11 @@ const (
 	maxRefusalDelay  = time.Hour
 )
 
-type pendingReportItem struct {
-	fingerprint string
-	name        string
-	token       int64
-	deleted     bool
+// reportBuildItem is transient state used only while assembling and trimming
+// a report. Acknowledgements use the token echoed on DeviceResult, so the
+// reporter does not retain a per-device token map after sending.
+type reportBuildItem struct {
+	deleted bool
 }
 
 type pendingReport struct {
@@ -35,7 +35,6 @@ type pendingReport struct {
 	sequence     uint64
 	organization string
 	orgID        uuid.UUID
-	items        []pendingReportItem
 	heartbeat    bool
 	proto        *instancev1.DeviceReport
 }
@@ -159,9 +158,10 @@ func (r *Reporter) buildOrganizationReport(ctx context.Context, store instancest
 		Organization: organization,
 	}
 
+	items := make([]reportBuildItem, 0, maxReportDevices)
 	estimatedSize := proto.Size(protoReport)
 	after := ""
-	for len(report.items) < maxReportDevices {
+	for len(items) < maxReportDevices {
 		states, err := store.ListDirtyDeviceReportStates(ctx, orgID, after, reportPageSize)
 		if err != nil {
 			return nil, err
@@ -171,14 +171,14 @@ func (r *Reporter) buildOrganizationReport(ctx context.Context, store instancest
 		}
 		for _, state := range states {
 			after = state.Fingerprint
-			if len(report.items) >= maxReportDevices {
+			if len(items) >= maxReportDevices {
 				break
 			}
 			if !r.eligibleForReport(orgID, state, now) {
 				continue
 			}
 
-			item, projection, tombstone, err := r.buildReportItem(ctx, store, orgID, organization, state)
+			item, projection, tombstone, err := r.buildReportItem(ctx, store, orgID, state)
 			if err != nil {
 				r.recordLocalRefusal(orgID, organization, state, err)
 				continue
@@ -200,7 +200,7 @@ func (r *Reporter) buildOrganizationReport(ctx context.Context, store instancest
 					candidate.Tombstones = append(candidate.Tombstones, tombstone)
 				}
 				if proto.Size(candidate) > maxReportBytes {
-					if len(report.items) == 0 {
+					if len(items) == 0 {
 						r.recordLocalRefusal(orgID, organization, state, fmt.Errorf("projection exceeds %d bytes", maxReportBytes))
 						continue
 					}
@@ -216,30 +216,30 @@ func (r *Reporter) buildOrganizationReport(ctx context.Context, store instancest
 				}
 				estimatedSize += itemSize + 16
 			}
-			report.items = append(report.items, item)
+			items = append(items, item)
 		}
 		if len(states) < reportPageSize {
 			break
 		}
 	}
 
-	if len(report.items) == 0 {
+	if len(items) == 0 {
 		return nil, nil
 	}
 	if size := proto.Size(protoReport); size > maxReportBytes {
 		// The estimate is deliberately conservative. This is a final guard
 		// for unusual protobuf varint boundaries.
-		for len(report.items) > 0 && proto.Size(protoReport) > maxReportBytes {
-			last := len(report.items) - 1
-			removed := report.items[last]
-			report.items = report.items[:last]
+		for len(items) > 0 && proto.Size(protoReport) > maxReportBytes {
+			last := len(items) - 1
+			removed := items[last]
+			items = items[:last]
 			if removed.deleted {
 				protoReport.Tombstones = protoReport.Tombstones[:len(protoReport.Tombstones)-1]
 			} else {
 				protoReport.Devices = protoReport.Devices[:len(protoReport.Devices)-1]
 			}
 		}
-		if len(report.items) == 0 {
+		if len(items) == 0 {
 			return nil, nil
 		}
 	}
@@ -247,15 +247,13 @@ func (r *Reporter) buildOrganizationReport(ctx context.Context, store instancest
 	return report, nil
 }
 
-func (r *Reporter) buildReportItem(ctx context.Context, store instancestore.DeviceReportStore, orgID uuid.UUID, organization string, state model.DeviceReportState) (pendingReportItem, *instancev1.DeviceProjection, *instancev1.DeviceTombstone, error) {
-	item := pendingReportItem{
-		fingerprint: state.Fingerprint,
-		name:        state.Fingerprint,
-		token:       state.CurrentToken,
-		deleted:     state.Deleted,
-	}
+func (r *Reporter) buildReportItem(ctx context.Context, store instancestore.DeviceReportStore, orgID uuid.UUID, state model.DeviceReportState) (reportBuildItem, *instancev1.DeviceProjection, *instancev1.DeviceTombstone, error) {
+	item := reportBuildItem{deleted: state.Deleted}
 	if state.Deleted {
-		return item, nil, &instancev1.DeviceTombstone{Fingerprint: state.Fingerprint}, nil
+		return item, nil, &instancev1.DeviceTombstone{
+			Fingerprint: state.Fingerprint,
+			Token:       state.CurrentToken,
+		}, nil
 	}
 
 	device, err := store.GetFederatedDevice(ctx, orgID, state.Fingerprint)
@@ -267,7 +265,10 @@ func (r *Reporter) buildReportItem(ctx context.Context, store instancestore.Devi
 		// safe: if the delete trigger advanced the token, the acknowledgement
 		// CAS will not clear the newer state.
 		item.deleted = true
-		return item, nil, &instancev1.DeviceTombstone{Fingerprint: state.Fingerprint}, nil
+		return item, nil, &instancev1.DeviceTombstone{
+			Fingerprint: state.Fingerprint,
+			Token:       state.CurrentToken,
+		}, nil
 	}
 
 	projection, err := r.projectionBuilder().BuildDeviceProjection(device)
@@ -283,7 +284,7 @@ func (r *Reporter) buildReportItem(ctx context.Context, store instancestore.Devi
 			projection.FleetRefJson = r.localFleetReference(projection.FleetRefJson)
 		}
 	}
-	item.name = projection.GetName()
+	projection.Token = state.CurrentToken
 	return item, projection, nil, nil
 }
 
@@ -316,6 +317,11 @@ func (r *Reporter) eligibleForReport(orgID uuid.UUID, state model.DeviceReportSt
 	if !ok {
 		return true
 	}
+	if refusal.token == 0 {
+		// The peer did not echo a usable token, so a later change cannot be
+		// detected from the refusal. Wait for the backoff instead.
+		return !now.Before(refusal.next)
+	}
 	if refusal.token != state.CurrentToken {
 		// A later device change makes the device eligible immediately.
 		delete(r.refusals, key)
@@ -336,18 +342,18 @@ func (r *Reporter) recordLocalRefusal(orgID uuid.UUID, organization string, stat
 	}
 }
 
-func (r *Reporter) noteRefusal(orgID uuid.UUID, organization string, item pendingReportItem, name, reason string, now time.Time) {
-	key := reportKey(orgID.String(), item.fingerprint)
+func (r *Reporter) noteRefusal(orgID uuid.UUID, organization, fingerprint, name, reason string, token int64, now time.Time) {
+	key := reportKey(orgID.String(), fingerprint)
 	attempts := 1
-	if previous, ok := r.refusals[key]; ok && previous.token == item.token {
+	if previous, ok := r.refusals[key]; ok && previous.token == token {
 		attempts = previous.attempts + 1
 	}
 	if name == "" {
-		name = item.fingerprint
+		name = fingerprint
 	}
 	r.refusals[key] = &reportRefusal{
-		fingerprint:  item.fingerprint,
-		token:        item.token,
+		fingerprint:  fingerprint,
+		token:        token,
 		attempts:     attempts,
 		next:         now.Add(r.refusalDelay(attempts)),
 		reason:       reason,
@@ -382,28 +388,50 @@ func (r *Reporter) applyReportAck(ctx context.Context, report *pendingReport, ac
 	if store == nil {
 		return nil
 	}
-	items := make(map[string]pendingReportItem, len(report.items))
-	for _, item := range report.items {
-		items[item.fingerprint] = item
-	}
+
+	// A parent may return more than one result for a fingerprint. The first
+	// result wins; later duplicates are ignored.
+	seen := make(map[string]struct{}, len(ack.GetResults()))
+	var protocolErr error
 	for _, result := range ack.GetResults() {
-		item, ok := items[result.GetFingerprint()]
-		if !ok {
+		fingerprint := result.GetFingerprint()
+		if fingerprint == "" {
+			if protocolErr == nil {
+				protocolErr = fmt.Errorf("report acknowledgement contains an empty fingerprint")
+			}
 			continue
 		}
-		delete(items, result.GetFingerprint())
+		if _, ok := seen[fingerprint]; ok {
+			continue
+		}
+		seen[fingerprint] = struct{}{}
 
 		switch result.GetStatus() {
 		case instancev1.ItemStatus_ITEM_STATUS_ACCEPTED:
-			if _, err := store.AcknowledgeDeviceReport(ctx, report.orgID, item.fingerprint, item.token); err != nil {
+			if result.GetToken() <= 0 {
+				// Without the echoed token the acknowledgement cannot be
+				// matched safely to the state that was sent. Leave the row
+				// dirty and surface a protocol error.
+				if protocolErr == nil {
+					protocolErr = fmt.Errorf("accepted result for %q has no token", fingerprint)
+				}
+				r.deps.Log.WithField("fingerprint", fingerprint).
+					Warn("Accepted device result has no token; leaving device dirty")
+				continue
+			}
+			if _, err := store.AcknowledgeDeviceReport(ctx, report.orgID, fingerprint, result.GetToken()); err != nil {
 				return err
 			}
-			delete(r.refusals, reportKey(report.orgID.String(), item.fingerprint))
+			delete(r.refusals, reportKey(report.orgID.String(), fingerprint))
 		case instancev1.ItemStatus_ITEM_STATUS_REFUSED, instancev1.ItemStatus_ITEM_STATUS_UNSPECIFIED:
-			r.noteRefusal(report.orgID, report.organization, item, item.name, result.GetReason(), now)
+			name := result.GetName()
+			if name == "" {
+				name = fingerprint
+			}
+			r.noteRefusal(report.orgID, report.organization, fingerprint, name, result.GetReason(), result.GetToken(), now)
 		}
 	}
-	return nil
+	return protocolErr
 }
 
 func (r *Reporter) applyRefusalState(state *model.InstanceExportState) {

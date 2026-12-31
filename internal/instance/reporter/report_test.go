@@ -170,6 +170,40 @@ func testFederatedDevice(orgID uuid.UUID, fingerprint, name string) *model.Feder
 	}
 }
 
+func reportItemCount(report *pendingReport) int {
+	if report == nil || report.proto == nil {
+		return 0
+	}
+	return len(report.proto.GetDevices()) + len(report.proto.GetTombstones())
+}
+
+func reportToken(t *testing.T, report *pendingReport, fingerprint string) int64 {
+	t.Helper()
+	for _, device := range report.proto.GetDevices() {
+		if device.GetFingerprint() == fingerprint {
+			return device.GetToken()
+		}
+	}
+	for _, tombstone := range report.proto.GetTombstones() {
+		if tombstone.GetFingerprint() == fingerprint {
+			return tombstone.GetToken()
+		}
+	}
+	t.Fatalf("report does not contain %q", fingerprint)
+	return 0
+}
+
+func reportFingerprintOrder(report *pendingReport) []string {
+	fingerprints := make([]string, 0, reportItemCount(report))
+	for _, tombstone := range report.proto.GetTombstones() {
+		fingerprints = append(fingerprints, tombstone.GetFingerprint())
+	}
+	for _, device := range report.proto.GetDevices() {
+		fingerprints = append(fingerprints, device.GetFingerprint())
+	}
+	return fingerprints
+}
+
 func TestBuildDeviceReportIncludesDirtyDevicesAndTombstones(t *testing.T) {
 	orgID := uuid.New()
 	store := newFakeReportStore()
@@ -186,16 +220,15 @@ func TestBuildDeviceReportIncludesDirtyDevicesAndTombstones(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, report)
 	require.Equal(t, orgID.String(), report.organization)
-	require.Len(t, report.items, 2)
-	require.True(t, report.items[0].deleted)
-	require.Equal(t, "fp-a", report.items[0].fingerprint)
-	require.False(t, report.items[1].deleted)
-	require.Equal(t, "fp-b", report.items[1].fingerprint)
+	require.Equal(t, 2, reportItemCount(report))
+	require.Equal(t, []string{"fp-a", "fp-b"}, reportFingerprintOrder(report))
 
 	require.Len(t, report.proto.GetTombstones(), 1)
 	require.Equal(t, "fp-a", report.proto.GetTombstones()[0].GetFingerprint())
+	require.Equal(t, int64(1), report.proto.GetTombstones()[0].GetToken())
 	require.Len(t, report.proto.GetDevices(), 1)
 	require.Equal(t, "device-b", report.proto.GetDevices()[0].GetName())
+	require.Equal(t, int64(2), report.proto.GetDevices()[0].GetToken())
 	require.Equal(t, "child-1", report.proto.GetDevices()[0].GetSourceInstance())
 	require.Len(t, report.proto.GetDevices()[0].GetCatalogRefsJson(), 1)
 	require.LessOrEqual(t, proto.Size(report.proto), maxReportBytes)
@@ -218,11 +251,11 @@ func TestBuildDeviceReportBatchesAtOneThousandDevices(t *testing.T) {
 		report, err := r.buildDeviceReport(context.Background(), r.deps.Clock.Now())
 		require.NoError(t, err)
 		require.NotNil(t, report)
-		require.Len(t, report.items, count)
+		require.Equal(t, count, reportItemCount(report))
 		require.LessOrEqual(t, len(report.proto.GetDevices()), maxReportDevices)
 		require.LessOrEqual(t, proto.Size(report.proto), maxReportBytes)
-		for _, item := range report.items {
-			_, err := store.AcknowledgeDeviceReport(context.Background(), orgID, item.fingerprint, item.token)
+		for _, device := range report.proto.GetDevices() {
+			_, err := store.AcknowledgeDeviceReport(context.Background(), orgID, device.GetFingerprint(), device.GetToken())
 			require.NoError(t, err)
 		}
 	}
@@ -250,8 +283,8 @@ func TestBuildDeviceReportHonorsThreeMiBLimit(t *testing.T) {
 	report, err := r.buildDeviceReport(context.Background(), r.deps.Clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, report)
-	require.NotEmpty(t, report.items)
-	require.Less(t, len(report.items), 40)
+	require.NotZero(t, reportItemCount(report))
+	require.Less(t, reportItemCount(report), 40)
 	require.LessOrEqual(t, proto.Size(report.proto), maxReportBytes)
 }
 
@@ -284,7 +317,7 @@ func TestAcknowledgementChangeDuringSendRemainsDirty(t *testing.T) {
 	report, err := r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, report)
-	require.Equal(t, int64(1), report.items[0].token)
+	require.Equal(t, int64(1), reportToken(t, report, "fp-1"))
 
 	// The device changes after the report was read but before the ack.
 	store.mu.Lock()
@@ -296,6 +329,7 @@ func TestAcknowledgementChangeDuringSendRemainsDirty(t *testing.T) {
 		Results: []*instancev1.DeviceResult{{
 			Fingerprint: "fp-1",
 			Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+			Token:       reportToken(t, report, "fp-1"),
 		}},
 	}
 	require.NoError(t, r.applyReportAck(context.Background(), report, ack, clk.Now()))
@@ -304,7 +338,7 @@ func TestAcknowledgementChangeDuringSendRemainsDirty(t *testing.T) {
 	next, err := r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, next)
-	require.Equal(t, int64(2), next.items[0].token)
+	require.Equal(t, int64(2), reportToken(t, next, "fp-1"))
 }
 
 func TestLostAcknowledgementIsRebuiltAndReapplied(t *testing.T) {
@@ -321,11 +355,11 @@ func TestLostAcknowledgementIsRebuiltAndReapplied(t *testing.T) {
 	require.NotNil(t, first)
 
 	// No acknowledgement arrives. A reconnect rebuilds from the same dirty
-	// row and sends the same token.
+	// row and sends the same wire token.
 	second, err := r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, second)
-	require.Equal(t, first.items[0].token, second.items[0].token)
+	require.Equal(t, reportToken(t, first, "fp-1"), reportToken(t, second, "fp-1"))
 	require.NotEqual(t, first.id, second.id)
 
 	ack := &instancev1.ReportAck{
@@ -333,11 +367,137 @@ func TestLostAcknowledgementIsRebuiltAndReapplied(t *testing.T) {
 		Results: []*instancev1.DeviceResult{{
 			Fingerprint: "fp-1",
 			Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+			Token:       reportToken(t, second, "fp-1"),
 		}},
 	}
 	require.NoError(t, r.applyReportAck(context.Background(), second, ack, clk.Now()))
 	require.NotNil(t, store.state(orgID, "fp-1").AckedToken)
 	require.Equal(t, int64(7), *store.state(orgID, "fp-1").AckedToken)
+}
+
+func TestAcceptedResultWithoutTokenLeavesDeviceDirty(t *testing.T) {
+	orgID := uuid.New()
+	store := newFakeReportStore()
+	store.putState(model.DeviceReportState{OrgID: orgID, Fingerprint: "fp-1", CurrentToken: 3})
+	store.putDevice(testFederatedDevice(orgID, "fp-1", "device-1"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r := newReportTestReporter(t, store, clk)
+	grantOrganization(r, orgID)
+
+	report, err := r.buildDeviceReport(context.Background(), clk.Now())
+	require.NoError(t, err)
+	require.NotNil(t, report)
+
+	ack := &instancev1.ReportAck{
+		ReportId: report.id,
+		Results: []*instancev1.DeviceResult{{
+			Fingerprint: "fp-1",
+			Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+			Name:        "device-1",
+		}},
+	}
+	err = r.applyReportAck(context.Background(), report, ack, clk.Now())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no token")
+	require.Empty(t, store.acks)
+	require.Nil(t, store.state(orgID, "fp-1").AckedToken)
+
+	// The row is still dirty and the next report carries the same token.
+	next, err := r.buildDeviceReport(context.Background(), clk.Now())
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	require.Equal(t, int64(3), reportToken(t, next, "fp-1"))
+}
+
+func TestDuplicateResultsAreIgnored(t *testing.T) {
+	orgID := uuid.New()
+	store := newFakeReportStore()
+	store.putState(model.DeviceReportState{OrgID: orgID, Fingerprint: "fp-1", CurrentToken: 4})
+	store.putDevice(testFederatedDevice(orgID, "fp-1", "device-1"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r := newReportTestReporter(t, store, clk)
+	grantOrganization(r, orgID)
+
+	report, err := r.buildDeviceReport(context.Background(), clk.Now())
+	require.NoError(t, err)
+	require.NotNil(t, report)
+	token := reportToken(t, report, "fp-1")
+
+	ack := &instancev1.ReportAck{
+		ReportId: report.id,
+		Results: []*instancev1.DeviceResult{
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: token},
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: token + 1},
+		},
+	}
+	require.NoError(t, r.applyReportAck(context.Background(), report, ack, clk.Now()))
+	require.Len(t, store.acks, 1)
+	require.Equal(t, token, store.acks[0].token)
+	require.NotNil(t, store.state(orgID, "fp-1").AckedToken)
+	require.Equal(t, token, *store.state(orgID, "fp-1").AckedToken)
+}
+
+func TestDuplicateAcceptedResultWithMissingTokenDoesNotFallThrough(t *testing.T) {
+	orgID := uuid.New()
+	store := newFakeReportStore()
+	store.putState(model.DeviceReportState{OrgID: orgID, Fingerprint: "fp-1", CurrentToken: 4})
+	store.putDevice(testFederatedDevice(orgID, "fp-1", "device-1"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r := newReportTestReporter(t, store, clk)
+	grantOrganization(r, orgID)
+
+	report, err := r.buildDeviceReport(context.Background(), clk.Now())
+	require.NoError(t, err)
+	require.NotNil(t, report)
+
+	ack := &instancev1.ReportAck{
+		ReportId: report.id,
+		Results: []*instancev1.DeviceResult{
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: reportToken(t, report, "fp-1")},
+		},
+	}
+	err = r.applyReportAck(context.Background(), report, ack, clk.Now())
+	require.Error(t, err)
+	require.Empty(t, store.acks)
+	require.Nil(t, store.state(orgID, "fp-1").AckedToken)
+}
+
+func TestRefusalDisplayUsesResultNameWithFingerprintFallback(t *testing.T) {
+	orgID := uuid.New()
+	store := newFakeReportStore()
+	store.putState(model.DeviceReportState{OrgID: orgID, Fingerprint: "fp-1", CurrentToken: 1})
+	store.putState(model.DeviceReportState{OrgID: orgID, Fingerprint: "fp-2", CurrentToken: 2})
+	store.putDevice(testFederatedDevice(orgID, "fp-1", "device-1"))
+	store.putDevice(testFederatedDevice(orgID, "fp-2", "device-2"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r := newReportTestReporter(t, store, clk)
+	grantOrganization(r, orgID)
+
+	report, err := r.buildDeviceReport(context.Background(), clk.Now())
+	require.NoError(t, err)
+	require.NotNil(t, report)
+
+	ack := &instancev1.ReportAck{
+		ReportId: report.id,
+		Results: []*instancev1.DeviceResult{
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_REFUSED, Reason: "TRANSIENT_REFUSAL", Token: reportToken(t, report, "fp-1"), Name: "Device One"},
+			{Fingerprint: "fp-2", Status: instancev1.ItemStatus_ITEM_STATUS_REFUSED, Reason: "INVALID", Token: reportToken(t, report, "fp-2")},
+		},
+	}
+	require.NoError(t, r.applyReportAck(context.Background(), report, ack, clk.Now()))
+	require.Equal(t, "Device One", r.refusals[reportKey(orgID.String(), "fp-1")].name)
+	require.Equal(t, "fp-2", r.refusals[reportKey(orgID.String(), "fp-2")].name)
+
+	state := &model.InstanceExportState{}
+	r.applyRefusalState(state)
+	require.Equal(t, 2, state.RefusedItemCount)
+	names := map[string]string{}
+	for _, item := range state.RefusedItems.Data {
+		names[item.Fingerprint] = item.Name
+	}
+	require.Equal(t, "Device One", names["fp-1"])
+	require.Equal(t, "fp-2", names["fp-2"])
 }
 
 func TestRefusedDeviceBacksOffAndChangeMakesItEligible(t *testing.T) {
@@ -354,13 +514,13 @@ func TestRefusedDeviceBacksOffAndChangeMakesItEligible(t *testing.T) {
 	report, err := r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, report)
-	require.Len(t, report.items, 2)
+	require.Equal(t, 2, reportItemCount(report))
 
 	ack := &instancev1.ReportAck{
 		ReportId: report.id,
 		Results: []*instancev1.DeviceResult{
-			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_REFUSED, Reason: "TRANSIENT_REFUSAL"},
-			{Fingerprint: "fp-2", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED},
+			{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_REFUSED, Reason: "TRANSIENT_REFUSAL", Token: reportToken(t, report, "fp-1"), Name: "device-1"},
+			{Fingerprint: "fp-2", Status: instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, Token: reportToken(t, report, "fp-2")},
 		},
 	}
 	require.NoError(t, r.applyReportAck(context.Background(), report, ack, clk.Now()))
@@ -377,12 +537,18 @@ func TestRefusedDeviceBacksOffAndChangeMakesItEligible(t *testing.T) {
 	next, err = r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, next)
-	require.Equal(t, "fp-1", next.items[0].fingerprint)
+	require.Equal(t, "fp-1", reportFingerprintOrder(next)[0])
 
 	// A later change bypasses the remaining backoff.
 	require.NoError(t, r.applyReportAck(context.Background(), next, &instancev1.ReportAck{
 		ReportId: next.id,
-		Results:  []*instancev1.DeviceResult{{Fingerprint: "fp-1", Status: instancev1.ItemStatus_ITEM_STATUS_REFUSED, Reason: "TRANSIENT_REFUSAL"}},
+		Results: []*instancev1.DeviceResult{{
+			Fingerprint: "fp-1",
+			Status:      instancev1.ItemStatus_ITEM_STATUS_REFUSED,
+			Reason:      "TRANSIENT_REFUSAL",
+			Token:       reportToken(t, next, "fp-1"),
+			Name:        "device-1",
+		}},
 	}, clk.Now()))
 	store.mu.Lock()
 	store.states[fakeReportKey(orgID, "fp-1")].CurrentToken = 2
@@ -390,5 +556,5 @@ func TestRefusedDeviceBacksOffAndChangeMakesItEligible(t *testing.T) {
 	immediate, err := r.buildDeviceReport(context.Background(), clk.Now())
 	require.NoError(t, err)
 	require.NotNil(t, immediate)
-	require.Equal(t, int64(2), immediate.items[0].token)
+	require.Equal(t, int64(2), reportToken(t, immediate, "fp-1"))
 }

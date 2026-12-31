@@ -153,6 +153,7 @@ var _ = Describe("Instance reporter", func() {
 		require.Equal(t, "fingerprint-1", first.GetDevices()[0].GetFingerprint())
 		require.Equal(t, identity.InstanceID.String(), first.GetDevices()[0].GetSourceInstance())
 		require.Equal(t, map[string]string{"revision": "1"}, first.GetDevices()[0].GetLabels())
+		require.Equal(t, int64(1), first.GetDevices()[0].GetToken())
 
 		require.Eventually(t, func() bool {
 			var state model.DeviceReportState
@@ -176,7 +177,7 @@ var _ = Describe("Instance reporter", func() {
 			for _, record := range server.Reports() {
 				for _, projected := range record.Report.GetDevices() {
 					if projected.GetFingerprint() == "fingerprint-1" && projected.GetLabels()["revision"] == "2" {
-						return true
+						return projected.GetToken() == 2
 					}
 				}
 			}
@@ -188,7 +189,7 @@ var _ = Describe("Instance reporter", func() {
 			for _, record := range server.Reports() {
 				for _, tombstone := range record.Report.GetTombstones() {
 					if tombstone.GetFingerprint() == "fingerprint-1" {
-						return true
+						return tombstone.GetToken() == 3
 					}
 				}
 			}
@@ -254,6 +255,8 @@ var _ = Describe("Instance reporter", func() {
 		}, 15*time.Second, 20*time.Millisecond)
 		require.Equal(t, "fingerprint-1", reports[0].GetDevices()[0].GetFingerprint())
 		require.Equal(t, "fingerprint-1", reports[1].GetDevices()[0].GetFingerprint())
+		require.Equal(t, int64(1), reports[0].GetDevices()[0].GetToken())
+		require.Equal(t, int64(1), reports[1].GetDevices()[0].GetToken())
 		require.NotEqual(t, reports[0].GetReportId(), reports[1].GetReportId())
 
 		require.Eventually(t, func() bool {
