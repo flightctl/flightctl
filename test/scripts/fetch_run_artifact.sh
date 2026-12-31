@@ -149,10 +149,18 @@ done
 
 echo "Artifact ${artifact} is available after $((SECONDS - start))s; downloading"
 mkdir -p "${destination}"
-if ! download_ranges; then
+# An artifact can be in the list a moment before it can be downloaded, so the
+# first answers may be "404 Not Found".
+for try in 1 2 3 4 5; do
+  download_ranges && break
   echo "Downloading ${artifact} in ranges failed; downloading it with gh"
-  gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name "${artifact}" --dir "${destination}"
-fi
+  gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name "${artifact}" --dir "${destination}" && break
+  if ((try == 5)); then
+    echo "Downloading ${artifact} failed ${try} times"
+    exit 1
+  fi
+  sleep "$((try * interval))"
+done
 echo "Downloaded ${artifact} after $((SECONDS - start))s"
 if [[ -f "${shared}/artifacts.headers" ]]; then
   sed -nE 's/^x-ratelimit-(limit|remaining): *([0-9]+).*/GitHub API requests \1: \2/Ip' "${shared}/artifacts.headers"
