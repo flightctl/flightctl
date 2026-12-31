@@ -45,7 +45,9 @@ PREBASE_QCOW2="${ROOT_DIR}/bin/output/qcow2/prebase.qcow2"
 
 mkdir -p "${OUTPUT_DIR}/image" "${OUTPUT_DIR}/qcow2"
 
-# write_disk install|update <image> <name>: write image/<name>.raw, or update it.
+# write_disk install|update <image> <disk>: write a new raw disk, or update one
+# that a block device has. The disk is an absolute path in the container, which
+# has the output directory as /output.
 #
 # Let the image install itself. bootc-image-builder does the same, but first
 # copies the image into a build root of its own, and copies the finished disk
@@ -70,17 +72,17 @@ write_disk() {
 set -euo pipefail
 mode="$1"
 image="$2"
-raw="/output/image/$3.raw"
+disk="$3"
 rootfs="$4"
 store_layers="$5"
 target=/run/target
 
 if [[ "${mode}" == install ]]; then
-    rm -f "${raw}"
+    rm -f "${disk}"
     # Large enough for the tests that need a disk that is mostly empty.
-    truncate -s 24G "${raw}"
+    truncate -s 24G "${disk}"
     # BIOS boot, EFI system, /boot and the root filesystem.
-    sfdisk --quiet "${raw}" <<'LAYOUT'
+    sfdisk --quiet "${disk}" <<'LAYOUT'
 label: gpt
 start=2048, size=2048, bootable, type=21686148-6449-6E6F-744E-656564454649
 size=1026048, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
@@ -89,7 +91,7 @@ type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 LAYOUT
 fi
 
-loop="$(losetup --find --show --partscan "${raw}")"
+loop="$(losetup --find --show --partscan "${disk}")"
 trap 'umount -R "${target}" 2>/dev/null || true; losetup -d "${loop}"' EXIT
 # udev reads the partition table again after losetup closes the device, and the
 # partitions disappear for a moment. It leaves a locked device alone, so hold a
@@ -108,9 +110,10 @@ if [[ "${mode}" == install ]]; then
     "mkfs.${rootfs}" -q -L root "${loop}p4"
 fi
 mkdir -p "${target}"
-mount "${loop}p4" "${target}"
+# Do not ship what gets deleted.
+mount -o discard "${loop}p4" "${target}"
 mkdir -p "${target}/boot"
-mount "${loop}p3" "${target}/boot"
+mount -o discard "${loop}p3" "${target}/boot"
 mkdir -p "${target}/boot/efi"
 mount "${loop}p2" "${target}/boot/efi"
 exec 9<&-
@@ -141,8 +144,6 @@ if [[ "${mode}" == install ]]; then
         chcon -Rh system_u:object_r:container_var_lib_t:s0 "${var}/lib/containers"
         chcon -Rh system_u:object_r:container_ro_file_t:s0 "${storage}"/overlay{,-images,-layers}
     fi
-    # Do not ship what was deleted.
-    fstrim "${target}"
     exit
 fi
 
@@ -179,7 +180,6 @@ done
 ostree admin cleanup --sysroot="${target}" < /dev/null
 rm -f /output/image/bootc
 mv -T "${target}/containers" "${var}/lib/containers"
-fstrim "${target}"
 EOF
 }
 
@@ -189,6 +189,41 @@ qemu_img() {
         --entrypoint qemu-img \
         -v "${OUTPUT_DIR}:/output:z" \
         "${QEMU_IMG_IMAGE}" "$@"
+}
+
+# update_overlay <image> <name>: update the disk in image/<name>.qcow2. The kernel
+# sees it as a block device, and QEMU only stores what gets written, next to the
+# unchanged disk that is the backing file.
+update_overlay() {
+    local container="qcow2-overlay-${OS_ID}" device=""
+    sudo modprobe nbd
+    for device in /sys/block/nbd*; do
+        [[ -e "${device}/pid" ]] || break
+    done
+    device="/dev/${device##*/}"
+    # Without --verbose, qemu-nbd moves to the background and the container ends.
+    sudo podman run --rm -d --name "${container}" \
+        --privileged \
+        --security-opt label=type:unconfined_t \
+        --entrypoint qemu-nbd \
+        -v /dev:/dev \
+        -v "${OUTPUT_DIR}:/output" \
+        "${QEMU_IMG_IMAGE}" \
+        --verbose --connect="${device}" --cache=unsafe --discard=unmap --format=qcow2 "/output/image/$2.qcow2" > /dev/null
+    until [[ "$(cat "/sys/block/${device##*/}/size")" != 0 ]]; do
+        if ! sudo podman container exists "${container}"; then
+            echo "qemu-nbd did not start" >&2
+            return 1
+        fi
+        sleep 0.1
+    done
+    local result=0
+    write_disk update "$1" "${device}" || result=$?
+    sudo blockdev --flushbufs "${device}" || result=$?
+    # The server ends after the last block is in the file.
+    sudo podman exec "${container}" qemu-nbd --disconnect "${device}" > /dev/null || result=$?
+    sudo podman wait --ignore "${container}" > /dev/null
+    return "${result}"
 }
 
 # Compressing with zstd is much faster than with zlib and gives the same size.
@@ -202,12 +237,10 @@ convert_disk() {
 
 if [ "${1:-}" = "--prepare" ]; then
     echo -e "\033[32mInstalling ${PREBASE_IMAGE} ahead of the flightctl RPMs\033[m"
-    rm -f "${OUTPUT_DIR}/image/disk.raw"
-    write_disk install "${PREBASE_IMAGE}" prebase
-    # The update changes this copy, and is then compared with the original. It
-    # starts when the copy appears.
-    cp --reflink=auto --sparse=always "${OUTPUT_DIR}/image/prebase.raw" "${OUTPUT_DIR}/image/copy.raw"
-    mv "${OUTPUT_DIR}/image/copy.raw" "${OUTPUT_DIR}/image/disk.raw"
+    sudo rm -f "${OUTPUT_DIR}/image/overlay.qcow2"
+    write_disk install "${PREBASE_IMAGE}" /output/image/prebase.raw
+    # The update starts when this appears, and writes to it.
+    qemu_img create -q -f qcow2 -b /output/image/prebase.raw -F raw /output/image/overlay.qcow2
     printf '%(%T)T compressing the prepared disk\n' -1
     convert_disk prebase
     mkdir -p "$(dirname "${PREBASE_QCOW2}")"
@@ -220,30 +253,28 @@ echo -e "\033[32mProducing qcow2 image for ${BASE_IMAGE}, writing to ${OUTPUT_DI
 
 if [[ "${E2E_SPLIT_ARTIFACTS:-false}" == "true" ]]; then
     background="${ROOT_DIR}/test/scripts/background_step.sh"
-    until [[ -f "${OUTPUT_DIR}/image/disk.raw" ]] || "${background}" finished agent-prebase-disk; do
+    until [[ -f "${OUTPUT_DIR}/image/overlay.qcow2" ]] || "${background}" finished agent-prebase-disk; do
         sleep 1
     done
-    if [[ ! -f "${OUTPUT_DIR}/image/disk.raw" ]]; then
+    if [[ ! -f "${OUTPUT_DIR}/image/overlay.qcow2" ]]; then
         echo "There is no prepared disk to update" >&2
         exit 1
     fi
     printf '%(%T)T updating the prepared disk\n' -1
-    write_disk update "${BASE_IMAGE}" disk
-    printf '%(%T)T comparing it with the prepared disk\n' -1
-    # An empty overlay on the new disk, moved to the old one: this stores the
-    # blocks that differ.
+    update_overlay "${BASE_IMAGE}" overlay
+    printf '%(%T)T compressing the difference\n' -1
     sudo rm -f "${OUTPUT_DIR}/qcow2/disk.qcow2"
-    qemu_img create -q -f qcow2 -o "${compression}" -b /output/image/disk.raw -F raw /output/qcow2/disk.qcow2
-    qemu_img rebase -c -t unsafe -T unsafe -f qcow2 -b /output/image/prebase.raw -F raw /output/qcow2/disk.qcow2
+    qemu_img convert -t unsafe -T unsafe -f qcow2 -O qcow2 -c -o "${compression}" -W -m 16 \
+        -B /output/image/prebase.raw -F raw /output/image/overlay.qcow2 /output/qcow2/disk.qcow2
     # The disk of --prepare is still in use until it is compressed.
     "${background}" wait agent-prebase-disk > /dev/null
     qemu_img rebase -u -f qcow2 -b "$(basename "${PREBASE_QCOW2}")" -F qcow2 /output/qcow2/disk.qcow2
     printf '%(%T)T done\n' -1
 else
-    write_disk install "${BASE_IMAGE}" disk
+    write_disk install "${BASE_IMAGE}" /output/image/disk.raw
     convert_disk disk
 fi
-sudo rm -f "${OUTPUT_DIR}/image/disk.raw" "${OUTPUT_DIR}/image/prebase.raw"
+sudo rm -f "${OUTPUT_DIR}"/image/{disk.raw,prebase.raw,overlay.qcow2}
 sudo chown -R "${USER}:$(id -gn "${USER}")" "${OUTPUT_DIR}"
 
 echo -e "\033[32mqcow2 image created at ${OUTPUT_DIR}/qcow2/disk.qcow2\033[m"
