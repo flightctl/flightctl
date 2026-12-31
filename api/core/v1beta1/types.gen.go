@@ -568,6 +568,15 @@ const (
 	OsModePackage OsModeType = "package"
 )
 
+// Defines values for ParentConnectionState.
+const (
+	ParentConnectionStateConnected     ParentConnectionState = "Connected"
+	ParentConnectionStateDisconnected  ParentConnectionState = "Disconnected"
+	ParentConnectionStateNotConfigured ParentConnectionState = "NotConfigured"
+	ParentConnectionStatePending       ParentConnectionState = "Pending"
+	ParentConnectionStateRejected      ParentConnectionState = "Rejected"
+)
+
 // Defines values for PatchRequestOp.
 const (
 	Add     PatchRequestOp = "add"
@@ -3988,6 +3997,84 @@ type OrganizationSpec struct {
 
 // OsModeType OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
 type OsModeType string
+
+// ParentConnection The child instance's connection state to its parent.
+type ParentConnection struct {
+	// CertificateExpirationTime When the child instance's certificate expires.
+	CertificateExpirationTime *time.Time `json:"certificateExpirationTime,omitempty"`
+
+	// DisplayName The display name configured for the child instance.
+	DisplayName *string `json:"displayName,omitempty"`
+
+	// InstanceId The child instance's unique identity.
+	InstanceId *string `json:"instanceId,omitempty"`
+
+	// LastError The last error recorded by the child reporter.
+	LastError *ParentConnectionError `json:"lastError,omitempty"`
+
+	// LastReportTime When the parent last acknowledged a report.
+	LastReportTime *time.Time `json:"lastReportTime,omitempty"`
+
+	// Organizations The organizations proposed by the child and their acceptance status.
+	Organizations []ParentConnectionOrganization `json:"organizations"`
+
+	// ParentUrl The parent address configured for the child instance.
+	ParentUrl *string `json:"parentUrl,omitempty"`
+
+	// RefusedItemCount The total number of items refused by the parent.
+	RefusedItemCount int32 `json:"refusedItemCount"`
+
+	// RefusedItems The items refused by the parent during reporting.
+	RefusedItems []ParentConnectionRefusedItem `json:"refusedItems"`
+
+	// State The child instance's connection state to its parent.
+	State ParentConnectionState `json:"state"`
+}
+
+// ParentConnectionError The last error recorded by the child reporter.
+type ParentConnectionError struct {
+	// Message A human-readable error message.
+	Message string `json:"message"`
+
+	// Reason A machine-readable error reason.
+	Reason string `json:"reason"`
+
+	// Time When the error occurred.
+	Time time.Time `json:"time"`
+}
+
+// ParentConnectionOrganization An organization proposed by the child and its acceptance status on the parent.
+type ParentConnectionOrganization struct {
+	// DisplayName The organization display name.
+	DisplayName string `json:"displayName"`
+
+	// Id The organization ID.
+	Id string `json:"id"`
+
+	// Status Whether the parent accepts the organization (Reported or NotAccepted).
+	Status string `json:"status"`
+}
+
+// ParentConnectionRefusedItem A device refused by the parent during reporting.
+type ParentConnectionRefusedItem struct {
+	// Fingerprint The fingerprint of the refused device.
+	Fingerprint string `json:"fingerprint"`
+
+	// Name The name of the refused device.
+	Name string `json:"name"`
+
+	// NextTryTime When the child may retry the refused device.
+	NextTryTime *time.Time `json:"nextTryTime,omitempty"`
+
+	// Organization The organization of the refused device.
+	Organization string `json:"organization"`
+
+	// Reason Why the parent refused the device.
+	Reason string `json:"reason"`
+}
+
+// ParentConnectionState The child instance's connection state to its parent.
+type ParentConnectionState string
 
 // PatchRequest defines model for PatchRequest.
 type PatchRequest = []struct {

@@ -271,6 +271,7 @@ func (o *GetOptions) Validate(args []string) error {
 		func() error { return o.validateVulnerabilityFlags(kind) },
 		func() error { return o.validateCveId(kind, names) },
 		func() error { return o.validateLabelSyncMapping(kind, names) },
+		func() error { return o.validateParentConnection(kind, names) },
 	}
 
 	for _, v := range validators {
@@ -369,6 +370,19 @@ func (o *GetOptions) validateSingleResourceRestrictions(kind ResourceKind, names
 	default:
 		return nil
 	}
+}
+
+func (o *GetOptions) validateParentConnection(kind ResourceKind, names []string) error {
+	if kind != ParentConnectionKind {
+		return nil
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("parentconnection does not accept resource names")
+	}
+	if o.LabelSelector != "" || o.FieldSelector != "" {
+		return fmt.Errorf("parentconnection does not support label or field selectors")
+	}
+	return nil
 }
 
 // validateLimit checks limit-related constraints.
@@ -712,6 +726,18 @@ func (o *GetOptions) handleList(
 	kind ResourceKind,
 	fetcher ListFetcher,
 ) error {
+	// Singleton resources have no list metadata to drive batching.
+	if kind == ParentConnectionKind {
+		if o.Output == string(display.NameFormat) {
+			return fmt.Errorf("parentconnection does not support '-o name'; use '-o json', '-o yaml', or '-o wide'")
+		}
+		response, err := fetcher()
+		if err != nil {
+			return err
+		}
+		return o.displayResponse(formatter, response, kind, "")
+	}
+
 	// Device summary requires special handling after batching
 	var postBatchFn func() error
 	if o.Summary && kind == DeviceKind {
@@ -835,6 +861,8 @@ func (o *GetOptions) getResourceList(ctx context.Context, c *client.Client, kind
 			FieldSelector: util.ToPtrWithNilDefault(o.FieldSelector),
 		}
 		return c.ListOrganizationsWithResponse(ctx, &params)
+	case ParentConnectionKind:
+		return c.GetParentConnectionWithResponse(ctx)
 	case TemplateVersionKind:
 		params := api.ListTemplateVersionsParams{
 			LabelSelector: util.ToPtrWithNilDefault(o.LabelSelector),

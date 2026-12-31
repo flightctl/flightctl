@@ -259,7 +259,7 @@ func devicePeerContext(t *testing.T) (context.Context, *cacfg.Config) {
 // the query binding and the JSONL framing under test are the shipped ones.
 func newLogRouter(service devicelogsservice.Service) http.Handler {
 	handler := transportv1beta1.NewTransportHandler(
-		nil, nil, nil, service, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, service, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		convertv1beta1.NewConverter(), nil, nil, nil, nil,
 	)
 	wrapper := server.ServerInterfaceWrapper{

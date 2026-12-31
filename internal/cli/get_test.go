@@ -464,6 +464,61 @@ func TestParseAndValidateKindNameFromArgs(t *testing.T) {
 	}
 }
 
+func TestParentConnectionKind(t *testing.T) {
+	for _, input := range []string{"parentconnection", "parentconnections", "pc"} {
+		kind, err := ResourceKindFromString(input)
+		require.NoError(t, err)
+		require.Equal(t, ParentConnectionKind, kind)
+	}
+	require.Equal(t, "parentconnections", ParentConnectionKind.ToPlural())
+}
+
+func TestGetParentConnectionList(t *testing.T) {
+	payload := api.ParentConnection{
+		State:         api.ParentConnectionStateConnected,
+		InstanceId:    lo.ToPtr("instance-1"),
+		DisplayName:   lo.ToPtr("child"),
+		ParentUrl:     lo.ToPtr("https://parent:7445"),
+		Organizations: []api.ParentConnectionOrganization{{Id: "org-a", DisplayName: "Org A", Status: "Reported"}},
+		RefusedItems:  []api.ParentConnectionRefusedItem{},
+	}
+	c, recorder := newRecordingClient(t, http.StatusOK, payload)
+	opts := DefaultGetOptions()
+	ctx := context.Background()
+
+	var listErr error
+	output := captureStdout(t, func() {
+		listErr = opts.handleList(ctx, display.NewFormatter(""), ParentConnectionKind, func() (interface{}, error) {
+			response, err := opts.getResourceList(ctx, c, ParentConnectionKind)
+			if err != nil {
+				return nil, err
+			}
+			if err := validateResponse(response); err != nil {
+				return nil, err
+			}
+			return response, nil
+		})
+	})
+
+	require.NoError(t, listErr)
+	require.Len(t, recorder.requests, 1)
+	require.Equal(t, http.MethodGet, recorder.requests[0].Method)
+	require.Equal(t, "/parentconnection", recorder.requests[0].URL.Path)
+	require.Contains(t, output, "Connected")
+	require.Contains(t, output, "Org A")
+}
+
+func TestGetParentConnectionNameOutput(t *testing.T) {
+	opts := DefaultGetOptions()
+	opts.Output = string(display.NameFormat)
+
+	err := opts.handleList(context.Background(), display.NewFormatter(display.NameFormat), ParentConnectionKind, func() (interface{}, error) {
+		t.Fatal("fetcher should not be called for unsupported name output")
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "parentconnection does not support '-o name'")
+}
+
 func TestGetOptionsValidation(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -499,6 +554,27 @@ func TestGetOptionsValidation(t *testing.T) {
 			args:        []string{"devices"},
 			options:     &GetOptions{LabelSelector: "app=test"},
 			expectError: false,
+		},
+		{
+			name:          "parentconnection_with_resource_name",
+			args:          []string{"parentconnection", "child"},
+			options:       &GetOptions{},
+			expectError:   true,
+			errorContains: "parentconnection does not accept resource names",
+		},
+		{
+			name:          "parentconnection_with_label_selector",
+			args:          []string{"parentconnection"},
+			options:       &GetOptions{LabelSelector: "app=test"},
+			expectError:   true,
+			errorContains: "parentconnection does not support label or field selectors",
+		},
+		{
+			name:          "parentconnection_with_field_selector",
+			args:          []string{"parentconnection"},
+			options:       &GetOptions{FieldSelector: "metadata.name=child"},
+			expectError:   true,
+			errorContains: "parentconnection does not support label or field selectors",
 		},
 
 		// Summary validation tests

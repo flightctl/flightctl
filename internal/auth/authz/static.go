@@ -53,6 +53,7 @@ var resourcePermissions = map[string]map[string][]string{
 		"fleets/applications/lifecycle":    {"update"},      // stop/start an application across a fleet
 		"devices/enrollmenthooks/override": {"update"},      // ManualOverride a failed enrollment hook
 		"devices/logs":                     {"get"},         // Structured log retrieval, independent of console access
+		"parentconnection":                 {},              // Explicitly denied - connection state is administrator-only
 		"*":                                {"get", "list"}, // Default read access for other resources
 	},
 	v1beta1.RoleViewer: {
@@ -62,6 +63,7 @@ var resourcePermissions = map[string]map[string][]string{
 		"devices/applications/console":     {},              // Explicitly denied - console access requires operator or admin role
 		"imageexports/download":            {},              // Explicitly denied - empty list overrides wildcard
 		"devices/enrollmenthooks/override": {},              // Explicitly denied - ManualOverride requires operator or admin role
+		"parentconnection":                 {},              // Explicitly denied - connection state is administrator-only
 	},
 	v1beta1.RoleInstaller: {
 		"enrollmentrequests":          {"get", "list"},

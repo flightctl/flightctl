@@ -42,6 +42,7 @@ const (
 	API_RESOURCE_LABELS = "labels"
 	API_RESOURCE_LABELSYNCMAPPINGS = "labelsyncmappings"
 	API_RESOURCE_ORGANIZATIONS = "organizations"
+	API_RESOURCE_PARENTCONNECTION = "parentconnection"
 	API_RESOURCE_REPOSITORIES = "repositories"
 	API_RESOURCE_REPOSITORIES_CHECK_OCI_IMAGE = "repositories/check-oci-image"
 	API_RESOURCE_REPOSITORIES_CHECK_OCI_TAG = "repositories/check-oci-tag"
@@ -891,6 +892,14 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 		OperationID: "listOrganizations",
 		Resource:    "organizations",
 		Action:      "list",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"GET:/parentconnection": {
+		OperationID: "getParentConnection",
+		Resource:    "parentconnection",
+		Action:      "get",
 		Versions: []apimetadata.EndpointMetadataVersion{
 			{Version: "v1beta1", DeprecatedAt: nil},
 		},
