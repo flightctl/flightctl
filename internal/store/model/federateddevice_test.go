@@ -115,6 +115,201 @@ func TestFederatedDeviceValidateNil(t *testing.T) {
 	require.ErrorContains(t, device.Validate(), "must not be nil")
 }
 
+func TestFederatedDeviceRejectsCredentialMaterial(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*FederatedDevice)
+		want   string
+	}{
+		{
+			name: "When the fleet reference contains a password it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.FleetRef = rawJSON(`{"name":"fleet-1","templateVersion":"1","sourceInstance":"child-1","password":"secret-value"}`)
+			},
+			want: "forbidden field",
+		},
+		{
+			name: "When a catalog record contains a token it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.CatalogRefs = rawJSON(`[{"catalog":"default","item":"rhel-9-bootc","token":"secret-value"}]`)
+			},
+			want: "forbidden field",
+		},
+		{
+			name: "When a repository record contains a password it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.RepositoryRefs = rawJSON(`[{"name":"app-config","type":"git","displayUrl":"https://git.example.com/org/repo.git","password":"secret-value"}]`)
+			},
+			want: "forbidden field",
+		},
+		{
+			name: "When a repository display URL contains userinfo it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.RepositoryRefs = rawJSON(`[{"name":"app-config","type":"git","displayUrl":"https://user:secret-value@git.example.com/org/repo.git"}]`)
+			},
+			want: "unsanitized URL",
+		},
+		{
+			name: "When a repository display URL contains a token query parameter it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.RepositoryRefs = rawJSON(`[{"name":"app-config","type":"git","displayUrl":"https://git.example.com/org/repo.git?access_token=secret-value"}]`)
+			},
+			want: "unsanitized URL",
+		},
+		{
+			name: "When a catalog record embeds a TLS key it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.CatalogRefs = rawJSON(`[{"catalog":"default","item":"rhel-9-bootc","tls.key":"secret-value"}]`)
+			},
+			want: "forbidden field",
+		},
+		{
+			name: "When a catalog record contains rendered configuration it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.CatalogRefs = rawJSON(`[{"catalog":"default","item":"rhel-9-bootc","renderedConfig":"secret-value"}]`)
+			},
+			want: "forbidden field",
+		},
+		{
+			name: "When status contains a password it should reject the projection",
+			mutate: func(d *FederatedDevice) {
+				d.Status = rawJSON(`{"summary":{"status":"Online"},"password":"secret-value"}`)
+			},
+			want: "forbidden field",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			device := validFederatedDevice()
+			tt.mutate(device)
+			err := device.Validate()
+			require.ErrorContains(t, err, tt.want)
+			require.NotContains(t, err.Error(), "secret-value")
+		})
+	}
+}
+
+func TestFederatedDeviceAllowsUnknownNonSensitiveReferenceFields(t *testing.T) {
+	device := validFederatedDevice()
+	device.FleetRef = rawJSON(`{"name":"fleet-1","templateVersion":"1","sourceInstance":"child-1","futureDisplayHint":"future"}`)
+	device.CatalogRefs = rawJSON(`[{"catalog":"default","item":"rhel-9-bootc","futureDisplayHint":{"nested":"value"}}]`)
+	device.RepositoryRefs = rawJSON(`[{"name":"app-config","type":"git","displayUrl":"https://git.example.com/org/repo.git","futureDisplayHint":"future"}]`)
+	require.NoError(t, device.Validate())
+}
+
+func TestFederatedDeviceAllowsFreeFormSystemInfo(t *testing.T) {
+	device := validFederatedDevice()
+	device.Status = rawJSON(`{"summary":{"status":"Online"},"systemInfo":{"customInfo":{"token":"custom-value"}}}`)
+	require.NoError(t, device.Validate())
+}
+
+func TestSanitizeRepositoryURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantErr string
+	}{
+		{
+			name:  "When an HTTPS URL has a username and password it should remove userinfo",
+			input: "https://user:secret-value@git.example.com/org/repo.git",
+			want:  "https://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When an HTTPS URL uses a token as username it should remove userinfo",
+			input: "https://token-value@git.example.com/org/repo.git",
+			want:  "https://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When the URL has no credentials it should keep it unchanged",
+			input: "https://git.example.com/org/repo.git",
+			want:  "https://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When an SSH URL has a user it should remove it",
+			input: "ssh://git@git.example.com/org/repo.git",
+			want:  "ssh://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When an scp-like git URL has a user it should remove it",
+			input: "git@github.com:org/repo.git",
+			want:  "github.com:org/repo.git",
+		},
+		{
+			name:  "When the URL has credential query parameters it should remove them",
+			input: "https://user:secret-value@git.example.com/org/repo.git?access_token=secret-value",
+			want:  "https://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When the URL has a credential fragment it should remove it",
+			input: "https://git.example.com/org/repo.git#access_token=secret-value",
+			want:  "https://git.example.com/org/repo.git",
+		},
+		{
+			name:  "When the URL has benign query parameters and a fragment it should keep them",
+			input: "https://git.example.com/org/repo.git?version=1#readme",
+			want:  "https://git.example.com/org/repo.git?version=1#readme",
+		},
+		{
+			name:  "When the URL is empty it should return empty",
+			input: "",
+			want:  "",
+		},
+		{
+			name:    "When the URL has userinfo but no host it should refuse it",
+			input:   "https://user:secret-value@",
+			wantErr: "invalid repository URL",
+		},
+		{
+			name:    "When the URL is malformed it should refuse it",
+			input:   "://bad-url",
+			wantErr: "invalid repository URL",
+		},
+		{
+			name:    "When the URL has an invalid escape it should refuse it",
+			input:   "https://user:%zz@git.example.com/repo.git",
+			wantErr: "invalid repository URL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := SanitizeRepositoryURL(tt.input)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.NotContains(t, err.Error(), "secret-value")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			require.False(t, URLContainsCredentials(got))
+		})
+	}
+}
+
+func TestURLContainsCredentials(t *testing.T) {
+	tests := []struct {
+		url  string
+		want bool
+	}{
+		{url: "https://user:secret-value@git.example.com/org/repo.git", want: true},
+		{url: "https://token@git.example.com/org/repo.git", want: true},
+		{url: "git@github.com:org/repo.git", want: true},
+		{url: "https://git.example.com/org/repo.git?access_token=secret-value", want: true},
+		{url: "://bad-url", want: true},
+		{url: "https://git.example.com/org/repo.git", want: false},
+		{url: "https://git.example.com/org/repo.git?version=1", want: false},
+		{url: "github.com:org/repo.git", want: false},
+		{url: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			require.Equal(t, tt.want, URLContainsCredentials(tt.url))
+		})
+	}
+}
+
 func TestFederatedDeviceStatusValue(t *testing.T) {
 	device := validFederatedDevice()
 	status, err := device.StatusValue()

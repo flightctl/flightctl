@@ -15,6 +15,9 @@ import (
 type fakeStore struct {
 	dirty        []model.FederatedDeviceDirty
 	devices      map[string]*model.Device
+	fleets       map[string]*domain.Fleet
+	catalogItems map[string]*domain.CatalogItem
+	repositories map[string]*domain.Repository
 	locked       map[string]*model.FederatedDeviceDirty
 	deletedKeys  []string
 	missing      int64
@@ -65,6 +68,33 @@ func (f *fakeStore) GetDevice(_ context.Context, orgID uuid.UUID, name string) (
 		return nil, nil
 	}
 	copy := *device
+	return &copy, nil
+}
+
+func (f *fakeStore) GetFleet(_ context.Context, orgID uuid.UUID, name string) (*domain.Fleet, error) {
+	fleet, ok := f.fleets[dirtyKeyID(orgID, name)]
+	if !ok {
+		return nil, nil
+	}
+	copy := *fleet
+	return &copy, nil
+}
+
+func (f *fakeStore) GetCatalogItem(_ context.Context, orgID uuid.UUID, catalogName, itemName string) (*domain.CatalogItem, error) {
+	item, ok := f.catalogItems[dirtyKeyID(orgID, catalogName+"/"+itemName)]
+	if !ok {
+		return nil, nil
+	}
+	copy := *item
+	return &copy, nil
+}
+
+func (f *fakeStore) GetRepository(_ context.Context, orgID uuid.UUID, name string) (*domain.Repository, error) {
+	repo, ok := f.repositories[dirtyKeyID(orgID, name)]
+	if !ok {
+		return nil, nil
+	}
+	copy := *repo
 	return &copy, nil
 }
 

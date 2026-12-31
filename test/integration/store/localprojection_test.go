@@ -56,6 +56,7 @@ var _ = Describe("Local device projection", func() {
 
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
 		federatedStore = store.NewFederatedDeviceStore(db, log.WithField("pkg", "federated-device-store"))
+		ensureFederatedInventorySchema(ctx, db, cfg, log)
 		worker, err = localprojection.NewWorker(
 			localprojection.NewStore(db),
 			federatedStore,

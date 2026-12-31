@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instance/projection"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
@@ -25,13 +26,18 @@ const (
 	DefaultReconciliationInterval = time.Hour
 )
 
-// StoreAPI is the local projection worker's key and device access.
+// StoreAPI is the local projection worker's key, device, and source-instance
+// reference access. The reference methods must only resolve objects of this
+// instance; they never resolve against another instance's objects.
 type StoreAPI interface {
 	WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 	ListDirty(ctx context.Context, limit int) ([]model.FederatedDeviceDirty, error)
 	LockDirty(ctx context.Context, orgID uuid.UUID, fingerprint string) (*model.FederatedDeviceDirty, error)
 	DeleteDirty(ctx context.Context, orgID uuid.UUID, fingerprint string) error
 	GetDevice(ctx context.Context, orgID uuid.UUID, name string) (*model.Device, error)
+	GetFleet(ctx context.Context, orgID uuid.UUID, name string) (*domain.Fleet, error)
+	GetCatalogItem(ctx context.Context, orgID uuid.UUID, catalogName, itemName string) (*domain.CatalogItem, error)
+	GetRepository(ctx context.Context, orgID uuid.UUID, name string) (*domain.Repository, error)
 	ReconcileLocalKeys(ctx context.Context) (missing int64, orphaned int64, err error)
 }
 
@@ -188,11 +194,11 @@ func (w *Worker) projectKey(ctx context.Context, key model.FederatedDeviceDirty)
 			return w.store.DeleteDirty(txCtx, current.OrgID, current.Fingerprint)
 		}
 
-		projected, err := w.builder.BuildDevice(device, projection.Source{
+		projected, err := w.builder.BuildDeviceWithReferences(txCtx, device, projection.Source{
 			Instance:     w.sourceInstance,
 			Organization: current.OrgID.String(),
 			IsLocal:      true,
-		})
+		}, w.store)
 		if err != nil {
 			return err
 		}
