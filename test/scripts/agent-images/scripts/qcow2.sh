@@ -6,8 +6,9 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 BIB_IMAGE="ghcr.io/osbuild/bootc-image-builder:v93.0.0"
 
 # Only fetch the image builder, for callers that can do so ahead of the build.
+# It comes from the test image mirror when it is in images.lock.
 if [ "${1:-}" = "--pull" ]; then
-    sudo podman pull "${BIB_IMAGE}"
+    sudo -E "${ROOT_DIR}/test/scripts/test_images.sh" pull podman "${BIB_IMAGE}"
     exit 0
 fi
 
@@ -42,25 +43,15 @@ if [ "${QCOW2_COMPRESSION_TYPE:-zstd}" = "zstd" ]; then
     BIB_TYPE=raw
 fi
 
-# The builder installs the image to a disk image in its store, converts that to
-# qcow2 there and flushes in between. With enough memory, BIB_STORE_TMPFS_SIZE
-# (for example "10g") avoids the disk for all of it.
-if [ -n "${BIB_STORE_TMPFS_SIZE:-}" ]; then
-    BIB_STORE_ARGS=(--tmpfs "/store:rw,exec,suid,dev,size=${BIB_STORE_TMPFS_SIZE}")
-else
-    BIB_STORE_ARGS=()
-fi
-
 sudo podman run --rm \
                 -it \
                 --privileged \
-                --pull=newer \
+                --pull=missing \
                 --security-opt label=type:unconfined_t \
                 -v "${OUTPUT_DIR}":/output \
                 -v "${ROOT_DIR}"/dnf-cache:/var/cache/dnf:Z \
                 -v "${ROOT_DIR}"/osbuild-cache:/var/cache/osbuild:Z \
                 -v /var/lib/containers/storage:/var/lib/containers/storage \
-                "${BIB_STORE_ARGS[@]}" \
                 "${BIB_IMAGE}" \
                 build \
                 --type "${BIB_TYPE}" \

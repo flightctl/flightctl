@@ -85,9 +85,10 @@ jobs:
           echo "${CRUN_SHA256}  ${RUNNER_TEMP}/crun" | sha256sum -c -
           sudo install -m 0755 "${RUNNER_TEMP}/crun" /usr/bin/crun
 
-      # Fetch the base images that several Containerfiles share while the cache
-      # is restored, so that the first builds neither wait for them nor each pull
-      # their own copy.
+      # Fetch the base images of the Containerfiles while the cache is restored, so
+      # that the first builds neither wait for them nor each pull their own copy.
+      # They come from the test image mirror when they are in images.lock, and
+      # from their registry otherwise.
       - name: Start pulling base images
         env:
           OS: el9
@@ -95,10 +96,10 @@ jobs:
           set -euo pipefail
           mapfile -t base_images < <(
             sed -nE 's/^FROM[[:space:]]+([^[:space:]]+\/[^[:space:]]+).*/\1/p' packaging/images/"${OS}"/Containerfile.* |
-              sort | uniq -d
+              sort -u
           )
           printf 'Pulling %s\n' "${base_images[@]}"
-          nohup podman pull "${base_images[@]}" > "${RUNNER_TEMP}/base-images.log" 2>&1 < /dev/null &
+          nohup test/scripts/test_images.sh pull podman "${base_images[@]}" > "${RUNNER_TEMP}/base-images.log" 2>&1 < /dev/null &
           echo "BASE_IMAGES_PID=$!" >> "$GITHUB_ENV"
 
       # Only has the compiled Go packages that this part uses. The key changes

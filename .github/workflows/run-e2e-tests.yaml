@@ -108,6 +108,15 @@ jobs:
       - name: Relax disk writes
         run: test/scripts/relax_disk_writes.sh
 
+      # Every shard starts with the builds, and each downloads hundreds of MB.
+      # Without a spread, a run whose runners all become ready at once downloads
+      # all of it in one burst and the artifact service slows down for everyone.
+      # The builds take minutes, so this delay is hidden behind them.
+      - name: Stagger artifact downloads
+        env:
+          GINKGO_NODE: ${{ matrix.ginkgo_node }}
+        run: sleep "$(( (GINKGO_NODE - 1) * 5 ))"
+
       # The parent workflow starts the shards together with the builds, so that
       # booting a runner and its setup overlap with them. The artifacts are
       # downloaded in the background, each as soon as its job uploads it.

@@ -113,8 +113,6 @@ jobs:
           TAG: ${{ inputs.tag }}
           AGENT_IMAGE_OUTPUT: bundle
           AGENT_OS_ID: ${{ inputs.os_id }}
-          # The runner has 16 GB of memory and the build uses about half of it.
-          BIB_STORE_TMPFS_SIZE: 10g
           # Populate the registry layer cache on main so PR builds can reuse
           # base/variant layers. PRs (and forks without credentials) only read it.
           CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}

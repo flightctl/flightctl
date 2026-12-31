@@ -66,6 +66,11 @@ func TestUsedImagesAreLocked(t *testing.T) {
 			files: []string{"deploy/helm/flightctl/values.yaml", "packaging/images/*/local-images.yaml"},
 			find:  yamlImages,
 		},
+		{
+			name:  "When an image build uses a public image it should be locked",
+			files: []string{"packaging/images/*/Containerfile.*", "test/scripts/agent-images/scripts/qcow2.sh"},
+			find:  imageReferences,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
