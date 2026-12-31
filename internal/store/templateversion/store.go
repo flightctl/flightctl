@@ -90,12 +90,8 @@ func (s *TemplateVersionStore) Create(ctx context.Context, orgId uuid.UUID, reso
 }
 
 func (s *TemplateVersionStore) Get(ctx context.Context, orgId uuid.UUID, fleet string, name string) (*domain.TemplateVersion, error) {
-	templateVersion := model.TemplateVersion{
-		OrgID:     orgId,
-		FleetName: fleet,
-		Name:      name,
-	}
-	result := s.getDB(ctx).Take(&templateVersion)
+	var templateVersion model.TemplateVersion
+	result := s.getDB(ctx).Where("org_id = ? AND fleet_name = ? AND name = ?", orgId, fleet, name).Take(&templateVersion)
 	if result.Error != nil {
 		return nil, store.ErrorFromGormError(result.Error)
 	}
@@ -118,7 +114,11 @@ func (s *TemplateVersionStore) GetLatest(ctx context.Context, orgId uuid.UUID, f
 }
 
 func (s *TemplateVersionStore) Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.TemplateVersion{OrgID: orgId, Name: name, FleetName: fleet})
+	result := store.DB(ctx, s.dbHandler).Unscoped().Where("org_id = ? AND fleet_name = ? AND name = ? AND spec IS NOT NULL", orgId, fleet, name).Delete(&model.TemplateVersion{})
+	if result.Error != nil {
+		return false, store.ErrorFromGormError(result.Error)
+	}
+	return result.RowsAffected != 0, nil
 }
 
 func (s *TemplateVersionStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.TemplateVersion, valid *bool) error {
@@ -129,12 +129,6 @@ func (s *TemplateVersionStore) UpdateStatus(ctx context.Context, orgId uuid.UUID
 		return flterrors.ErrResourceNameIsNil
 	}
 	_, ownerName, _ := util.GetResourceOwner(resource.Metadata.Owner)
-	templateVersion := model.TemplateVersion{
-		OrgID:     orgId,
-		FleetName: ownerName,
-		Name:      *resource.Metadata.Name,
-	}
-
 	updates := map[string]interface{}{
 		"status":           model.MakeJSONField(resource.Status),
 		"resource_version": gorm.Expr("resource_version +1"),
@@ -143,7 +137,9 @@ func (s *TemplateVersionStore) UpdateStatus(ctx context.Context, orgId uuid.UUID
 		updates["valid"] = valid
 	}
 
-	result := s.getDB(ctx).Model(&templateVersion).Updates(updates)
+	result := s.getDB(ctx).Model(&model.TemplateVersion{}).
+		Where("org_id = ? AND fleet_name = ? AND name = ?", orgId, ownerName, *resource.Metadata.Name).
+		Updates(updates)
 	if result.Error != nil {
 		return store.ErrorFromGormError(result.Error)
 	}

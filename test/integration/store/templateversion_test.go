@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -181,6 +182,21 @@ var _ = Describe("TemplateVersion", func() {
 			_, err = tvStore.Get(ctx, orgId, "myfleet", "1.0.1")
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(Equal(flterrors.ErrResourceNotFound))
+		})
+
+		It("When the transaction of the caller is rolled back it should keep the templateVersion", func() {
+			testutil.CreateTestFleet(ctx, fleetStore, orgId, "myfleet", nil, nil)
+			Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, "myfleet", "1.0.1", nil)).To(Succeed())
+			rollback := errors.New("rollback")
+			err := store.WithTransaction(ctx, db, func(txCtx context.Context) error {
+				deleted, err := tvStore.Delete(txCtx, orgId, "myfleet", "1.0.1")
+				Expect(err).ToNot(HaveOccurred())
+				Expect(deleted).To(BeTrue())
+				return rollback
+			})
+			Expect(err).To(MatchError(rollback))
+			_, err = tvStore.Get(ctx, orgId, "myfleet", "1.0.1")
+			Expect(err).ToNot(HaveOccurred())
 		})
 
 		It("Delete templateVersion success when not found", func() {

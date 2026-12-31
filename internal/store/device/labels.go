@@ -279,8 +279,8 @@ func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, resourceVersi
 		mergeInternalServiceConditions(device, serviceConditionsData(stored.ServiceConditions))
 		updates["service_conditions"] = device.ServiceConditions
 	}
-	write := tx.Model(&model.Device{Resource: model.Resource{OrgID: orgID, Name: name}}).
-		Where("resource_version = ?", resourceVersion).
+	write := tx.Model(&model.Device{}).
+		Where("org_id = ? AND name = ? AND resource_version = ?", orgID, name, resourceVersion).
 		Updates(updates)
 	if write.Error != nil {
 		return store.ErrorFromGormError(write.Error)

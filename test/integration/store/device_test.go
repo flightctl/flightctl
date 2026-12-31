@@ -250,7 +250,7 @@ var _ = Describe("DeviceStore create", func() {
 			device.OrgID = orgId
 			device.ResourceVersion = lo.ToPtr(int64(5))
 			Expect(err).ToNot(HaveOccurred())
-			result := db.WithContext(ctx).Updates(device)
+			result := db.WithContext(ctx).Where("org_id = ? AND name = ?", orgId, device.Name).Updates(device)
 			Expect(result.Error).ToNot(HaveOccurred())
 		}
 		devStore.SetIntegrationTestCreateOrUpdateCallback(race)

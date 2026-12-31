@@ -186,7 +186,7 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 			return nil
 		}
 		var err error
-		deleted, err = s.genericStore.Delete(txCtx, request)
+		deleted, err = s.genericStore.Delete(txCtx, orgId, name)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return deleted, err

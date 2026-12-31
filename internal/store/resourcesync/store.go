@@ -121,15 +121,15 @@ func (s *ResourceSyncStore) WithTransaction(ctx context.Context, fn func(ctx con
 }
 
 func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	existingRecord := model.ResourceSync{Resource: model.Resource{OrgID: orgId, Name: name}}
+	var existingRecord model.ResourceSync
 	// Join caller TX when present so service-owned cascades stay atomic.
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
-		result := tx.Take(&existingRecord)
+		result := tx.Where("org_id = ? AND name = ?", orgId, name).Take(&existingRecord)
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
 
-		result = tx.Unscoped().Delete(&existingRecord)
+		result = tx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.ResourceSync{})
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
