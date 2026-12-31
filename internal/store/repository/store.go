@@ -170,10 +170,8 @@ func (s *RepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name stri
 }
 
 func (s *RepositoryStore) GetInternal(ctx context.Context, orgId uuid.UUID, name string) (*model.Repository, error) {
-	repository := model.Repository{
-		Resource: model.Resource{OrgID: orgId, Name: name},
-	}
-	result := s.getDB(ctx).Where("spec IS NOT NULL").Take(&repository)
+	var repository model.Repository
+	result := s.getDB(ctx).Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Take(&repository)
 	if result.Error != nil {
 		return nil, store.ErrorFromGormError(result.Error)
 	}

@@ -139,7 +139,7 @@ func (s *AuthProviderStore) getDB(ctx context.Context) *gorm.DB {
 }
 
 func (s *AuthProviderStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.AuthProvider{Resource: model.Resource{OrgID: orgId, Name: name}})
+	return s.genericStore.Delete(ctx, orgId, name)
 }
 
 func (s *AuthProviderStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.AuthProvider) (*domain.AuthProvider, *domain.AuthProvider, error) {

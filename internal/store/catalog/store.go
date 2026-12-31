@@ -138,10 +138,10 @@ func (s *CatalogStore) List(ctx context.Context, orgId uuid.UUID, listParams sto
 }
 
 func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	existingRecord := model.Catalog{Resource: model.Resource{OrgID: orgId, Name: name}}
+	var existingRecord model.Catalog
 	// Join caller TX when present so multi-store cascades stay atomic.
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
-		result := tx.Take(&existingRecord)
+		result := tx.Where("org_id = ? AND name = ?", orgId, name).Take(&existingRecord)
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -155,7 +155,7 @@ func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string)
 			return flterrors.ErrResourceNotEmpty
 		}
 
-		result = tx.Unscoped().Delete(&existingRecord)
+		result = tx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.Catalog{})
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -433,7 +433,7 @@ func (s *CatalogStore) UpdateItem(ctx context.Context, orgId uuid.UUID, catalogN
 	if modelItem.Owner != nil {
 		updates["owner"] = modelItem.Owner
 	}
-	if err := db.Model(&existingItem).Updates(updates).Error; err != nil {
+	if err := db.Model(&existingItem).Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, existingItem.AppName).Updates(updates).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 
@@ -496,10 +496,7 @@ func (s *CatalogStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.U
 	if tx != nil {
 		db = tx
 	}
-	catalogCondition := model.Catalog{
-		Resource: model.Resource{OrgID: orgId, Owner: &owner},
-	}
-	result := db.Model(catalogCondition).Where("org_id = ? AND owner = ?", orgId, owner).Updates(map[string]interface{}{
+	result := db.Model(&model.Catalog{}).Where("org_id = ? AND owner = ?", orgId, owner).Updates(map[string]interface{}{
 		"owner":            nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})

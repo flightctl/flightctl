@@ -161,6 +161,11 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
+	if err := RegisterExplicitKeyGuard(newDB); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("failed to register explicit key guard: %w", err)
+	}
+
 	if !opts.withoutMetricsServer {
 		// TODO: Make exposing DB metrics optional
 		err = newDB.Use(prometheus.New(prometheus.Config{

@@ -45,12 +45,6 @@ type GenericStore[P extInt[M], M any, A any, AL any] struct {
 	IntegrationTestCreateOrUpdateCallback IntegrationTestCallback
 }
 
-type Resource struct {
-	Table string
-	OrgID string
-	Name  string
-}
-
 func NewGenericStore[P extInt[M], M any, A any, AL any](
 	db *gorm.DB,
 	log logrus.FieldLogger,
@@ -402,58 +396,13 @@ func (s *GenericStore[P, M, A, AL]) Get(ctx context.Context, orgId uuid.UUID, na
 	return apiResource, err
 }
 
-func (s *GenericStore[P, M, A, AL]) Delete(ctx context.Context, resource M, associatedResources ...Resource) (bool, error) {
-	var deleted bool
-	var err error
-
-	if len(associatedResources) == 0 {
-		deleted, err = s.delete(ctx, resource)
-	} else {
-		deleted, err = s.deleteWithAssociated(ctx, resource, associatedResources...)
-	}
-	if err != nil {
-		return false, err
-	}
-
-	return deleted, nil
-}
-
-func (s *GenericStore[P, M, A, AL]) delete(ctx context.Context, resource M) (bool, error) {
-	result := s.getDB(ctx).Unscoped().Where("spec IS NOT NULL").Delete(&resource)
+func (s *GenericStore[P, M, A, AL]) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+	var resource M
+	result := s.getDB(ctx).Unscoped().Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Delete(&resource)
 	if result.Error != nil {
 		return false, ErrorFromGormError(result.Error)
 	}
-	if result.RowsAffected == 0 {
-		return false, nil
-	}
-
-	return true, nil
-}
-
-func (s *GenericStore[P, M, A, AL]) deleteWithAssociated(ctx context.Context, resource M, associatedResources ...Resource) (bool, error) {
-	deleted := false
-	err := s.getDB(ctx).Transaction(func(innerTx *gorm.DB) (err error) {
-		result := innerTx.Unscoped().Delete(&resource)
-		if result.Error != nil {
-			return ErrorFromGormError(result.Error)
-		}
-		if result.RowsAffected != 0 {
-			deleted = true
-		}
-
-		for _, associatedResource := range associatedResources {
-			if err := innerTx.Unscoped().
-				Table(associatedResource.Table).
-				Where("org_id = ? AND name = ? AND spec IS NOT NULL", associatedResource.OrgID, associatedResource.Name).
-				Delete(nil).Error; err != nil {
-				return ErrorFromGormError(err)
-			}
-		}
-
-		return nil
-	})
-
-	return deleted, err
+	return result.RowsAffected != 0, nil
 }
 
 func (s *GenericStore[P, M, A, AL]) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *A) (*A, error) {
