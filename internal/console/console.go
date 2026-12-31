@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -52,7 +53,7 @@ func NewConsoleSessionManager(deviceSvc deviceservice.Service, log logrus.FieldL
 	}
 }
 
-func (m *ConsoleSessionManager) modifyAnnotations(ctx context.Context, orgId uuid.UUID, deviceName string, updater func(value string) (string, error)) domain.Status {
+func (m *ConsoleSessionManager) modifyAnnotations(ctx context.Context, orgId uuid.UUID, deviceName string, enforceGuards bool, updater func(value string) (string, error)) domain.Status {
 	var (
 		err      error
 		newValue string
@@ -64,16 +65,19 @@ func (m *ConsoleSessionManager) modifyAnnotations(ctx context.Context, orgId uui
 		}
 		device.Metadata.Annotations = lo.ToPtr(util.EnsureMap(lo.FromPtr(device.Metadata.Annotations)))
 
-		// Check if device is in waiting, paused, or decommissioned state - prevent console updates
 		annotations := lo.FromPtr(device.Metadata.Annotations)
-		if waitingValue, exists := annotations[domain.DeviceAnnotationAwaitingReconnect]; exists && waitingValue == "true" {
-			return domain.StatusConflict("Device is awaiting reconnection after restore")
-		}
-		if pausedValue, exists := annotations[domain.DeviceAnnotationConflictPaused]; exists && pausedValue == "true" {
-			return domain.StatusConflict("Device is paused due to conflicts")
-		}
-		if device.Spec != nil && device.Spec.Decommissioning != nil {
-			return domain.StatusConflict("Device is decommissioned")
+		if enforceGuards {
+			// Start-only guards: cleanup must still be able to remove a session
+			// from a device that is paused, awaiting reconnect, or decommissioning.
+			if waitingValue, exists := annotations[domain.DeviceAnnotationAwaitingReconnect]; exists && waitingValue == "true" {
+				return domain.StatusConflict("Device is awaiting reconnection after restore")
+			}
+			if pausedValue, exists := annotations[domain.DeviceAnnotationConflictPaused]; exists && pausedValue == "true" {
+				return domain.StatusConflict("Device is paused due to conflicts")
+			}
+			if device.Spec != nil && device.Spec.Decommissioning != nil {
+				return domain.StatusConflict("Device is decommissioned")
+			}
 		}
 
 		value, _ := util.GetFromMap(annotations, domain.DeviceAnnotationConsole)
@@ -174,7 +178,7 @@ func (m *ConsoleSessionManager) StartSession(ctx context.Context, orgId uuid.UUI
 	}
 
 	// Now that we know the device exists and is accessible, modify annotations
-	if status := m.modifyAnnotations(ctx, orgId, deviceName, addSession(session.UUID, sessionMetadata)); status.Code != http.StatusOK {
+	if status := m.modifyAnnotations(ctx, orgId, deviceName, true, addSession(session.UUID, sessionMetadata)); status.Code != http.StatusOK {
 		// If modifyAnnotations fails, check if the device still exists to return the correct error
 		if _, deviceStatus := m.deviceSvc.GetDevice(ctx, orgId, deviceName); deviceStatus.Code != http.StatusOK {
 			return nil, deviceStatus
@@ -186,7 +190,7 @@ func (m *ConsoleSessionManager) StartSession(ctx context.Context, orgId uuid.UUI
 	if err := m.sessionRegistration.StartSession(session); err != nil {
 		m.log.Errorf("Failed to start session %s for device %s: %v, rolling back device annotation", session.UUID, deviceName, err)
 		// Best effort cleanup of annotations
-		if annStatus := m.modifyAnnotations(ctx, orgId, deviceName, removeSession(session.UUID)); annStatus.Code != http.StatusOK {
+		if annStatus := m.modifyAnnotations(ctx, orgId, deviceName, false, removeSession(session.UUID)); annStatus.Code != http.StatusOK {
 			m.log.Errorf("Failed to remove annotation from device %s: %v", deviceName, annStatus)
 		}
 		return nil, domain.StatusInternalServerError(err.Error())
@@ -200,16 +204,27 @@ func (m *ConsoleSessionManager) StartSession(ctx context.Context, orgId uuid.UUI
 }
 
 func (m *ConsoleSessionManager) CloseSession(ctx context.Context, session *ConsoleSession) domain.Status {
-	closeSessionErr := m.sessionRegistration.CloseSession(session)
-	// make sure the device exists
+	// Remove the annotation first so a cleanup failure does not leave the device
+	// advertising a session that is no longer registered. Cleanup must survive
+	// the websocket request context being canceled when the client disconnects.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 
-	if status := m.modifyAnnotations(ctx, session.OrgId, session.DeviceName, removeSession(session.UUID)); status.Code != http.StatusOK {
+	if status := m.modifyAnnotations(cleanupCtx, session.OrgId, session.DeviceName, false, removeSession(session.UUID)); status.Code != http.StatusOK {
 		return status
 	}
 
-	// we still want to signal if there was an error closing the session
-	if closeSessionErr != nil {
-		return domain.StatusInternalServerError(closeSessionErr.Error())
+	registrationErr := m.sessionRegistration.CloseSession(session)
+
+	// Wake the agent's console watcher so it reconciles the removed session.
+	// Notification is best-effort, matching StartSession: the annotation is
+	// already updated, and a later console update will also carry the full list.
+	if err := m.notifier.NotifyConsole(cleanupCtx, session.OrgId, session.DeviceName); err != nil {
+		m.log.Warnf("CloseSession: failed to notify console for device %s: %v", session.DeviceName, err)
+	}
+
+	if registrationErr != nil {
+		return domain.StatusInternalServerError(registrationErr.Error())
 	}
 	return domain.StatusOK()
 }

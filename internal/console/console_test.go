@@ -258,13 +258,13 @@ func TestConsoleSessionManager_StartSession_ProceedsWhenNotifyConsoleFails(t *te
 	assert.NotNil(t, session)
 }
 
-func TestConsoleSessionManager_CloseSession_DoesNotCallNotifier(t *testing.T) {
+func TestConsoleSessionManager_CloseSession_NotifiesConsole(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	mockService := deviceservice.NewMockService(ctrl)
 	mockRegistration := &MockSessionRegistration{}
-	mockNotifier := &MockConsoleEventNotifier{} // no expectations — must not be called
+	mockNotifier := &MockConsoleEventNotifier{}
 	logger := logrus.NewEntry(logrus.New())
 	manager := NewConsoleSessionManager(mockService, logger, mockRegistration, mockNotifier)
 
@@ -278,6 +278,7 @@ func TestConsoleSessionManager_CloseSession_DoesNotCallNotifier(t *testing.T) {
 	mockService.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, domain.StatusOK()).AnyTimes()
 	mockService.EXPECT().UpdateDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(device, nil).AnyTimes()
 	mockRegistration.On("CloseSession", mock.Anything).Return(nil)
+	mockNotifier.On("NotifyConsole", mock.Anything, orgId, deviceName).Return(nil).Once()
 
 	session := &ConsoleSession{
 		UUID:       sessionID,
@@ -287,7 +288,6 @@ func TestConsoleSessionManager_CloseSession_DoesNotCallNotifier(t *testing.T) {
 
 	status := manager.CloseSession(ctx, session)
 	assert.Equal(t, http.StatusOK, int(status.Code))
-	// mockNotifier has no expectations set — testify/mock will panic on unexpected calls.
-	mockNotifier.AssertNotCalled(t, "NotifyConsole")
+	mockNotifier.AssertCalled(t, "NotifyConsole", mock.Anything, orgId, deviceName)
 	mockNotifier.AssertNotCalled(t, "ClearConsoleNotification")
 }

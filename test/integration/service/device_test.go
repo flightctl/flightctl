@@ -11,6 +11,7 @@ import (
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
+	"github.com/flightctl/flightctl/internal/console"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -3035,8 +3036,70 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(rvAfterOpenInt-rvBeforeInt).To(Equal(1),
 				"exactly one resource-version bump is expected when opening a console session")
 		})
+
+		It("notifies the agent and removes only the closed session when a console session closes", func() {
+			deviceName := "console-notification-close-" + uuid.New().String()[:8]
+
+			_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName)},
+				Spec:     &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "quay.io/fedora/fedora-coreos:stable"}},
+			})
+			Expect(status.Code).To(Equal(int32(201)))
+
+			knownVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, buildRenderedConfig("cfg"), "", "close-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+
+			registration := &testConsoleRegistration{}
+			manager := console.NewConsoleSessionManager(suite.Device, suite.Log, registration, rendered.Bus.Instance())
+
+			sessionA, status := manager.StartSession(suite.Ctx, suite.OrgID, deviceName, `{"tty":true}`)
+			Expect(status.Code).To(Equal(int32(200)))
+			sessionB, status := manager.StartSession(suite.Ctx, suite.OrgID, deviceName, `{"tty":false}`)
+			Expect(status.Code).To(Equal(int32(200)))
+
+			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
+			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			Expect(err).ToNot(HaveOccurred())
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+
+			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
+			Expect(status.Code).To(Equal(int32(200)))
+			Expect(result).ToNot(BeNil())
+			Expect(result.Spec.Consoles).ToNot(BeNil())
+			Expect(*result.Spec.Consoles).To(HaveLen(2))
+
+			status = manager.CloseSession(suite.Ctx, sessionA)
+			Expect(status.Code).To(Equal(int32(200)))
+			Expect(registration.closed).To(HaveLen(1))
+
+			// CloseSession must wake the agent's console watcher. The next
+			// console-only response must contain only the remaining session.
+			result, status = suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
+			Expect(status.Code).To(Equal(int32(200)))
+			Expect(result).ToNot(BeNil())
+			Expect(result.Spec.Consoles).ToNot(BeNil())
+			Expect(*result.Spec.Consoles).To(HaveLen(1))
+			Expect((*result.Spec.Consoles)[0].SessionID).To(Equal(sessionB.UUID))
+		})
 	})
 })
+
+type testConsoleRegistration struct {
+	started []*console.ConsoleSession
+	closed  []*console.ConsoleSession
+}
+
+func (r *testConsoleRegistration) StartSession(session *console.ConsoleSession) error {
+	r.started = append(r.started, session)
+	return nil
+}
+
+func (r *testConsoleRegistration) CloseSession(session *console.ConsoleSession) error {
+	r.closed = append(r.closed, session)
+	return nil
+}
 
 func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name, renderedConfig, renderedApplications, specHash, osImage string, configFingerprints []domain.DependencySyncConfigRefStatus, forceUpdate bool) (string, error) {
 	var version string

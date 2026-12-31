@@ -23,6 +23,7 @@ type session struct {
 	executor          executer.Executer
 	inactiveTimestamp time.Time
 	user              string
+	cancel            context.CancelFunc
 }
 
 func (s *session) getHomedir() (string, error) {
@@ -47,6 +48,14 @@ func (s *session) close() error {
 	}
 	s.inactiveTimestamp = time.Now()
 	return err
+}
+
+// stop ends the session's context so its process and stream goroutines terminate.
+// It is safe to call more than once.
+func (s *session) stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 func (s *session) buildBashCommand(ctx context.Context, metadata *api.DeviceConsoleSessionMetadata) *exec.Cmd {
@@ -79,10 +88,10 @@ func (s *session) buildBashCommand(ctx context.Context, metadata *api.DeviceCons
 		ret.Env = append(ret.Env, "HOME="+h)
 	}
 
-	// Normally we want all subprocesses to have this flag set to true so the child process dies with
-	// the agent, but the kernel does not permit us to do this if the process is run in a separate
-	// session/pty like we are doing here.
-	if ret.SysProcAttr != nil {
+	// PTY sessions run in a separate session, which is incompatible with Setpgid.
+	// Non-TTY sessions keep the executer's process-group setup so cancellation
+	// kills the whole process tree, not just the direct child.
+	if metadata.TTY && ret.SysProcAttr != nil {
 		ret.SysProcAttr.Setpgid = false
 	}
 

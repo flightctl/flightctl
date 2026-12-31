@@ -1,6 +1,7 @@
 package transportv1beta1
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -62,6 +63,22 @@ func (h *WebsocketHandler) HandleDeviceConsole(w http.ResponseWriter, r *http.Re
 		http.Error(w, status.Message, int(status.Code))
 		return
 	}
+
+	sessionStarted := true
+	closeSession := func() {
+		if !sessionStarted {
+			return
+		}
+		// Cleanup must survive the websocket request context being canceled
+		// when the client disconnects.
+		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+		defer closeCancel()
+		if closeStatus := h.consoleSessionManager.CloseSession(closeCtx, consoleSession); closeStatus.Code != http.StatusOK {
+			h.log.Errorf("Error closing console session %s for device %s: %v", consoleSession.UUID, deviceName, closeStatus.Message)
+		}
+		sessionStarted = false
+	}
+	defer closeSession()
 
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
@@ -176,8 +193,4 @@ func (h *WebsocketHandler) HandleDeviceConsole(w http.ResponseWriter, r *http.Re
 
 	wg.Wait()
 	h.log.Infof("Ending console session %s to device %s", consoleSession.UUID, deviceName)
-	status = h.consoleSessionManager.CloseSession(r.Context(), consoleSession)
-	if status.Code != http.StatusOK {
-		h.log.Errorf("Error closing console session %s for device %s: %v", consoleSession.UUID, deviceName, status.Message)
-	}
 }
