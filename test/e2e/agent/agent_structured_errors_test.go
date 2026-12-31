@@ -14,11 +14,14 @@ import (
 const (
 	MaxElementLength = 64
 
+	// Test devices pull quay.io/flightctl-private from the auxiliary registry that
+	// needs a login. It denies access, and the agent does not try that again. For
+	// other names, podman asks a mirror and then quay.io, and reports both errors.
 	TruncationTestApp = "truncation-test-app"
-	LongImage         = "quay.io/nonexistent-org/this-is-an-extremely-long-image-name-designed-to-exceed-the-64-character-element-limit-for-truncation-testing:v1.0.0"
+	LongImage         = "quay.io/flightctl-private/this-is-an-extremely-long-image-name-designed-to-exceed-the-64-character-element-limit-for-truncation-testing:v1.0.0"
 
 	ShortAppName     = "test-error-app"
-	NonExistentImage = "quay.io/nonexistent-org/fake-image:v1.0.0"
+	NonExistentImage = "quay.io/flightctl-private/nonexistent-image:v1.0.0"
 
 	InvalidConfigUser = "nonexistent-user-xyz"
 	InvalidConfigPath = "/tmp/flightctl-test-config"
