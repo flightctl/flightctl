@@ -58,14 +58,14 @@ jobs:
       any_changed: ${{ steps.changed-files.outputs.any_changed }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Get changed files
         id: changed-files
-        uses: tj-actions/changed-files@v46
+        uses: tj-actions/changed-files@v47
         with:
           since_last_remote_commit: 'true'
           files_ignore: |
@@ -224,7 +224,7 @@ jobs:
       - name: Checkout merge group
         if: github.event_name == 'merge_group'
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
@@ -372,10 +372,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Download backend images bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: flightctl-images-bundle-${{ needs.compute-tag.outputs.tag }}
           path: artifacts
@@ -407,13 +407,13 @@ jobs:
       tag: ${{ needs.compute-tag.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Restore Go cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -433,7 +433,7 @@ jobs:
           cp bin/flightctl-migrate flightctl-migrate-linux-amd64
 
       - name: Upload backup binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flightctl-backup-linux-amd64-${{ needs.compute-tag.outputs.tag }}
           path: flightctl-backup-linux-amd64
@@ -442,7 +442,7 @@ jobs:
           retention-days: 1
 
       - name: Upload migrate binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flightctl-migrate-linux-amd64-${{ needs.compute-tag.outputs.tag }}
           path: flightctl-migrate-linux-amd64
@@ -512,10 +512,10 @@ jobs:
             ginkgo_total_nodes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Restore Go cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/go-build
@@ -529,7 +529,7 @@ jobs:
       # change with go.sum or the Go version.
       - name: Restore e2e Go build cache
         id: e2e-build-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
           key: ${{ runner.os }}-gobuild-e2e-${{ hashFiles('**/go.sum', '.github/actions/setup-dependencies/action.yaml') }}
@@ -588,7 +588,7 @@ jobs:
           fi
 
       - name: Restore test timings cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: test/scripts/test-timings.json
           key: e2e-test-timings-${{ github.run_id }}
@@ -611,7 +611,7 @@ jobs:
         run: test/scripts/e2e_binaries.sh pack discovery.json assignments.json e2e-binaries
 
       - name: Upload test binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-binaries-${{ steps.compute-hash.outputs.hash }}-${{ needs.compute-tag.outputs.tag }}
           path: e2e-binaries
@@ -622,13 +622,13 @@ jobs:
       # Main only, like every other CI cache: PRs just restore this copy.
       - name: Save e2e Go build cache
         if: github.ref == 'refs/heads/main' && steps.e2e-build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/go-build
           key: ${{ steps.e2e-build-cache.outputs.cache-primary-key }}
 
       - name: Upload discovery artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-discovery-${{ steps.compute-hash.outputs.hash }}-${{ needs.compute-tag.outputs.tag }}
           path: |
@@ -756,7 +756,7 @@ jobs:
           needs.select-e2e.outputs.includes_sanity == 'true' &&
           needs.e2e-tests.result == 'success' &&
           needs.api-tests.result == 'success'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
@@ -796,7 +796,7 @@ jobs:
           needs.select-e2e.outputs.includes_sanity == 'true' &&
           needs.e2e-tests.result == 'success' &&
           needs.api-tests.result == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-candidate-tree-v2-${{ steps.tested-tree.outputs.tree }}
           path: ${{ runner.temp }}/e2e-candidate/e2e-candidate.json
