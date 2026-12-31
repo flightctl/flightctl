@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/backup"
@@ -206,21 +207,363 @@ func TestKubernetesRestoreDeployer_Type(t *testing.T) {
 	require.Equal(t, backup.DeploymentTypeKubernetes, d.Type())
 }
 
-// TestKubernetesRestoreDeployer_StopStartServices validates that StopServices
-// returns an error when a deployment in the default registry is not found.
-func TestKubernetesRestoreDeployer_StopStartServices(t *testing.T) {
-	log, _ := test.NewNullLogger()
+const (
+	restoreTestExternalNs = "flightctl"
+	restoreTestInternalNs = "flightctl-internal"
+)
 
-	t.Run("When registry deployments do not exist StopServices should return error", func(t *testing.T) {
-		d := NewKubernetesRestoreDeployer(log,
-			WithRestoreNamespace("flightctl"),
-			WithRestoreClientset(fake.NewSimpleClientset()),
-			WithRestoreRestConfig(&rest.Config{}),
-		)
-		err := d.StopServices(context.Background())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "flightctl-api")
-	})
+// restoreTestDeployments maps each deployment to its namespace, mirroring the
+// Helm chart layout.
+var restoreTestDeployments = map[string]string{
+	"flightctl-api":                 restoreTestExternalNs,
+	"flightctl-worker":              restoreTestInternalNs,
+	"flightctl-delta-worker":        restoreTestInternalNs,
+	"flightctl-periodic":            restoreTestInternalNs,
+	"flightctl-imagebuilder-api":    restoreTestExternalNs,
+	"flightctl-imagebuilder-worker": restoreTestInternalNs,
+	"flightctl-alert-exporter":      restoreTestInternalNs,
+	"flightctl-alertmanager-proxy":  restoreTestExternalNs,
+}
+
+// TestKubernetesRestoreDeployer_StopStartServices validates that StopServices
+// tolerates missing optional deployments only, and that StartServices restores
+// the replica counts of the deployments that were scaled down.
+func TestKubernetesRestoreDeployer_StopStartServices(t *testing.T) {
+	const (
+		externalNs = restoreTestExternalNs
+		internalNs = restoreTestInternalNs
+	)
+	allDeployments := restoreTestDeployments
+	const replicas = int32(2)
+
+	tests := []struct {
+		name string
+		// missing lists the deployments that are not installed.
+		missing []string
+		// getErrFor makes reading this deployment fail with a non-NotFound error.
+		getErrFor   string
+		errContains string
+	}{
+		{
+			name: "When all deployments are installed it should stop and start all of them",
+		},
+		{
+			name:    "When imagebuilder-api is not installed it should skip it",
+			missing: []string{"flightctl-imagebuilder-api"},
+		},
+		{
+			name:    "When imagebuilder-worker is not installed it should skip it",
+			missing: []string{"flightctl-imagebuilder-worker"},
+		},
+		{
+			name:    "When alert-exporter is not installed it should skip it",
+			missing: []string{"flightctl-alert-exporter"},
+		},
+		{
+			name:    "When alertmanager-proxy is not installed it should skip it",
+			missing: []string{"flightctl-alertmanager-proxy"},
+		},
+		{
+			name: "When no optional deployment is installed it should skip all of them",
+			missing: []string{
+				"flightctl-imagebuilder-api",
+				"flightctl-imagebuilder-worker",
+				"flightctl-alert-exporter",
+				"flightctl-alertmanager-proxy",
+			},
+		},
+		{
+			name:        "When api is not installed it should return an error",
+			missing:     []string{"flightctl-api"},
+			errContains: `"flightctl-api"`,
+		},
+		{
+			name:        "When worker is not installed it should return an error",
+			missing:     []string{"flightctl-worker"},
+			errContains: `"flightctl-worker"`,
+		},
+		{
+			name:        "When delta-worker is not installed it should return an error",
+			missing:     []string{"flightctl-delta-worker"},
+			errContains: `"flightctl-delta-worker"`,
+		},
+		{
+			name:        "When periodic is not installed it should return an error",
+			missing:     []string{"flightctl-periodic"},
+			errContains: `"flightctl-periodic"`,
+		},
+		{
+			name:        "When an optional deployment cannot be read it should return an error",
+			getErrFor:   "flightctl-imagebuilder-api",
+			errContains: `"flightctl-imagebuilder-api"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			log, _ := test.NewNullLogger()
+
+			installed := map[string]string{}
+			var objects []runtime.Object
+			for name, ns := range allDeployments {
+				if slices.Contains(tt.missing, name) {
+					continue
+				}
+				installed[name] = ns
+				count := replicas
+				objects = append(objects, &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+					Spec:       appsv1.DeploymentSpec{Replicas: &count},
+				})
+			}
+			clientset := fake.NewSimpleClientset(objects...)
+			if tt.getErrFor != "" {
+				clientset.PrependReactor("get", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.GetAction).GetName() != tt.getErrFor {
+						return false, nil, nil
+					}
+					return true, nil, apierrors.NewForbidden(appsv1.Resource("deployments"), tt.getErrFor, nil)
+				})
+			}
+
+			d := NewKubernetesRestoreDeployer(log,
+				WithRestoreNamespace(externalNs),
+				WithRestoreInternalNamespace(internalNs),
+				WithRestoreClientset(clientset),
+				WithRestoreRestConfig(&rest.Config{}),
+			)
+			requireReplicas := func(want int32) {
+				t.Helper()
+				for name, ns := range installed {
+					deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+					require.NoError(t, err)
+					require.Equal(t, want, *deployment.Spec.Replicas, name)
+				}
+			}
+
+			err := d.StopServices(ctx)
+			if tt.errContains != "" {
+				require.ErrorContains(t, err, tt.errContains)
+				return
+			}
+			require.NoError(t, err)
+			requireReplicas(0)
+
+			require.NoError(t, d.StartServices(ctx))
+			requireReplicas(replicas)
+		})
+	}
+}
+
+// TestKubernetesRestoreDeployer_StartServicesAfterChange validates that
+// StartServices tolerates only optional deployments that were removed after
+// StopServices, and that it always restarts the remaining deployments.
+func TestKubernetesRestoreDeployer_StartServicesAfterChange(t *testing.T) {
+	optional := []string{
+		"flightctl-imagebuilder-api",
+		"flightctl-imagebuilder-worker",
+		"flightctl-alert-exporter",
+		"flightctl-alertmanager-proxy",
+	}
+
+	tests := []struct {
+		name string
+		// removed lists the deployments deleted between stop and start.
+		removed []string
+		// removedOnUpdate lists the deployments deleted after they were read but
+		// before they are updated.
+		removedOnUpdate []string
+		// conflictFor makes the update of this deployment fail with a conflict.
+		conflictFor string
+		// forbidVerb makes this request for forbidFor fail during the start.
+		forbidVerb string
+		forbidFor  string
+		// errContains is the deployment that the returned error must name.
+		errContains string
+	}{
+		{
+			name:    "When imagebuilder-api was removed it should skip it",
+			removed: []string{"flightctl-imagebuilder-api"},
+		},
+		{
+			name:    "When imagebuilder-worker was removed it should skip it",
+			removed: []string{"flightctl-imagebuilder-worker"},
+		},
+		{
+			name:    "When alert-exporter was removed it should skip it",
+			removed: []string{"flightctl-alert-exporter"},
+		},
+		{
+			name:    "When alertmanager-proxy was removed it should skip it",
+			removed: []string{"flightctl-alertmanager-proxy"},
+		},
+		{
+			name:    "When all optional deployments were removed it should skip all of them",
+			removed: optional,
+		},
+		{
+			name:        "When api was removed it should return an error",
+			removed:     []string{"flightctl-api"},
+			errContains: `"flightctl-api"`,
+		},
+		{
+			name:        "When worker was removed it should return an error",
+			removed:     []string{"flightctl-worker"},
+			errContains: `"flightctl-worker"`,
+		},
+		{
+			name:        "When delta-worker was removed it should return an error",
+			removed:     []string{"flightctl-delta-worker"},
+			errContains: `"flightctl-delta-worker"`,
+		},
+		{
+			name:        "When periodic was removed it should return an error",
+			removed:     []string{"flightctl-periodic"},
+			errContains: `"flightctl-periodic"`,
+		},
+		{
+			name:        "When a required deployment was removed with the optional ones it should return its error",
+			removed:     append([]string{"flightctl-periodic"}, optional...),
+			errContains: `"flightctl-periodic"`,
+		},
+		{
+			name:            "When an optional deployment is removed before its update it should skip it",
+			removedOnUpdate: []string{"flightctl-imagebuilder-api"},
+		},
+		{
+			name:            "When all optional deployments are removed before their update it should skip all of them",
+			removedOnUpdate: optional,
+		},
+		{
+			name:            "When a required deployment is removed before its update it should return an error",
+			removedOnUpdate: []string{"flightctl-api"},
+			errContains:     `"flightctl-api"`,
+		},
+		{
+			name:            "When an optional deployment is removed and its update conflicts it should skip it",
+			removedOnUpdate: []string{"flightctl-imagebuilder-api"},
+			conflictFor:     "flightctl-imagebuilder-api",
+		},
+		{
+			name:            "When a required deployment is removed and its update conflicts it should return an error",
+			removedOnUpdate: []string{"flightctl-api"},
+			conflictFor:     "flightctl-api",
+			errContains:     `"flightctl-api"`,
+		},
+		{
+			name:        "When the update of an existing optional deployment conflicts it should return an error",
+			conflictFor: "flightctl-imagebuilder-api",
+			errContains: `"flightctl-imagebuilder-api"`,
+		},
+		{
+			name:        "When an optional deployment cannot be read it should return an error",
+			forbidVerb:  "get",
+			forbidFor:   "flightctl-imagebuilder-api",
+			errContains: `"flightctl-imagebuilder-api"`,
+		},
+		{
+			name:        "When an optional deployment cannot be updated it should return an error",
+			forbidVerb:  "update",
+			forbidFor:   "flightctl-imagebuilder-api",
+			errContains: `"flightctl-imagebuilder-api"`,
+		},
+		{
+			name:        "When a required deployment cannot be read it should return an error",
+			forbidVerb:  "get",
+			forbidFor:   "flightctl-api",
+			errContains: `"flightctl-api"`,
+		},
+		{
+			name:        "When a required deployment cannot be updated it should return an error",
+			forbidVerb:  "update",
+			forbidFor:   "flightctl-api",
+			errContains: `"flightctl-api"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			log, _ := test.NewNullLogger()
+
+			// Give every deployment its own replica count to catch mix-ups.
+			originalReplicas := map[string]int32{}
+			var objects []runtime.Object
+			for i, dep := range defaultDeploymentRegistry {
+				count := int32(i + 1)
+				originalReplicas[dep.Name] = count
+				objects = append(objects, &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: dep.Name, Namespace: restoreTestDeployments[dep.Name]},
+					Spec:       appsv1.DeploymentSpec{Replicas: &count},
+				})
+			}
+			clientset := fake.NewSimpleClientset(objects...)
+			d := NewKubernetesRestoreDeployer(log,
+				WithRestoreNamespace(restoreTestExternalNs),
+				WithRestoreInternalNamespace(restoreTestInternalNs),
+				WithRestoreClientset(clientset),
+				WithRestoreRestConfig(&rest.Config{}),
+			)
+			require.NoError(t, d.StopServices(ctx))
+
+			for _, name := range tt.removed {
+				require.NoError(t, clientset.AppsV1().Deployments(restoreTestDeployments[name]).Delete(ctx, name, metav1.DeleteOptions{}))
+			}
+			if len(tt.removedOnUpdate) > 0 || tt.conflictFor != "" {
+				clientset.PrependReactor("update", "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					name := action.(k8stesting.UpdateAction).GetObject().(*appsv1.Deployment).Name
+					if slices.Contains(tt.removedOnUpdate, name) {
+						if err := clientset.Tracker().Delete(action.GetResource(), action.GetNamespace(), name); err != nil {
+							return true, nil, err
+						}
+					}
+					if name == tt.conflictFor {
+						return true, nil, apierrors.NewConflict(appsv1.Resource("deployments"), name, nil)
+					}
+					// Let the update run: it fails with NotFound if the deployment was deleted.
+					return false, nil, nil
+				})
+			}
+			forbid := tt.forbidVerb != ""
+			if forbid {
+				clientset.PrependReactor(tt.forbidVerb, "deployments", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					var name string
+					switch a := action.(type) {
+					case k8stesting.UpdateAction:
+						name = a.GetObject().(*appsv1.Deployment).Name
+					case k8stesting.GetAction:
+						name = a.GetName()
+					}
+					if !forbid || name != tt.forbidFor {
+						return false, nil, nil
+					}
+					return true, nil, apierrors.NewForbidden(appsv1.Resource("deployments"), name, nil)
+				})
+			}
+
+			err := d.StartServices(ctx)
+			if tt.errContains != "" {
+				require.ErrorContains(t, err, tt.errContains)
+			} else {
+				require.NoError(t, err)
+			}
+
+			// The remaining deployments are restarted even if one of them failed.
+			forbid = false
+			for name, count := range originalReplicas {
+				if slices.Contains(tt.removed, name) || slices.Contains(tt.removedOnUpdate, name) {
+					continue
+				}
+				if name == tt.forbidFor || name == tt.conflictFor {
+					count = 0
+				}
+				deployment, err := clientset.AppsV1().Deployments(restoreTestDeployments[name]).Get(ctx, name, metav1.GetOptions{})
+				require.NoError(t, err)
+				require.Equal(t, count, *deployment.Spec.Replicas, name)
+			}
+		})
+	}
 }
 
 // TestKubernetesRestoreDeployer_ScaleConflicts covers other controllers

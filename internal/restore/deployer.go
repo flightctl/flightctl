@@ -128,6 +128,10 @@ type deploymentInfo struct {
 	Name string
 	// Internal controls which namespace is used: true → internalNamespace, false → namespace (external).
 	Internal bool
+	// Optional marks a Deployment that the Helm chart only installs when its
+	// component is enabled. StopServices and StartServices skip it if it does not
+	// exist.
+	Optional bool
 }
 
 // defaultDeploymentRegistry is the ordered list of FlightCtl deployments that
@@ -140,10 +144,10 @@ var defaultDeploymentRegistry = []deploymentInfo{
 	{Name: "flightctl-worker", Internal: true},
 	{Name: "flightctl-delta-worker", Internal: true},
 	{Name: "flightctl-periodic", Internal: true},
-	{Name: "flightctl-imagebuilder-api", Internal: false},
-	{Name: "flightctl-imagebuilder-worker", Internal: true},
-	{Name: "flightctl-alert-exporter", Internal: true},
-	{Name: "flightctl-alertmanager-proxy", Internal: false},
+	{Name: "flightctl-imagebuilder-api", Internal: false, Optional: true},   // imageBuilderApi.enabled
+	{Name: "flightctl-imagebuilder-worker", Internal: true, Optional: true}, // imageBuilderWorker.enabled
+	{Name: "flightctl-alert-exporter", Internal: true, Optional: true},      // alertExporter.enabled
+	{Name: "flightctl-alertmanager-proxy", Internal: false, Optional: true}, // alertmanagerProxy.enabled
 }
 
 // Deployer performs deployment-type-specific restore operations.
@@ -1298,7 +1302,8 @@ func scaleDeployment(ctx context.Context, clientset kubernetes.Interface, namesp
 
 // StopServices scales FlightCtl deployments to zero replicas, recording the
 // original counts so StartServices can restore them, then waits until each
-// deployment has no running pods before returning.
+// deployment has no running pods before returning. Optional deployments that are
+// not installed are skipped.
 func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1312,19 +1317,25 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	// Issue every scale-down first, then wait for all of them concurrently.
 	// The deployments are independent, so serializing the 3s-poll waits only
 	// adds latency to restore.
+	stopping := make([]deploymentInfo, 0, len(defaultDeploymentRegistry))
 	for _, dep := range defaultDeploymentRegistry {
 		ns := k.namespaceFor(dep)
 		previous, err := scaleDeployment(ctx, clientset, ns, dep.Name, 0)
+		if dep.Optional && apierrors.IsNotFound(err) {
+			k.log.Infof("Optional deployment %q not found in namespace %q, skipping", dep.Name, ns)
+			continue
+		}
 		if previous != nil {
 			k.originalReplicas[dep.Name] = *previous
 		}
 		if err != nil {
 			return fmt.Errorf("failed to scale down deployment %q in namespace %q: %w", dep.Name, ns, err)
 		}
+		stopping = append(stopping, dep)
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
-	for _, dep := range defaultDeploymentRegistry {
+	for _, dep := range stopping {
 		g.Go(func() (retErr error) {
 			defer func() {
 				if retErr != nil {
@@ -1362,7 +1373,9 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	return g.Wait()
 }
 
-// StartServices scales FlightCtl deployments back to the replica counts recorded by StopServices.
+// StartServices scales FlightCtl deployments back to the replica counts recorded
+// by StopServices. Optional deployments that no longer exist are skipped: applying
+// the backed-up Helm values can remove them if their component is disabled there.
 func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1381,7 +1394,12 @@ func (k *KubernetesRestoreDeployer) StartServices(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if _, err := scaleDeployment(ctx, clientset, ns, dep.Name, replicas); err != nil {
+			_, err := scaleDeployment(ctx, clientset, ns, dep.Name, replicas)
+			if dep.Optional && apierrors.IsNotFound(err) {
+				k.log.Infof("Optional deployment %q no longer exists in namespace %q, skipping", dep.Name, ns)
+				return nil
+			}
+			if err != nil {
 				k.log.Warnf("Failed to scale deployment %q back to %d replicas (manual restart required): %v", dep.Name, replicas, err)
 				return err
 			}
