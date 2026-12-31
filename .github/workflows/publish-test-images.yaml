@@ -39,4 +39,4 @@ jobs:
         run: skopeo login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${GH_TOKEN}"
 
       - name: Copy missing images
-        run: test/scripts/test_images.sh publish
+        run: make publish-test-images

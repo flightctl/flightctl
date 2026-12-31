@@ -156,7 +156,8 @@ deployments take from public registries, with the digest of each. CI keeps a cop
   `make update-test-images`, which updates every entry. This also applies to the images in
   `quay.io/flightctl-tests`.
 
-Set `TEST_IMAGE_MIRROR` to use another repository for the copies.
+Set `TEST_IMAGE_MIRROR` to use another repository for the copies. To fill it, log in to its registry
+with `skopeo login` and run `make publish-test-images`, which copies the images it does not have yet.
 
 ### Fetching images in advance
 

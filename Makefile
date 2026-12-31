@@ -87,6 +87,7 @@ help:
 	@echo "    stop-integration-services: stop those containers and remove the env file"
 	@echo "    fetch-test-images: get the public images that e2e tests and the kind deployment use"
 	@echo "    update-test-images: pin the public images that tests use to their current content"
+	@echo "    publish-test-images: copy the pinned images to the mirror (main does this, needs a registry login)"
 	@echo "    unit-test:       run unit tests"
 	@echo "    test:            run all tests"
 	@echo "    deploy:          deploy flightctl-server and db as pods in kind"
@@ -642,12 +643,15 @@ SPECTRAL_IMAGE := docker.io/stoplight/spectral:6.14.2
 MARKDOWNLINT_IMAGE := docker.io/davidanson/markdownlint-cli2:v0.19.0
 SPELLCHECK_IMAGE := docker.io/tmaier/markdown-spellcheck:latest
 
-.PHONY: fetch-test-images update-test-images
+.PHONY: fetch-test-images update-test-images publish-test-images
 fetch-test-images:
 	test/scripts/test_images.sh fetch
 
 update-test-images:
 	test/scripts/test_images.sh update
+
+publish-test-images:
+	test/scripts/test_images.sh publish
 
 .output/stamps/lint-openapi: api/core/v1beta1/openapi.yaml api/core/v1alpha1/openapi.yaml api/imagebuilder/v1alpha1/openapi.yaml .spectral.yaml
 	@mkdir -p .output/stamps
