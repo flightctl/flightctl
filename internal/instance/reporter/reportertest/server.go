@@ -56,6 +56,8 @@ type Server struct {
 	mu            sync.Mutex
 	registrations map[string]*registration
 	reports       []ReportRecord
+	grants        []*instancev1.Grant
+	dropAcks      int
 }
 
 type registration struct {
@@ -83,6 +85,22 @@ func WithSupportedVersions(versions ...string) Option {
 func WithRegistrationState(state instancev1.RegistrationState) Option {
 	return func(s *Server) {
 		s.defaultState = state
+	}
+}
+
+// WithGrants sets the organization grants returned in Welcome.
+func WithGrants(grants ...*instancev1.Grant) Option {
+	return func(s *Server) {
+		s.grants = append([]*instancev1.Grant(nil), grants...)
+	}
+}
+
+// WithDroppedReportAcks drops acknowledgements for the first count reports.
+// The reports are still recorded, which lets tests exercise reconnect and
+// idempotent reapplication.
+func WithDroppedReportAcks(count int) Option {
+	return func(s *Server) {
+		s.dropAcks = count
 	}
 }
 
@@ -298,7 +316,7 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 					Welcome: &instancev1.Welcome{
 						ParentVersion:          "1.6.0",
 						Features:               []string{},
-						Grants:                 &instancev1.GrantSet{Revision: 1, Grants: []*instancev1.Grant{}},
+						Grants:                 &instancev1.GrantSet{Revision: 1, Grants: append([]*instancev1.Grant(nil), s.grants...)},
 						ExpectedCadenceSeconds: 300,
 					},
 				},
@@ -313,7 +331,14 @@ func (s *Server) InstanceChannel(stream grpc.BidiStreamingServer[instancev1.Inst
 				ReceivedAt: time.Now(),
 				Report:     payload.Report,
 			})
+			dropAck := s.dropAcks > 0
+			if dropAck {
+				s.dropAcks--
+			}
 			s.mu.Unlock()
+			if dropAck {
+				continue
+			}
 			results := make([]*instancev1.DeviceResult, 0, len(payload.Report.GetDevices())+len(payload.Report.GetTombstones()))
 			for _, device := range payload.Report.GetDevices() {
 				results = append(results, &instancev1.DeviceResult{

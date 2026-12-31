@@ -211,3 +211,58 @@ func newTestStore(t *testing.T) Store {
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	return NewStore(db, logrus.New())
 }
+
+func TestDeviceReportStateDirtyListingAndAcknowledgementCAS(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	require.NoError(t, store.InitialMigration(ctx))
+	instanceStore := store.(*InstanceStore)
+	db := instanceStore.dbHandler
+	require.NoError(t, db.AutoMigrate(&model.DeviceReportState{}))
+
+	orgID := uuid.New()
+	acked := int64(1)
+	rows := []model.DeviceReportState{
+		{OrgID: orgID, Fingerprint: "fp-1", CurrentToken: 2, AckedToken: &acked},
+		{OrgID: orgID, Fingerprint: "fp-2", CurrentToken: 3},
+		{OrgID: orgID, Fingerprint: "fp-3", CurrentToken: 2, AckedToken: &acked},
+		{OrgID: orgID, Fingerprint: "fp-4", CurrentToken: 2, AckedToken: &acked, Deleted: true},
+	}
+	for i := range rows {
+		require.NoError(t, db.Create(&rows[i]).Error)
+	}
+
+	dirty, err := instanceStore.ListDirtyDeviceReportStates(ctx, orgID, "", 2)
+	require.NoError(t, err)
+	require.Len(t, dirty, 2)
+	require.Equal(t, "fp-1", dirty[0].Fingerprint)
+	require.Equal(t, "fp-2", dirty[1].Fingerprint)
+
+	dirty, err = instanceStore.ListDirtyDeviceReportStates(ctx, orgID, "fp-2", 10)
+	require.NoError(t, err)
+	require.Len(t, dirty, 2)
+	require.Equal(t, "fp-3", dirty[0].Fingerprint)
+	require.Equal(t, "fp-4", dirty[1].Fingerprint)
+	require.True(t, dirty[1].Deleted)
+
+	// A stale acknowledgement must not advance a row that changed while the
+	// report was in flight.
+	advanced, err := instanceStore.AcknowledgeDeviceReport(ctx, orgID, "fp-2", 2)
+	require.NoError(t, err)
+	require.False(t, advanced)
+
+	advanced, err = instanceStore.AcknowledgeDeviceReport(ctx, orgID, "fp-2", 3)
+	require.NoError(t, err)
+	require.True(t, advanced)
+
+	// Reapplying the same acknowledgement is safe and does not move the
+	// token backwards.
+	advanced, err = instanceStore.AcknowledgeDeviceReport(ctx, orgID, "fp-2", 3)
+	require.NoError(t, err)
+	require.False(t, advanced)
+
+	var stored model.DeviceReportState
+	require.NoError(t, db.Where("org_id = ? AND fingerprint = ?", orgID, "fp-2").Take(&stored).Error)
+	require.NotNil(t, stored.AckedToken)
+	require.Equal(t, int64(3), *stored.AckedToken)
+}

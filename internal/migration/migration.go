@@ -31,6 +31,7 @@ import (
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	instancestore "github.com/flightctl/flightctl/internal/store/instance"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
+	storemigrations "github.com/flightctl/flightctl/internal/store/migrations"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -104,6 +105,9 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 // runMainStoreMigrations runs schema migrations for every resource's own store, in the same
 // order the former monolithic DataStore.RunMigrations used, then applies the same
 // post-migration customizations (FK-constraint drop, default-catalog backfill).
+// runMainStoreMigrations keeps the additive migration sequence in one place.
+//
+//nolint:gocyclo // The ordered migration list is intentionally explicit.
 func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLogger, enrollmentSignerName string) error {
 	if err := tx.WithContext(ctx).AutoMigrate(&model.SchemaMigration{}); err != nil {
 		return err
@@ -195,6 +199,9 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 	}
 	if err := deltapreparegenerationstore.NewStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
+	}
+	if err := storemigrations.FederatedDevice(ctx, tx, log); err != nil {
+		return fmt.Errorf("migrate federated device inventory: %w", err)
 	}
 
 	return customizeMigration(ctx, tx, log, enrollmentSignerName)
