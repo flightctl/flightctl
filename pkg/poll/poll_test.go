@@ -227,6 +227,25 @@ func TestCalculateBackoffDelay(t *testing.T) {
 			},
 			tries: 3,
 		},
+		{
+			name: "large attempt counts stay capped at max delay",
+			config: Config{
+				BaseDelay: 5 * time.Second,
+				Factor:    2,
+				MaxDelay:  time.Minute,
+			},
+			tries:    100,
+			expected: time.Minute,
+		},
+		{
+			name: "large attempt counts clamp to max duration without max delay",
+			config: Config{
+				BaseDelay: 5 * time.Second,
+				Factor:    2,
+			},
+			tries:    100,
+			expected: time.Duration(1<<63 - 1),
+		},
 	}
 
 	for _, tt := range tests {

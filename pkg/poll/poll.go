@@ -152,7 +152,13 @@ func CalculateBackoffDelay(cfg *Config, tries int) time.Duration {
 		delay = next
 	}
 
-	delayDuration := time.Duration(delay)
+	// A float64 at or above 2^63 has no time.Duration value. Converting it
+	// directly is implementation-dependent and produces a negative duration on
+	// amd64, so clamp it before converting.
+	delayDuration := time.Duration(1<<63 - 1)
+	if delay < maxDurationFloat {
+		delayDuration = time.Duration(delay)
+	}
 
 	// cap max delay
 	if cfg.MaxDelay > 0 && delayDuration > cfg.MaxDelay {
