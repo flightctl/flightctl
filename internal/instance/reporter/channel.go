@@ -14,7 +14,6 @@ import (
 	flightctlcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/flightctl/flightctl/pkg/version"
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/utils/clock"
@@ -101,6 +100,7 @@ func (r *Reporter) run(ctx context.Context) error {
 		}
 		return err
 	}
+	r.instanceID = identity.InstanceID.String()
 	return r.runChannelWithReconnect(ctx, identity)
 }
 
@@ -355,27 +355,28 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 	go r.readChannel(ctx, stream, incoming, errCh)
 
 	stable := false
-	reportID, err := r.sendHeartbeat(ctx, streamCancel, stream)
+	var inFlight *pendingReport
+
+	// The first report after the handshake carries any changes that
+	// accumulated while disconnected. With no changes it is the heartbeat.
+	report, err := r.sendScheduledReport(ctx, streamCancel, stream)
 	if err != nil {
 		if ctx.Err() != nil {
-			// The send error is the expected context error during shutdown.
 			return stable, nil
 		}
 		r.markDisconnected(ctx)
 		return stable, r.recordRPCError(ctx, err)
 	}
-	inFlight := reportID != ""
+	inFlight = report
+
 	timer := r.deps.Clock.NewTimer(r.cfg.ReportInterval)
 	defer timer.Stop()
 	ackTimeout := r.responseTimeout()
 	ackTimer := r.deps.Clock.NewTimer(ackTimeout)
 	stopTimer(ackTimer)
 	defer ackTimer.Stop()
-	var ackC <-chan time.Time
-	if inFlight {
-		resetTimer(ackTimer, ackTimeout)
-		ackC = ackTimer.C()
-	}
+	resetTimer(ackTimer, ackTimeout)
+	ackC := ackTimer.C()
 
 	for {
 		select {
@@ -396,47 +397,114 @@ func (r *Reporter) runHeartbeatLoop(ctx context.Context, streamCancel context.Ca
 			r.markDisconnected(ctx)
 			r.recordError(ctx, "ReportAckTimeout", err)
 			return stable, err
+		case <-r.grantChanged:
+			if inFlight != nil {
+				// The acknowledgement path re-reads grants and dirty rows.
+				continue
+			}
+			report, err := r.sendDirtyReport(ctx, streamCancel, stream)
+			if err != nil {
+				if ctx.Err() != nil {
+					return stable, nil
+				}
+				r.markDisconnected(ctx)
+				return stable, r.recordRPCError(ctx, err)
+			}
+			if report == nil {
+				resetTimer(timer, r.cfg.ReportInterval)
+				continue
+			}
+			inFlight = report
+			resetTimer(ackTimer, ackTimeout)
+			ackC = ackTimer.C()
 		case msg := <-incoming:
 			if ctx.Err() != nil {
 				return stable, nil
 			}
-			acked, err := r.handleChannelMessage(ctx, identity, organizations, msg, reportID)
+			acked, err := r.handleChannelMessage(ctx, identity, organizations, msg, inFlight)
 			if err != nil {
 				r.markDisconnected(ctx)
 				return stable, err
 			}
-			if acked {
-				stable = true
-				inFlight = false
-				reportID = ""
-				stopTimer(ackTimer)
-				ackC = nil
-				resetTimer(timer, r.cfg.ReportInterval)
+			if !acked {
+				continue
 			}
+			stable = true
+			inFlight = nil
+			stopTimer(ackTimer)
+			ackC = nil
+
+			// A change made while the report was in flight remains dirty.
+			// Send it now rather than waiting for the next cadence.
+			report, err := r.sendDirtyReport(ctx, streamCancel, stream)
+			if err != nil {
+				if ctx.Err() != nil {
+					return stable, nil
+				}
+				r.markDisconnected(ctx)
+				return stable, r.recordRPCError(ctx, err)
+			}
+			if report != nil {
+				inFlight = report
+				resetTimer(ackTimer, ackTimeout)
+				ackC = ackTimer.C()
+			}
+			resetTimer(timer, r.cfg.ReportInterval)
 		case <-timer.C():
 			if ctx.Err() != nil {
 				return stable, nil
 			}
-			if !inFlight {
-				id, err := r.sendHeartbeat(ctx, streamCancel, stream)
+			if inFlight == nil {
+				report, err := r.sendScheduledReport(ctx, streamCancel, stream)
 				if err != nil {
 					if ctx.Err() != nil {
-						// The send error is the expected context error during shutdown.
 						return stable, nil
 					}
 					r.markDisconnected(ctx)
 					return stable, r.recordRPCError(ctx, err)
 				}
-				reportID = id
-				inFlight = id != ""
-				if inFlight {
-					resetTimer(ackTimer, ackTimeout)
-					ackC = ackTimer.C()
-				}
+				inFlight = report
+				resetTimer(ackTimer, ackTimeout)
+				ackC = ackTimer.C()
 			}
 			resetTimer(timer, r.cfg.ReportInterval)
 		}
 	}
+}
+
+func (r *Reporter) sendDirtyReport(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient) (*pendingReport, error) {
+	report, err := r.buildDeviceReport(ctx, r.deps.Clock.Now())
+	if err != nil || report == nil {
+		return report, err
+	}
+	if err := r.sendReport(ctx, streamCancel, stream, report); err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
+func (r *Reporter) sendScheduledReport(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient) (*pendingReport, error) {
+	report, err := r.sendDirtyReport(ctx, streamCancel, stream)
+	if err != nil {
+		return nil, err
+	}
+	if report != nil {
+		return report, nil
+	}
+	heartbeat := r.newHeartbeat()
+	if err := r.sendReport(ctx, streamCancel, stream, heartbeat); err != nil {
+		return nil, err
+	}
+	return heartbeat, nil
+}
+
+func (r *Reporter) sendReport(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, report *pendingReport) error {
+	if report == nil || report.proto == nil {
+		return fmt.Errorf("report payload is required")
+	}
+	return r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
+		Payload: &instancev1.InstanceChannelMessage_Report{Report: report.proto},
+	})
 }
 
 func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceService_InstanceChannelClient, incoming chan<- *instancev1.InstanceChannelMessage, errCh chan<- error) {
@@ -461,19 +529,6 @@ func (r *Reporter) readChannel(ctx context.Context, stream instancev1.InstanceSe
 	}
 }
 
-func (r *Reporter) sendHeartbeat(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient) (string, error) {
-	// A report with no device projections or tombstones is the heartbeat.
-	report := &instancev1.DeviceReport{
-		ReportId: uuid.NewString(),
-	}
-	if err := r.sendChannelMessage(ctx, streamCancel, stream, &instancev1.InstanceChannelMessage{
-		Payload: &instancev1.InstanceChannelMessage_Report{Report: report},
-	}); err != nil {
-		return "", err
-	}
-	return report.ReportId, nil
-}
-
 func (r *Reporter) sendChannelMessage(ctx context.Context, streamCancel context.CancelFunc, stream instancev1.InstanceService_InstanceChannelClient, msg *instancev1.InstanceChannelMessage) error {
 	// Cancel the stream if the send exceeds its bound. Send is synchronous so
 	// message ordering and timing stay unchanged in the common case.
@@ -495,7 +550,7 @@ func (r *Reporter) closeSend(stream instancev1.InstanceService_InstanceChannelCl
 	}
 }
 
-func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, msg *instancev1.InstanceChannelMessage, inFlightReportID string) (bool, error) {
+func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, msg *instancev1.InstanceChannelMessage, inFlight *pendingReport) (bool, error) {
 	switch payload := msg.GetPayload().(type) {
 	case *instancev1.InstanceChannelMessage_Welcome:
 		return false, r.applyGrants(ctx, identity, organizations, payload.Welcome.GetGrants())
@@ -503,10 +558,13 @@ func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.Ins
 		return false, r.applyGrants(ctx, identity, organizations, payload.GrantSet)
 	case *instancev1.InstanceChannelMessage_ReportAck:
 		ack := payload.ReportAck
-		if inFlightReportID == "" || ack.GetReportId() != inFlightReportID {
+		if inFlight == nil || ack.GetReportId() != inFlight.id {
 			err := fmt.Errorf("unexpected report acknowledgement %q", ack.GetReportId())
 			r.recordError(ctx, "ProtocolError", err)
 			return false, &terminalChannelError{err: err}
+		}
+		if err := r.applyReportAck(ctx, inFlight, ack, r.deps.Clock.Now()); err != nil {
+			return false, err
 		}
 		return true, r.markConnected(ctx, identity)
 	case *instancev1.InstanceChannelMessage_Error:
@@ -528,6 +586,7 @@ func (r *Reporter) handleChannelMessage(ctx context.Context, identity *model.Ins
 }
 
 func (r *Reporter) applyGrants(ctx context.Context, identity *model.InstanceIdentity, organizations []*instancev1.ProposedOrganization, grants *instancev1.GrantSet) error {
+	r.setGrants(grants)
 	statuses := make([]domain.ParentConnectionOrganization, 0, len(organizations))
 	for _, organization := range organizations {
 		status := "NotAccepted"
@@ -565,6 +624,7 @@ func (r *Reporter) markConnected(ctx context.Context, identity *model.InstanceId
 	state.LastErrorTime = nil
 	state.LastErrorReason = ""
 	state.LastErrorMessage = ""
+	r.applyRefusalState(state)
 	return r.deps.Store.SaveExportState(ctx, state)
 }
 

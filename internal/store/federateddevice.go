@@ -100,9 +100,9 @@ func (s *FederatedDeviceStore) getDB(ctx context.Context) *gorm.DB {
 }
 
 // InitialMigration creates the three federated-inventory tables, their
-// indexes, and the local dirty-key trigger. It does not alter any existing
-// table, so the previous version can keep running while the migration is
-// applied.
+// indexes, and the triggers that feed local projection and child reporting.
+// It does not alter any existing table, so the previous version can keep
+// running while the migration is applied.
 func (s *FederatedDeviceStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 	if err := db.AutoMigrate(
@@ -121,7 +121,82 @@ func (s *FederatedDeviceStore) InitialMigration(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.createLocalDeviceDirtyTrigger(db)
+	if err := s.createLocalDeviceDirtyTrigger(db); err != nil {
+		return err
+	}
+	return s.createDeviceReportStateTrigger(db)
+}
+
+// createDeviceReportStateTrigger advances the per-device report token in the
+// same transaction as every all_devices change. It covers local devices
+// written by the projection worker and devices learned from downstream
+// instances written by the instance service. A delete keeps a tombstone row
+// until the parent acknowledges it.
+func (s *FederatedDeviceStore) createDeviceReportStateTrigger(db *gorm.DB) error {
+	if !db.Migrator().HasTable(&model.DeviceReportState{}) {
+		return nil
+	}
+	// Creating a trigger requires ownership of the table. The production
+	// migration runs as the owner; application-user callers leave trigger
+	// management to that migration.
+	var canManageTrigger bool
+	if err := db.Raw(`
+		SELECT pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+		FROM pg_catalog.pg_class AS c
+		WHERE c.oid = 'all_devices'::regclass`).Scan(&canManageTrigger).Error; err != nil {
+		return err
+	}
+	if !canManageTrigger {
+		return nil
+	}
+
+	triggerSQL := `
+	DROP TRIGGER IF EXISTS device_report_state_change ON all_devices;
+	DROP FUNCTION IF EXISTS advance_device_report_state();
+
+	CREATE OR REPLACE FUNCTION advance_device_report_state()
+	RETURNS TRIGGER AS $$
+	DECLARE
+		target_org uuid;
+		target_fingerprint text;
+		target_deleted boolean;
+	BEGIN
+		IF TG_OP = 'DELETE' THEN
+			target_org := OLD.org_id;
+			target_fingerprint := OLD.fingerprint;
+			target_deleted := TRUE;
+		ELSE
+			IF TG_OP = 'UPDATE' AND (OLD.org_id <> NEW.org_id OR OLD.fingerprint <> NEW.fingerprint) THEN
+				INSERT INTO device_report_state (org_id, fingerprint, current_token, acked_token, deleted)
+				VALUES (OLD.org_id, OLD.fingerprint, 1, NULL, TRUE)
+				ON CONFLICT (org_id, fingerprint) DO UPDATE SET
+					current_token = device_report_state.current_token + 1,
+					deleted = TRUE;
+			END IF;
+			target_org := NEW.org_id;
+			target_fingerprint := NEW.fingerprint;
+			target_deleted := FALSE;
+		END IF;
+
+		INSERT INTO device_report_state (org_id, fingerprint, current_token, acked_token, deleted)
+		VALUES (target_org, target_fingerprint, 1, NULL, target_deleted)
+		ON CONFLICT (org_id, fingerprint) DO UPDATE SET
+			current_token = device_report_state.current_token + 1,
+			deleted = EXCLUDED.deleted;
+
+		IF TG_OP = 'DELETE' THEN
+			RETURN OLD;
+		END IF;
+		RETURN NEW;
+	END;
+	$$ LANGUAGE plpgsql;
+
+	CREATE TRIGGER device_report_state_change
+	AFTER INSERT OR UPDATE OR DELETE ON all_devices
+	FOR EACH ROW
+	EXECUTE FUNCTION advance_device_report_state();
+	`
+	return db.Exec(triggerSQL).Error
 }
 
 // createLocalDeviceDirtyTrigger records local device keys in

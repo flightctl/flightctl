@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"sync"
 	"time"
 
 	instancev1 "github.com/flightctl/flightctl/api/grpc/instance/v1"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/instance/projection"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	instancestore "github.com/flightctl/flightctl/internal/store/instance"
@@ -29,7 +31,11 @@ import (
 var ErrUnsupportedVersion = errors.New("unsupported instance protocol version")
 
 type Dependencies struct {
-	Store         instancestore.Store
+	Store instancestore.Store
+	// ReportStore is the child-side report persistence. It is optional for
+	// embedders that only need registration and heartbeats; when nil the
+	// reporter uses Store if it implements DeviceReportStore.
+	ReportStore   instancestore.DeviceReportStore
 	Organizations organizationservice.Service
 	Clients       ClientFactory
 	Clock         clock.Clock
@@ -41,6 +47,17 @@ type Reporter struct {
 	cfg                     Config
 	deps                    Dependencies
 	registeredOrganizations []*instancev1.ProposedOrganization
+
+	grantMu       sync.RWMutex
+	grants        map[string]string
+	grantRevision uint64
+	grantChanged  chan struct{}
+	sequence      uint64
+	instanceID    string
+
+	projectionOnce sync.Once
+	projection     *projection.Builder
+	refusals       map[string]*reportRefusal
 }
 
 func New(cfg Config, deps Dependencies) (*Reporter, error) {
@@ -85,7 +102,13 @@ func New(cfg Config, deps Dependencies) (*Reporter, error) {
 		return nil, err
 	}
 
-	return &Reporter{cfg: cfg, deps: deps}, nil
+	return &Reporter{
+		cfg:          cfg,
+		deps:         deps,
+		grants:       make(map[string]string),
+		grantChanged: make(chan struct{}, 1),
+		refusals:     make(map[string]*reportRefusal),
+	}, nil
 }
 
 func (r *Reporter) EnsureIdentity(ctx context.Context) (*model.InstanceIdentity, error) {

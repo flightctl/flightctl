@@ -105,6 +105,9 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 // runMainStoreMigrations runs schema migrations for every resource's own store, in the same
 // order the former monolithic DataStore.RunMigrations used, then applies the same
 // post-migration customizations (FK-constraint drop, default-catalog backfill).
+// runMainStoreMigrations keeps the additive migration sequence in one place.
+//
+//nolint:gocyclo // The ordered migration list is intentionally explicit.
 func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLogger, enrollmentSignerName string) error {
 	if err := tx.WithContext(ctx).AutoMigrate(&model.SchemaMigration{}); err != nil {
 		return err

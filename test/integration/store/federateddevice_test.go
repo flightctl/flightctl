@@ -417,3 +417,82 @@ var _ = Describe("Federated device inventory", func() {
 		})
 	})
 })
+
+var _ = Describe("Device report state tracking", func() {
+	var (
+		log            *logrus.Logger
+		ctx            context.Context
+		orgID          uuid.UUID
+		federatedStore *store.FederatedDeviceStore
+		cfg            *config.Config
+		dbName         string
+		db             *gorm.DB
+		migrationDB    *gorm.DB
+	)
+
+	BeforeEach(func() {
+		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
+		log = flightlog.InitLogs()
+		var err error
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		Expect(err).NotTo(HaveOccurred())
+		migrationDB, err = store.InitMigrationDB(cfg, log, store.WithoutMetricsServer())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(testdb.CloseDB, migrationDB)
+		Expect(store.NewFederatedDeviceStore(migrationDB, log.WithField("pkg", "federated-device-migration")).InitialMigration(ctx)).To(Succeed())
+		federatedStore = store.NewFederatedDeviceStore(db, log.WithField("pkg", "federated-device-store"))
+		orgID = uuid.New()
+	})
+
+	AfterEach(func() {
+		Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed())
+	})
+
+	readState := func(fingerprint string) model.DeviceReportState {
+		var state model.DeviceReportState
+		Expect(db.Where("org_id = ? AND fingerprint = ?", orgID, fingerprint).Take(&state).Error).To(Succeed())
+		return state
+	}
+
+	It("should advance the token on insert, update, and delete and keep a tombstone", func() {
+		device := newFederatedDevice(orgID, "fp-1", "device-1", "child-1", "child-org", map[string]string{"revision": "1"}, time.Now().UTC())
+		Expect(federatedStore.Upsert(ctx, device)).To(Succeed())
+
+		state := readState("fp-1")
+		Expect(state.CurrentToken).To(Equal(int64(1)))
+		Expect(state.AckedToken).To(BeNil())
+		Expect(state.Deleted).To(BeFalse())
+
+		device.Labels = model.MakeJSONMap(map[string]string{"revision": "2"})
+		Expect(federatedStore.Upsert(ctx, device)).To(Succeed())
+		state = readState("fp-1")
+		Expect(state.CurrentToken).To(Equal(int64(2)))
+
+		acked := int64(2)
+		Expect(db.Model(&model.DeviceReportState{}).Where("org_id = ? AND fingerprint = ?", orgID, "fp-1").Update("acked_token", acked).Error).To(Succeed())
+		state = readState("fp-1")
+		Expect(state.IsDirty()).To(BeFalse())
+
+		device.Labels = model.MakeJSONMap(map[string]string{"revision": "3"})
+		Expect(federatedStore.Upsert(ctx, device)).To(Succeed())
+		state = readState("fp-1")
+		Expect(state.CurrentToken).To(Equal(int64(3)))
+		Expect(state.IsDirty()).To(BeTrue())
+
+		deleted, err := federatedStore.Delete(ctx, orgID, "fp-1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleted).To(BeTrue())
+		state = readState("fp-1")
+		Expect(state.CurrentToken).To(Equal(int64(4)))
+		Expect(state.Deleted).To(BeTrue())
+		Expect(state.AckedToken).ToNot(BeNil())
+		Expect(*state.AckedToken).To(Equal(int64(2)))
+		Expect(state.IsDirty()).To(BeTrue())
+
+		recreated := newFederatedDevice(orgID, "fp-1", "device-1", "child-1", "child-org", map[string]string{"revision": "4"}, time.Now().UTC())
+		Expect(federatedStore.Upsert(ctx, recreated)).To(Succeed())
+		state = readState("fp-1")
+		Expect(state.CurrentToken).To(Equal(int64(5)))
+		Expect(state.Deleted).To(BeFalse())
+	})
+})
