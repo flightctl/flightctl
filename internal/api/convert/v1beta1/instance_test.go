@@ -31,7 +31,7 @@ func TestParentConnectionFromDomain(t *testing.T) {
 		},
 		RefusedItemCount: 1,
 		RefusedItems: []domain.ParentConnectionRefusedItem{
-			{Kind: "Device", Name: "edge-1", Organization: "org-a", InstanceID: "instance-2", Reason: "NotGranted", NextTryTime: &now},
+			{Fingerprint: "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f", Name: "edge-1", Organization: "org-a", Reason: "NotGranted", NextTryTime: &now},
 		},
 	})
 
@@ -45,7 +45,10 @@ func TestParentConnectionFromDomain(t *testing.T) {
 	require.Len(t, result.Organizations, 1)
 	require.Equal(t, "Org A", result.Organizations[0].DisplayName)
 	require.Len(t, result.RefusedItems, 1)
-	require.Equal(t, "instance-2", *result.RefusedItems[0].InstanceId)
+	require.Equal(t, "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f", result.RefusedItems[0].Fingerprint)
+	require.Equal(t, "edge-1", result.RefusedItems[0].Name)
+	require.Equal(t, "org-a", result.RefusedItems[0].Organization)
+	require.Equal(t, "NotGranted", result.RefusedItems[0].Reason)
 	require.Equal(t, now, *result.RefusedItems[0].NextTryTime)
 }
 

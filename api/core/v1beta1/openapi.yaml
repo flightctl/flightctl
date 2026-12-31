@@ -13052,29 +13052,26 @@ components:
         - message
     ParentConnectionRefusedItem:
       type: object
-      description: An item refused by the parent during reporting.
+      description: A device refused by the parent during reporting.
       properties:
-        kind:
+        fingerprint:
           type: string
-          description: The kind of the refused item.
+          description: The fingerprint of the refused device.
         name:
           type: string
-          description: The name of the refused item.
+          description: The name of the refused device.
         organization:
           type: string
-          description: The organization of the refused item.
-        instanceId:
-          type: string
-          description: The instance ID associated with the refused item.
+          description: The organization of the refused device.
         reason:
           type: string
-          description: Why the parent refused the item.
+          description: Why the parent refused the device.
         nextTryTime:
           type: string
           format: date-time
-          description: When the child may retry the refused item.
+          description: When the child may retry the refused device.
       required:
-        - kind
+        - fingerprint
         - name
         - organization
         - reason

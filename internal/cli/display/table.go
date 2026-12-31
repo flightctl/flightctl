@@ -445,9 +445,13 @@ func (f *TableFormatter) printParentConnectionTable(w *tabwriter.Writer, connect
 
 	fmt.Fprintf(w, "REFUSED ITEMS\t%d\n", connection.RefusedItemCount)
 	if len(connection.RefusedItems) > 0 {
-		f.printHeaderRowLn(w, "KIND", "NAME", "ORGANIZATION", "REASON")
+		f.printHeaderRowLn(w, "FINGERPRINT", "NAME", "ORGANIZATION", "REASON", "NEXT RETRY")
 		for _, item := range connection.RefusedItems {
-			f.printTableRowLn(w, item.Kind, item.Name, item.Organization, item.Reason)
+			nextRetry := NoneString
+			if item.NextTryTime != nil {
+				nextRetry = fmt.Sprintf("%s (%s)", item.NextTryTime.Format(time.RFC3339), humanize.Time(*item.NextTryTime))
+			}
+			f.printTableRowLn(w, item.Fingerprint, item.Name, item.Organization, item.Reason, nextRetry)
 		}
 	}
 	return nil

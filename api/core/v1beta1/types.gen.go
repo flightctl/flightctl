@@ -4055,24 +4055,21 @@ type ParentConnectionOrganization struct {
 	Status string `json:"status"`
 }
 
-// ParentConnectionRefusedItem An item refused by the parent during reporting.
+// ParentConnectionRefusedItem A device refused by the parent during reporting.
 type ParentConnectionRefusedItem struct {
-	// InstanceId The instance ID associated with the refused item.
-	InstanceId *string `json:"instanceId,omitempty"`
+	// Fingerprint The fingerprint of the refused device.
+	Fingerprint string `json:"fingerprint"`
 
-	// Kind The kind of the refused item.
-	Kind string `json:"kind"`
-
-	// Name The name of the refused item.
+	// Name The name of the refused device.
 	Name string `json:"name"`
 
-	// NextTryTime When the child may retry the refused item.
+	// NextTryTime When the child may retry the refused device.
 	NextTryTime *time.Time `json:"nextTryTime,omitempty"`
 
-	// Organization The organization of the refused item.
+	// Organization The organization of the refused device.
 	Organization string `json:"organization"`
 
-	// Reason Why the parent refused the item.
+	// Reason Why the parent refused the device.
 	Reason string `json:"reason"`
 }
 

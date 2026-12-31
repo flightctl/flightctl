@@ -126,8 +126,8 @@ func TestGetParentConnection(t *testing.T) {
 				}},
 				RefusedItemCount: 2,
 				RefusedItems: model.JSONField[[]domain.ParentConnectionRefusedItem]{Data: []domain.ParentConnectionRefusedItem{
-					{Kind: "Device", Name: "edge-a", Organization: orgAID.String(), Reason: "NotGranted"},
-					{Kind: "Device", Name: "edge-b", Organization: orgBID.String(), Reason: "NotGranted"},
+					{Fingerprint: "fingerprint-a", Name: "edge-a", Organization: orgAID.String(), Reason: "NotGranted"},
+					{Fingerprint: "fingerprint-b", Name: "edge-b", Organization: orgBID.String(), Reason: "NotGranted"},
 				}},
 			},
 			identity: identity.NewMappedIdentity(
@@ -146,7 +146,10 @@ func TestGetParentConnection(t *testing.T) {
 				require.Equal(t, orgAID.String(), connection.Organizations[0].ID)
 				require.Equal(t, 1, connection.RefusedItemCount)
 				require.Len(t, connection.RefusedItems, 1)
+				require.Equal(t, "fingerprint-a", connection.RefusedItems[0].Fingerprint)
+				require.Equal(t, "edge-a", connection.RefusedItems[0].Name)
 				require.Equal(t, orgAID.String(), connection.RefusedItems[0].Organization)
+				require.Equal(t, "NotGranted", connection.RefusedItems[0].Reason)
 			},
 		},
 		{

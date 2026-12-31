@@ -38,7 +38,7 @@ var _ = Describe("Instance reporter", func() {
 		instanceStore := newInstanceStore(t, ctx)
 
 		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
-		reporterUnderTest := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		reporterUnderTest := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, config.MinReportInterval)
 		stop := startReporter(t, reporterUnderTest)
 		defer stop()
 
@@ -65,7 +65,7 @@ var _ = Describe("Instance reporter", func() {
 		stop()
 
 		// After approval the bootstrap material is no longer needed.
-		restarted := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), nil, nil, 50*time.Millisecond)
+		restarted := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), nil, nil, config.MinReportInterval)
 		reportsBefore := len(server.Reports())
 		stopRestarted := startReporter(t, restarted)
 		defer stopRestarted()
@@ -89,7 +89,7 @@ var _ = Describe("Instance reporter", func() {
 		instanceStore := newInstanceStore(t, ctx)
 
 		firstCert, firstKey := server.NewClientCertificate(t, "bootstrap:first")
-		first := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), firstCert, firstKey, 50*time.Millisecond)
+		first := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), firstCert, firstKey, config.MinReportInterval)
 		stopFirst := startReporter(t, first)
 		identity := waitForIdentity(t, ctx, instanceStore)
 		require.Eventually(t, func() bool {
@@ -98,7 +98,7 @@ var _ = Describe("Instance reporter", func() {
 		stopFirst()
 
 		secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
-		second := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
+		second := newIntegrationReporter(t, instanceStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, config.MinReportInterval)
 		stopSecond := startReporter(t, second)
 		defer stopSecond()
 		require.Eventually(t, func() bool {
@@ -126,7 +126,7 @@ var _ = Describe("Instance reporter", func() {
 
 		firstStore := newInstanceStore(t, ctx)
 		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:first")
-		first := newIntegrationReporter(t, firstStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		first := newIntegrationReporter(t, firstStore, "https://"+server.Addr(), server.CABundle(), bootstrapCert, bootstrapKey, config.MinReportInterval)
 		stopFirst := startReporter(t, first)
 		firstIdentity := waitForIdentity(t, ctx, firstStore)
 		require.Eventually(t, func() bool {
@@ -136,7 +136,7 @@ var _ = Describe("Instance reporter", func() {
 
 		secondStore := newInstanceStore(t, ctx)
 		secondCert, secondKey := server.NewClientCertificate(t, "bootstrap:second")
-		second := newIntegrationReporter(t, secondStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, 50*time.Millisecond)
+		second := newIntegrationReporter(t, secondStore, "https://"+server.Addr(), server.CABundle(), secondCert, secondKey, config.MinReportInterval)
 		stopSecond := startReporter(t, second)
 		defer stopSecond()
 		secondIdentity := waitForIdentity(t, ctx, secondStore)
@@ -162,7 +162,7 @@ var _ = Describe("Instance reporter", func() {
 		require.NoError(t, listener.Close())
 
 		bootstrapCert, bootstrapKey := server.NewClientCertificate(t, "bootstrap:test")
-		reporterUnderTest := newIntegrationReporter(t, instanceStore, unreachableURL, server.CABundle(), bootstrapCert, bootstrapKey, 50*time.Millisecond)
+		reporterUnderTest := newIntegrationReporter(t, instanceStore, unreachableURL, server.CABundle(), bootstrapCert, bootstrapKey, config.MinReportInterval)
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		done := make(chan error, 1)

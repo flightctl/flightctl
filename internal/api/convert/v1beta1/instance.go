@@ -58,17 +58,13 @@ func (c *instanceConverter) ParentConnectionFromDomain(in *domain.ParentConnecti
 		})
 	}
 	for _, item := range in.RefusedItems {
-		refused := apiv1beta1.ParentConnectionRefusedItem{
-			Kind:         item.Kind,
+		out.RefusedItems = append(out.RefusedItems, apiv1beta1.ParentConnectionRefusedItem{
+			Fingerprint:  item.Fingerprint,
 			Name:         item.Name,
 			Organization: item.Organization,
 			Reason:       item.Reason,
 			NextTryTime:  item.NextTryTime,
-		}
-		if item.InstanceID != "" {
-			refused.InstanceId = &item.InstanceID
-		}
-		out.RefusedItems = append(out.RefusedItems, refused)
+		})
 	}
 	return out
 }

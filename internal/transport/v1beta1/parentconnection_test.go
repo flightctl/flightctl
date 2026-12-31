@@ -29,7 +29,7 @@ func TestGetParentConnection(t *testing.T) {
 		},
 		RefusedItemCount: 1,
 		RefusedItems: []domain.ParentConnectionRefusedItem{
-			{Kind: "Device", Name: "edge-1", Organization: "org-a", Reason: "NotGranted"},
+			{Fingerprint: "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f", Name: "edge-1", Organization: "org-a", Reason: "NotGranted"},
 		},
 	}, domain.StatusOK())
 	handler := &TransportHandler{parentconnection: service, converter: convertv1beta1.NewConverter()}
@@ -49,7 +49,10 @@ func TestGetParentConnection(t *testing.T) {
 	require.Len(t, body.Organizations, 1)
 	require.Equal(t, "org-a", body.Organizations[0].Id)
 	require.Len(t, body.RefusedItems, 1)
-	require.Equal(t, "Device", body.RefusedItems[0].Kind)
+	require.Equal(t, "7f3a9c2e8b1d4f6a5c0e9b7d2a4f8c1e6b3d5a9f0c2e7b4d8a1f6c3e9b5d2a7f", body.RefusedItems[0].Fingerprint)
+	require.Equal(t, "edge-1", body.RefusedItems[0].Name)
+	require.Equal(t, "org-a", body.RefusedItems[0].Organization)
+	require.Equal(t, "NotGranted", body.RefusedItems[0].Reason)
 }
 
 func TestGetParentConnectionReturnsServiceError(t *testing.T) {

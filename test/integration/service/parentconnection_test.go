@@ -57,7 +57,11 @@ var _ = Describe("Parent connection API", func() {
 				{ID: orgAID.String(), DisplayName: "Org A", Status: "Reported"},
 				{ID: orgBID.String(), DisplayName: "Org B", Status: "NotAccepted"},
 			}},
-			RefusedItems: model.JSONField[[]domain.ParentConnectionRefusedItem]{Data: []domain.ParentConnectionRefusedItem{}},
+			RefusedItemCount: 2,
+			RefusedItems: model.JSONField[[]domain.ParentConnectionRefusedItem]{Data: []domain.ParentConnectionRefusedItem{
+				{Fingerprint: "fingerprint-a", Name: "edge-a", Organization: orgAID.String(), Reason: "NotGranted"},
+				{Fingerprint: "fingerprint-b", Name: "edge-b", Organization: orgBID.String(), Reason: "NotGranted"},
+			}},
 		}))
 
 		service := instanceservice.NewServiceHandler(instanceStore)
@@ -80,6 +84,12 @@ var _ = Describe("Parent connection API", func() {
 		require.Equal(t, "child", *adminView.DisplayName)
 		require.Equal(t, "https://parent:7445", *adminView.ParentUrl)
 		require.Len(t, adminView.Organizations, 2)
+		require.Equal(t, int32(2), adminView.RefusedItemCount)
+		require.Len(t, adminView.RefusedItems, 2)
+		require.Equal(t, "fingerprint-a", adminView.RefusedItems[0].Fingerprint)
+		require.Equal(t, "edge-a", adminView.RefusedItems[0].Name)
+		require.Equal(t, orgAID.String(), adminView.RefusedItems[0].Organization)
+		require.Equal(t, "NotGranted", adminView.RefusedItems[0].Reason)
 
 		orgAdminCtx := context.WithValue(ctx, consts.MappedIdentityCtxKey,
 			identity.NewMappedIdentity(
@@ -99,6 +109,10 @@ var _ = Describe("Parent connection API", func() {
 		require.NoError(t, json.NewDecoder(response.Body).Decode(&orgAdminView))
 		require.Len(t, orgAdminView.Organizations, 1)
 		require.Equal(t, orgAID.String(), orgAdminView.Organizations[0].Id)
+		require.Equal(t, int32(1), orgAdminView.RefusedItemCount)
+		require.Len(t, orgAdminView.RefusedItems, 1)
+		require.Equal(t, "fingerprint-a", orgAdminView.RefusedItems[0].Fingerprint)
+		require.Equal(t, orgAID.String(), orgAdminView.RefusedItems[0].Organization)
 
 		stale := time.Now().Add(-time.Hour)
 		require.NoError(t, instanceStore.SaveExportState(ctx, &model.InstanceExportState{
