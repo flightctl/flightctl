@@ -180,6 +180,7 @@ func validProjection(orgID uuid.UUID) *instancev1.DeviceProjection {
 	return &instancev1.DeviceProjection{
 		Fingerprint:    "fingerprint-1",
 		Name:           "device-1",
+		Token:          7,
 		SourceInstance: "child-1",
 		SourceOrg:      orgID.String(),
 		Labels:         map[string]string{"site": "factory-a"},
@@ -224,6 +225,8 @@ func TestIngestReportAcceptsValidProjection(t *testing.T) {
 	require.Equal(t, "report-1", ack.GetReportId())
 	require.Len(t, ack.GetResults(), 1)
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[0].GetStatus())
+	require.Equal(t, int64(7), ack.GetResults()[0].GetToken())
+	require.Equal(t, "device-1", ack.GetResults()[0].GetName())
 
 	stored, err := inventory.Find(context.Background(), parentOrgID, "fingerprint-1")
 	require.NoError(t, err)
@@ -379,6 +382,8 @@ func TestIngestReportValidation(t *testing.T) {
 			require.Len(t, ack.GetResults(), 1)
 			require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[0].GetStatus())
 			require.Equal(t, tt.wantReason, ack.GetResults()[0].GetReason())
+			require.Equal(t, report.Devices[0].GetToken(), ack.GetResults()[0].GetToken())
+			require.Equal(t, report.Devices[0].GetName(), ack.GetResults()[0].GetName())
 			require.Zero(t, inventory.count())
 			require.Equal(t, 1, recorder.count())
 			require.Equal(t, domain.EventReasonInstanceDeviceRefused, recorder.events[0].event.Reason)
@@ -423,20 +428,29 @@ func TestIngestReportMixedBatchCommitsValidItems(t *testing.T) {
 	ingestor := newTestIngestor(t, inventory, recorder)
 	child := testChild(orgID, parentOrgID)
 
+	valid := validProjection(orgID)
+	valid.Token = 11
+	valid.Name = "device-valid"
 	invalid := validProjection(orgID)
 	invalid.Fingerprint = "fingerprint-2"
+	invalid.Token = 12
+	invalid.Name = "device-invalid"
 	invalid.StatusJson = []byte(`{"password":"secret"}`)
 
 	ack, err := ingestor.IngestReport(context.Background(), child, &instancev1.DeviceReport{
 		ReportId:     "report-mixed",
 		Organization: orgID.String(),
-		Devices:      []*instancev1.DeviceProjection{validProjection(orgID), invalid},
+		Devices:      []*instancev1.DeviceProjection{valid, invalid},
 	})
 	require.NoError(t, err)
 	require.Len(t, ack.GetResults(), 2)
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[0].GetStatus())
+	require.Equal(t, int64(11), ack.GetResults()[0].GetToken())
+	require.Equal(t, "device-valid", ack.GetResults()[0].GetName())
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[1].GetStatus())
 	require.Equal(t, ReasonForbiddenField, ack.GetResults()[1].GetReason())
+	require.Equal(t, int64(12), ack.GetResults()[1].GetToken())
+	require.Equal(t, "device-invalid", ack.GetResults()[1].GetName())
 
 	stored, err := inventory.Find(context.Background(), parentOrgID, "fingerprint-1")
 	require.NoError(t, err)
@@ -445,6 +459,72 @@ func TestIngestReportMixedBatchCommitsValidItems(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, missing)
 	require.Equal(t, 1, recorder.count())
+}
+
+func TestIngestReportMixedBatchEchoesTokenAndName(t *testing.T) {
+	orgID := uuid.New()
+	parentOrgID := uuid.New()
+	inventory := newFakeInventory()
+	recorder := &eventRecorder{}
+	ingestor := newTestIngestor(t, inventory, recorder)
+	child := testChild(orgID, parentOrgID)
+	ctx := context.Background()
+
+	seed := func(fingerprint, sourceInstance, sourceOrg string, isLocal bool) {
+		require.NoError(t, inventory.Upsert(ctx, &model.FederatedDevice{
+			OrgID:          parentOrgID,
+			Fingerprint:    fingerprint,
+			Name:           fingerprint,
+			SourceInstance: sourceInstance,
+			SourceOrg:      sourceOrg,
+			IsLocal:        isLocal,
+			Labels:         model.MakeJSONMap(map[string]string{}),
+			LastReceivedAt: time.Now(),
+		}))
+	}
+	seed("fingerprint-tombstoned", "child-1", orgID.String(), false)
+	seed("fingerprint-local", "parent-1", orgID.String(), true)
+
+	accepted := validProjection(orgID)
+	accepted.Fingerprint = "fingerprint-accepted"
+	accepted.Name = "device-accepted"
+	accepted.Token = 31
+	refused := validProjection(orgID)
+	refused.Fingerprint = "fingerprint-refused"
+	refused.Name = "device-refused"
+	refused.Token = 32
+	refused.StatusJson = []byte(`{"password":"secret"}`)
+
+	ack, err := ingestor.IngestReport(ctx, child, &instancev1.DeviceReport{
+		ReportId:     "report-mixed-identities",
+		Organization: orgID.String(),
+		Devices:      []*instancev1.DeviceProjection{accepted, refused},
+		Tombstones: []*instancev1.DeviceTombstone{
+			{Fingerprint: "fingerprint-tombstoned", Token: 33},
+			{Fingerprint: "fingerprint-local", Token: 34},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, ack.GetResults(), 4)
+
+	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[0].GetStatus())
+	require.Equal(t, int64(31), ack.GetResults()[0].GetToken())
+	require.Equal(t, "device-accepted", ack.GetResults()[0].GetName())
+
+	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[1].GetStatus())
+	require.Equal(t, ReasonForbiddenField, ack.GetResults()[1].GetReason())
+	require.Equal(t, int64(32), ack.GetResults()[1].GetToken())
+	require.Equal(t, "device-refused", ack.GetResults()[1].GetName())
+
+	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[2].GetStatus())
+	require.True(t, ack.GetResults()[2].GetDeleted())
+	require.Equal(t, int64(33), ack.GetResults()[2].GetToken())
+	require.Equal(t, "fingerprint-tombstoned", ack.GetResults()[2].GetName())
+
+	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[3].GetStatus())
+	require.Equal(t, ReasonTombstoneNotAuthorized, ack.GetResults()[3].GetReason())
+	require.Equal(t, int64(34), ack.GetResults()[3].GetToken())
+	require.Equal(t, "fingerprint-local", ack.GetResults()[3].GetName())
 }
 
 func TestIngestReportIsIdempotent(t *testing.T) {
@@ -534,20 +614,28 @@ func TestIngestReportTombstones(t *testing.T) {
 	ack, err := ingestor.IngestReport(ctx, child, &instancev1.DeviceReport{
 		Organization: orgID.String(),
 		Tombstones: []*instancev1.DeviceTombstone{
-			{Fingerprint: "fingerprint-1"},
-			{Fingerprint: "fingerprint-missing"},
-			{Fingerprint: "fingerprint-local"},
-			{Fingerprint: "fingerprint-other"},
+			{Fingerprint: "fingerprint-1", Token: 21},
+			{Fingerprint: "fingerprint-missing", Token: 22},
+			{Fingerprint: "fingerprint-local", Token: 23},
+			{Fingerprint: "fingerprint-other", Token: 24},
 		},
 	})
 	require.NoError(t, err)
 	require.Len(t, ack.GetResults(), 4)
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[0].GetStatus())
 	require.True(t, ack.GetResults()[0].GetDeleted())
+	require.Equal(t, int64(21), ack.GetResults()[0].GetToken())
+	require.Equal(t, "fingerprint-1", ack.GetResults()[0].GetName())
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_ACCEPTED, ack.GetResults()[1].GetStatus(), "an unknown tombstone is idempotent")
+	require.Equal(t, int64(22), ack.GetResults()[1].GetToken())
+	require.Equal(t, "fingerprint-missing", ack.GetResults()[1].GetName())
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[2].GetStatus(), "a local row must not be deleted")
 	require.Equal(t, ReasonTombstoneNotAuthorized, ack.GetResults()[2].GetReason())
+	require.Equal(t, int64(23), ack.GetResults()[2].GetToken())
+	require.Equal(t, "fingerprint-local", ack.GetResults()[2].GetName())
 	require.Equal(t, instancev1.ItemStatus_ITEM_STATUS_REFUSED, ack.GetResults()[3].GetStatus(), "another child's row must not be deleted")
+	require.Equal(t, int64(24), ack.GetResults()[3].GetToken())
+	require.Equal(t, "fingerprint-other", ack.GetResults()[3].GetName())
 
 	remaining, err := inventory.Find(ctx, parentOrgID, "fingerprint-1")
 	require.NoError(t, err)

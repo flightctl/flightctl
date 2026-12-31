@@ -152,18 +152,25 @@ var _ = Describe("Parent device ingestion", func() {
 		harness := newIngestHarness(GinkgoT(), ctx, child)
 		defer harness.cleanup(ctx)
 
+		valid := ingestProjection(childOrgID, "fingerprint-1")
+		valid.Token = 101
 		invalid := ingestProjection(childOrgID, "fingerprint-2")
+		invalid.Token = 102
 		invalid.StatusJson = []byte(`{"summary":{"status":"Online"},"password":"secret"}`)
 		ack, err := harness.ingestor.IngestReport(ctx, child, &instancev1.DeviceReport{
 			ReportId:     "report-mixed",
 			Organization: childOrgID.String(),
-			Devices:      []*instancev1.DeviceProjection{ingestProjection(childOrgID, "fingerprint-1"), invalid},
+			Devices:      []*instancev1.DeviceProjection{valid, invalid},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ack.GetResults()).To(HaveLen(2))
 		Expect(ack.GetResults()[0].GetStatus()).To(Equal(instancev1.ItemStatus_ITEM_STATUS_ACCEPTED))
+		Expect(ack.GetResults()[0].GetToken()).To(Equal(int64(101)))
+		Expect(ack.GetResults()[0].GetName()).To(Equal("device-fingerprint-1"))
 		Expect(ack.GetResults()[1].GetStatus()).To(Equal(instancev1.ItemStatus_ITEM_STATUS_REFUSED))
 		Expect(ack.GetResults()[1].GetReason()).To(Equal(ingest.ReasonForbiddenField))
+		Expect(ack.GetResults()[1].GetToken()).To(Equal(int64(102)))
+		Expect(ack.GetResults()[1].GetName()).To(Equal("device-fingerprint-2"))
 
 		Expect(harness.device(ctx, parentOrgID, "fingerprint-1")).NotTo(BeNil())
 		Expect(harness.device(ctx, parentOrgID, "fingerprint-2")).To(BeNil())
@@ -264,11 +271,13 @@ var _ = Describe("Parent device ingestion", func() {
 
 		ack, err := harness.ingestor.IngestReport(ctx, child, &instancev1.DeviceReport{
 			Organization: childOrgID.String(),
-			Tombstones:   []*instancev1.DeviceTombstone{{Fingerprint: "fingerprint-1"}},
+			Tombstones:   []*instancev1.DeviceTombstone{{Fingerprint: "fingerprint-1", Token: 201}},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ack.GetResults()[0].GetStatus()).To(Equal(instancev1.ItemStatus_ITEM_STATUS_ACCEPTED))
 		Expect(ack.GetResults()[0].GetDeleted()).To(BeTrue())
+		Expect(ack.GetResults()[0].GetToken()).To(Equal(int64(201)))
+		Expect(ack.GetResults()[0].GetName()).To(Equal("fingerprint-1"))
 		Expect(harness.device(ctx, parentOrgID, "fingerprint-1")).To(BeNil())
 		Expect(harness.device(ctx, parentOrgID, "fingerprint-2")).NotTo(BeNil())
 	})

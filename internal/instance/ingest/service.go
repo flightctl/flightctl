@@ -113,6 +113,37 @@ func (c Child) ownsSource(instanceID string) bool {
 	return ok
 }
 
+// resultIdentity is the part of a reported item that must be echoed in its
+// DeviceResult so the child can match the acknowledgement to the exact token
+// it sent, even when the same fingerprint is reported more than once.
+type resultIdentity struct {
+	fingerprint string
+	name        string
+	token       int64
+}
+
+func projectionIdentity(projection *instancev1.DeviceProjection) resultIdentity {
+	fingerprint := strings.TrimSpace(projection.GetFingerprint())
+	name := strings.TrimSpace(projection.GetName())
+	if name == "" {
+		name = fingerprint
+	}
+	return resultIdentity{
+		fingerprint: fingerprint,
+		name:        name,
+		token:       projection.GetToken(),
+	}
+}
+
+func tombstoneIdentity(tombstone *instancev1.DeviceTombstone) resultIdentity {
+	fingerprint := strings.TrimSpace(tombstone.GetFingerprint())
+	return resultIdentity{
+		fingerprint: fingerprint,
+		name:        fingerprint,
+		token:       tombstone.GetToken(),
+	}
+}
+
 // InventoryStore is the all_devices persistence used by ingestion. The
 // federated device store implements it. No method touches the local devices
 // table.
@@ -246,10 +277,10 @@ func (i *Ingestor) IngestReport(ctx context.Context, child Child, report *instan
 		// An empty report with no organization is the heartbeat. An item
 		// without an organization can never be authorized.
 		for _, projection := range report.GetDevices() {
-			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, projection.GetFingerprint(), ReasonNotGranted, "report organization is required"))
+			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, projectionIdentity(projection), ReasonNotGranted, "report organization is required"))
 		}
 		for _, tombstone := range report.GetTombstones() {
-			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, tombstone.GetFingerprint(), ReasonNotGranted, "report organization is required"))
+			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, tombstoneIdentity(tombstone), ReasonNotGranted, "report organization is required"))
 		}
 		return ack, nil
 	}
@@ -257,10 +288,10 @@ func (i *Ingestor) IngestReport(ctx context.Context, child Child, report *instan
 	grant, granted := child.grantFor(childOrg)
 	if !granted {
 		for _, projection := range report.GetDevices() {
-			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, projection.GetFingerprint(), ReasonNotGranted, "child organization is not granted"))
+			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, projectionIdentity(projection), ReasonNotGranted, "child organization is not granted"))
 		}
 		for _, tombstone := range report.GetTombstones() {
-			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, tombstone.GetFingerprint(), ReasonNotGranted, "child organization is not granted"))
+			ack.Results = append(ack.Results, i.refuse(ctx, uuid.Nil, child, childOrg, tombstoneIdentity(tombstone), ReasonNotGranted, "child organization is not granted"))
 		}
 		return ack, nil
 	}
@@ -288,19 +319,17 @@ func (i *Ingestor) IngestReport(ctx context.Context, child Child, report *instan
 }
 
 func (i *Ingestor) ingestProjection(ctx context.Context, child Child, parentOrgID uuid.UUID, childOrg string, projection *instancev1.DeviceProjection) (*instancev1.DeviceResult, error) {
-	fingerprint := strings.TrimSpace(projection.GetFingerprint())
+	identity := projectionIdentity(projection)
+	fingerprint := identity.fingerprint
 	if err := validateFingerprint(fingerprint); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidFingerprint, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidFingerprint, err.Error()), nil
 	}
-	name := strings.TrimSpace(projection.GetName())
-	if name == "" {
-		name = fingerprint
-	}
+	name := identity.name
 	if err := validateName(name); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidName, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidName, err.Error()), nil
 	}
 	if err := i.validateSource(child, childOrg, projection.GetSourceInstance(), projection.GetSourceOrg()); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, sourceReason(err), err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, sourceReason(err), err.Error()), nil
 	}
 
 	device := &model.FederatedDevice{
@@ -314,7 +343,7 @@ func (i *Ingestor) ingestProjection(ctx context.Context, child Child, parentOrgI
 		LastReceivedAt: i.now().UTC(),
 	}
 	if err := validateLabels(device.Labels); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidLabels, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidLabels, err.Error()), nil
 	}
 	if len(projection.GetStatusJson()) > 0 {
 		device.Status = model.MakeJSONField(appendJSON(projection.GetStatusJson()))
@@ -324,17 +353,17 @@ func (i *Ingestor) ingestProjection(ctx context.Context, child Child, parentOrgI
 	}
 	catalogRefs, err := joinReferenceRecords("catalog_refs", projection.GetCatalogRefsJson())
 	if err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidProjection, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidProjection, err.Error()), nil
 	}
 	device.CatalogRefs = catalogRefs
 	repositoryRefs, err := joinReferenceRecords("repository_refs", projection.GetRepositoryRefsJson())
 	if err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidProjection, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidProjection, err.Error()), nil
 	}
 	device.RepositoryRefs = repositoryRefs
 
 	if err := device.Validate(); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, classifyProjectionError(err), err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, classifyProjectionError(err), err.Error()), nil
 	}
 	if err := i.inventory.Upsert(ctx, device); err != nil {
 		return nil, fmt.Errorf("upsert device %s: %w", fingerprint, err)
@@ -342,13 +371,16 @@ func (i *Ingestor) ingestProjection(ctx context.Context, child Child, parentOrgI
 	return &instancev1.DeviceResult{
 		Fingerprint: fingerprint,
 		Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
+		Token:       identity.token,
+		Name:        identity.name,
 	}, nil
 }
 
 func (i *Ingestor) ingestTombstone(ctx context.Context, child Child, parentOrgID uuid.UUID, childOrg string, tombstone *instancev1.DeviceTombstone) (*instancev1.DeviceResult, error) {
-	fingerprint := strings.TrimSpace(tombstone.GetFingerprint())
+	identity := tombstoneIdentity(tombstone)
+	fingerprint := identity.fingerprint
 	if err := validateFingerprint(fingerprint); err != nil {
-		return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonInvalidFingerprint, err.Error()), nil
+		return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonInvalidFingerprint, err.Error()), nil
 	}
 
 	existing, err := i.inventory.Find(ctx, parentOrgID, fingerprint)
@@ -360,7 +392,7 @@ func (i *Ingestor) ingestTombstone(ctx context.Context, child Child, parentOrgID
 		// owned by another child are never deleted by a tombstone.
 		if existing.IsLocal || !child.ownsSource(existing.SourceInstance) ||
 			(existing.SourceInstance == child.InstanceID && existing.SourceOrg != childOrg) {
-			return i.refuse(ctx, parentOrgID, child, childOrg, fingerprint, ReasonTombstoneNotAuthorized, "tombstone names a device owned by another source"), nil
+			return i.refuse(ctx, parentOrgID, child, childOrg, identity, ReasonTombstoneNotAuthorized, "tombstone names a device owned by another source"), nil
 		}
 		if _, err := i.inventory.Delete(ctx, parentOrgID, fingerprint); err != nil {
 			return nil, fmt.Errorf("delete device %s: %w", fingerprint, err)
@@ -370,6 +402,8 @@ func (i *Ingestor) ingestTombstone(ctx context.Context, child Child, parentOrgID
 		Fingerprint: fingerprint,
 		Status:      instancev1.ItemStatus_ITEM_STATUS_ACCEPTED,
 		Deleted:     true,
+		Token:       identity.token,
+		Name:        identity.name,
 	}, nil
 }
 
@@ -401,19 +435,21 @@ func (i *Ingestor) validateSource(child Child, childOrg, sourceInstance, sourceO
 	return nil
 }
 
-func (i *Ingestor) refuse(ctx context.Context, parentOrgID uuid.UUID, child Child, childOrg, fingerprint, reason, detail string) *instancev1.DeviceResult {
+func (i *Ingestor) refuse(ctx context.Context, parentOrgID uuid.UUID, child Child, childOrg string, identity resultIdentity, reason, detail string) *instancev1.DeviceResult {
 	i.log.WithFields(logrus.Fields{
 		"instance":     child.InstanceID,
 		"organization": childOrg,
-		"fingerprint":  fingerprint,
+		"fingerprint":  identity.fingerprint,
 		"reason":       reason,
 		"detail":       detail,
 	}).Debug("Refused reported device")
-	i.recordRefusal(ctx, parentOrgID, child, childOrg, fingerprint, reason, detail)
+	i.recordRefusal(ctx, parentOrgID, child, childOrg, identity.fingerprint, reason, detail)
 	return &instancev1.DeviceResult{
-		Fingerprint: fingerprint,
+		Fingerprint: identity.fingerprint,
 		Status:      instancev1.ItemStatus_ITEM_STATUS_REFUSED,
 		Reason:      reason,
+		Token:       identity.token,
+		Name:        identity.name,
 	}
 }
 
