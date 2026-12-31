@@ -113,3 +113,50 @@ func TestParseSystemdProperties(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaceSharedBaseDisk(t *testing.T) {
+	tests := []struct {
+		name     string
+		prebuilt string
+		linked   bool
+	}{
+		{name: "When the artifacts are prebuilt it should link the disk", prebuilt: "true", linked: true},
+		{name: "When the disk can be rebuilt it should copy the disk", prebuilt: "", linked: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("E2E_PREBUILT", tt.prebuilt)
+			dir := t.TempDir()
+			src := filepath.Join(dir, "source.qcow2")
+			dst := filepath.Join(dir, "shared.tmp")
+			if err := os.WriteFile(src, []byte("base-image"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// The caller creates the destination to reserve a unique name.
+			if err := os.WriteFile(dst, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := placeSharedBaseDisk(src, dst); err != nil {
+				t.Fatal(err)
+			}
+			content, err := os.ReadFile(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != "base-image" {
+				t.Fatalf("content = %q", content)
+			}
+			srcInfo, err := os.Stat(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dstInfo, err := os.Stat(dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if os.SameFile(srcInfo, dstInfo) != tt.linked {
+				t.Fatalf("linked = %v, want %v", !tt.linked, tt.linked)
+			}
+		})
+	}
+}

@@ -120,7 +120,7 @@ The `scripts/` directory contains modular build automation:
 - **`build.sh`** - Main build script with options: `--prebase` (only the layers that do not need the flightctl RPMs), `--base`, `--variants`, `--apps`
 - **`build_and_qcow2.sh`** - Orchestrates bootc variant, bundle, and QCOW2 builds
 - **`bundle.sh`** - Creates tar bundles of built images for distribution
-- **`qcow2.sh`** - Generates bootable QCOW2 disk images using bootc-image-builder
+- **`qcow2.sh`** - Generates bootable QCOW2 disk images by letting the base image install itself with `bootc install`
 - **`upload-images.sh`** - Uploads image bundles to container registries
 
 Use `./scripts/build.sh --help` for detailed usage and options.

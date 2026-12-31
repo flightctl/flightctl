@@ -54,20 +54,6 @@ jobs:
             echo "::warning::Podman does not use native overlay diffs; image commits will be slow"
           fi
 
-      - name: Restore bootc-image-builder cache
-        id: cache-bootc-restore
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            bin/dnf-cache
-            bin/osbuild-cache
-            dnf-cache
-            osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}
-          restore-keys: |
-            ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-
-            ${{ runner.os }}-bootc-cache-e2e-unified-
-
       - name: Download RPM artifacts
         if: ${{ !inputs.start_before_rpms }}
         uses: actions/download-artifact@v4
@@ -248,18 +234,3 @@ jobs:
             echo ""
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Save caches
-        # always(): populated during "Build agent images for flavor" above, so still worth
-        # saving even if a later step fails. main-only + cache-hit skip: see the "Save Go
-        # modules cache" step in pr-smoke-testing.yaml for why (restrict writes to main,
-        # avoid re-archiving on a hit).
-        if: always() && github.ref == 'refs/heads/main' && steps.cache-bootc-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            bin/dnf-cache
-            bin/osbuild-cache
-            dnf-cache
-            osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}

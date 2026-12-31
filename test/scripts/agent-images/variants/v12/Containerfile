@@ -56,6 +56,30 @@ RUN mkdir -p /etc/systemd/system/microshift.service.d && \
         "ExecStartPre=/bin/bash -c 'vgs myvg1 2>/dev/null && vgchange -ay myvg1 || vgcreate -f -y myvg1 \"\$(losetup -j /var/lib/microshift-okd/lvmdisk.image | cut -d: -f1)\"'" \
         > /etc/systemd/system/microshift.service.d/99-lvm-config.conf
 
+# MicroShift is only healthy after these pods are ready, and it waits for them one
+# after the other:
+#   - kindnet looks for the API server at its service address, but kube-proxy only
+#     serves that later, and a lost connection costs 30 seconds. Use the local
+#     address of the API server first.
+#   - topolvm-controller is probed once a minute. Probe it more often, and keep
+#     the upstream limit of 3 minutes for its start.
+RUN set -ex; \
+    cd /usr/lib/microshift/manifests.d; \
+    printf '%s\n' '' 'patches:' \
+        '  - target: {kind: DaemonSet, name: kube-kindnet-ds}' \
+        '    patch: |-' \
+        '      - {op: add, path: /spec/template/spec/containers/0/env/-, value: {name: CONTROL_PLANE_ENDPOINT, value: "localhost:6443"}}' \
+        >> 000-microshift-kindnet/kustomization.yaml; \
+    printf '%s\n' '' \
+        '  - target: {kind: Deployment, name: topolvm-controller}' \
+        '    patch: |-' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/startupProbe/periodSeconds, value: 2}' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/startupProbe/failureThreshold, value: 90}' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/readinessProbe/periodSeconds, value: 2}' \
+        >> 001-microshift-topolvm/kustomization.yaml; \
+    oc kustomize 000-microshift-kindnet | grep CONTROL_PLANE_ENDPOINT; \
+    oc kustomize 001-microshift-topolvm | grep 'failureThreshold: 90'
+
 # Additional firewall rules for external access
 RUN firewall-offline-cmd --zone=public --add-port=22/tcp && \
     firewall-offline-cmd --zone=public --add-port=80/tcp && \
