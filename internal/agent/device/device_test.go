@@ -1299,7 +1299,6 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "6"}, nil)
 				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
@@ -1322,7 +1321,6 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "6"}, nil)
 				mockSpecManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackFailed, "helm deps missing", gomock.Any()).Return(nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
@@ -1344,7 +1342,6 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "6"}, nil)
 				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(errors.New("write error"))
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
@@ -1460,7 +1457,6 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "5"}, nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 				}, nil)
@@ -1482,10 +1478,35 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{}, nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 				}, nil)
+				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
+				mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(nil)
+				mockOSManager.EXPECT().Rollback(gomock.Any(), gomock.Any()).Return(nil)
+			},
+			wantReboot: true,
+		},
+		{
+			name:    "When a valid rollback target has an invalid outcome annotation it should still reboot",
+			current: newVersionedDeviceWithOS("5", "quay.io/org/os:v1"),
+			desired: newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),
+			setupMocks: func(
+				mockSpecManager *spec.MockManager,
+				mockManagementClient *client.MockManagement,
+				mockHookManager *hook.MockManager,
+				mockOSManager *os.MockManager,
+			) {
+				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
+				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
+				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
+					Metadata: v1beta1.ObjectMeta{Annotations: &map[string]string{
+						"agent/rollbackOutcome": "future-outcome",
+					}},
+					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
+				}, nil)
+				// A valid OS-bearing target must not depend on outcome validation.
+				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{}, errors.New("invalid persisted rollback outcome")).AnyTimes()
 				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
 				mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(nil)
 				mockOSManager.EXPECT().Rollback(gomock.Any(), gomock.Any()).Return(nil)
@@ -1504,6 +1525,7 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
+				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{Spec: &v1beta1.DeviceSpec{}}, nil)
 				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{}, errors.New("read error"))
 			},
 			wantErr:    errors.New("reading rollback info: read error"),
@@ -1521,7 +1543,6 @@ func TestOSRollback(t *testing.T) {
 			) {
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "6"}, nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(nil, errors.New("read error"))
 			},
 			wantErr:    errors.New("reading rollback spec for OS rollback: read error"),
@@ -2092,7 +2113,6 @@ func setupOSRollbackHookFailure(
 ) {
 	mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 	mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-	mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{Version: "6"}, nil)
 	mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
 	mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 		Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},

@@ -563,10 +563,6 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 
 	var rollbackSpec *v1beta1.DeviceSpec
 	if needsOSRollback {
-		rollbackInfo, err := a.specManager.GetRollbackInfo()
-		if err != nil {
-			return false, fmt.Errorf("reading rollback info: %w", err)
-		}
 		rollbackDevice, err := a.specManager.Read(spec.Rollback)
 		if err != nil {
 			if !errors.Is(err, errors.ErrMissingRenderedSpec) {
@@ -575,19 +571,24 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 			rollbackDevice = &v1beta1.Device{}
 		}
 		hasOSImage := rollbackDevice.Spec != nil && rollbackDevice.Spec.Os != nil && rollbackDevice.Spec.Os.Image != ""
-		switch {
-		case rollbackInfo.Version == "" && !hasOSImage:
-			// The desired OS can already be booted without this reconciliation
-			// staging an OS update. In that case no rollback target was prepared,
-			// so use the normal spec rollback instead of rebooting.
-			a.log.Warnf("OS rollback indicated but no rollback target was prepared; using spec rollback")
-			needsOSRollback = false
-		case !hasOSImage:
-			return false, fmt.Errorf("rollback target for rendered version %s has no OS image", rollbackInfo.Version)
-		default:
-			// A valid OS-bearing target remains usable even when it has no
-			// metadata, as can happen with rollback files from older agents.
+		if hasOSImage {
+			// A valid OS-bearing target remains usable even when its metadata
+			// was written by a newer agent, so don't validate the outcome here.
 			rollbackSpec = rollbackDevice.Spec
+		} else {
+			rollbackInfo, err := a.specManager.GetRollbackInfo()
+			if err != nil {
+				return false, fmt.Errorf("reading rollback info: %w", err)
+			}
+			if rollbackInfo.Version == "" {
+				// The desired OS can already be booted without this reconciliation
+				// staging an OS update. In that case no rollback target was prepared,
+				// so use the normal spec rollback instead of rebooting.
+				a.log.Warnf("OS rollback indicated but no rollback target was prepared; using spec rollback")
+				needsOSRollback = false
+			} else {
+				return false, fmt.Errorf("rollback target for rendered version %s has no OS image", rollbackInfo.Version)
+			}
 		}
 	}
 
