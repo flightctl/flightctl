@@ -37,6 +37,8 @@ BASE_IMAGE="${IMAGE_REPO}:base-${OS_ID}-${TAG}"
 # The root filesystem of the centos-bootc images. Callers that need another one
 # (the WiFi onboarding image) set ROOTFS.
 ROOTFS="${ROOTFS:-xfs}"
+# Whether the container storage of the device has the layers of its image.
+STORE_LAYERS="${STORE_LAYERS:-true}"
 
 PREBASE_IMAGE="${IMAGE_REPO}:prebase-${OS_ID}"
 PREBASE_QCOW2="${ROOT_DIR}/bin/output/qcow2/prebase.qcow2"
@@ -64,17 +66,19 @@ write_disk() {
                     -v "${OUTPUT_DIR}":/output \
                     --entrypoint /bin/bash \
                     "$2" \
-                    -s -- "$1" "$2" "$3" "${ROOTFS}" <<'EOF'
+                    -s -- "$1" "$2" "$3" "${ROOTFS}" "${STORE_LAYERS}" <<'EOF'
 set -euo pipefail
 mode="$1"
 image="$2"
 raw="/output/image/$3.raw"
 rootfs="$4"
+store_layers="$5"
 target=/run/target
 
 if [[ "${mode}" == install ]]; then
     rm -f "${raw}"
-    truncate -s 10G "${raw}"
+    # Large enough for the tests that need a disk that is mostly empty.
+    truncate -s 24G "${raw}"
     # BIOS boot, EFI system, /boot and the root filesystem.
     sfdisk --quiet "${raw}" <<'LAYOUT'
 label: gpt
@@ -111,10 +115,30 @@ mkdir -p "${target}/boot/efi"
 mount "${loop}p2" "${target}/boot/efi"
 exec 9<&-
 
+stateroot="${target}/ostree/deploy/default"
+var="${stateroot}/var"
+
 # stdin is the rest of this script, so no command may read it.
 if [[ "${mode}" == install ]]; then
-    bootc install to-filesystem --generic-image --skip-fetch-check \
+    bootc install to-filesystem --generic-image --skip-fetch-check --skip-finalize \
         --karg rw --karg console=tty0 --karg console=ttyS0 "${target}" < /dev/null
+
+    # For an OS update, the agent first pulls the complete image with podman. The
+    # images of the tests share almost all layers, so have them in the storage
+    # of the device, as if it had pulled an image before. The name is one that
+    # no test uses: the agent still has to pull every image that it is given.
+    if [[ "${store_layers}" == true ]]; then
+        storage="${var}/lib/containers/storage"
+        skopeo copy -q "containers-storage:${image}" \
+            "containers-storage:[overlay@${storage}+/run/layers]localhost/flightctl-e2e-layers:latest" < /dev/null
+        chmod 755 "${var}/lib/containers"
+        # The labels that podman would have given them. setfiles reads the policy
+        # of the image, but does not work when that of the host has fewer types.
+        chcon -Rh system_u:object_r:container_var_lib_t:s0 "${var}/lib/containers"
+        chcon -Rh system_u:object_r:container_ro_file_t:s0 "${storage}"/overlay{,-images,-layers}
+    fi
+    # Do not ship what was deleted.
+    fstrim "${target}"
     exit
 fi
 
@@ -132,7 +156,9 @@ fi
 repo="${target}/ostree/repo"
 # ostree only fills an empty /var with the files of the image. Nothing has booted
 # from this disk, so remove those of the old image, to get the files of this one.
-find "${target}/ostree/deploy/default/var" -mindepth 1 -delete
+# Only keep the container storage, which is not from the image.
+mv "${var}/lib/containers" "${target}/containers"
+find "${var}" -mindepth 1 -delete
 old="$("${bootc}" internals ostree-ext container image list --repo "${repo}" < /dev/null)"
 "${bootc}" internals ostree-ext container image deploy --sysroot "${target}" --stateroot default \
     --imgref "ostree-unverified-image:containers-storage:${image}" \
@@ -140,7 +166,7 @@ old="$("${bootc}" internals ostree-ext container image list --repo "${repo}" < /
 ostree admin undeploy --sysroot="${target}" 1 < /dev/null
 # To keep the changes in /etc, ostree has also compiled the SELinux policy again.
 # There are no changes, so use the policy of the image.
-for etc in "${target}"/ostree/deploy/default/deploy/*/etc; do
+for etc in "${stateroot}"/deploy/*/etc; do
     rm -rf "${etc}/selinux"
     cp -a "${etc%/etc}/usr/etc/selinux" "${etc}/selinux"
 done
@@ -148,7 +174,7 @@ done
 "${bootc}" internals ostree-ext container image remove --repo "${repo}" ${old} < /dev/null
 ostree admin cleanup --sysroot="${target}" < /dev/null
 rm -f /output/image/bootc
-# Do not ship what was deleted.
+mv -T "${target}/containers" "${var}/lib/containers"
 fstrim "${target}"
 EOF
 }

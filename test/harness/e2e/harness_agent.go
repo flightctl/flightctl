@@ -408,7 +408,7 @@ if [ "$needed" -le 0 ]; then
   exit 0
 fi
 count=$((needed / 1048576 + 1))
-dd if=/dev/zero of=%[1]s bs=1M count="$count" status=none
+fallocate -l "${count}MiB" %[1]s
 sync
 echo "$count"
 `, strconv.Quote(fillPath), strconv.Quote(fsPath), targetPercent)

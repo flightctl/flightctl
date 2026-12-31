@@ -68,6 +68,10 @@ RUN --mount=type=cache,target=/var/cache/dnf \
     --mount=type=cache,target=/var/lib/dnf \
     dnf install -y policycoreutils-python-utils oci-delta
 
+# bootc reads every file of an image for each OS update, and the tests do dozens
+# of them. This is more than a third of the image, and a VM needs none of it.
+RUN rm -rf /usr/lib/firmware/* /usr/share/doc /usr/share/man /usr/share/locale
+
 
 ARG SOURCE_GIT_TAG
 ARG SOURCE_GIT_COMMIT

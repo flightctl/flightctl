@@ -100,7 +100,8 @@ sudo -E "${SCRIPT_DIR}/scripts/build.sh" --base
 #    kernel-version-gated features and mounts fine under 5.14.
 QCOW2_OUTPUT_DIR="${ROOT_DIR}/bin/output/agent-qcow2-${OS_ID}"
 echo "Producing qcow2 for ${OS_ID}"
-OUTPUT_DIR="${QCOW2_OUTPUT_DIR}" ROOTFS="${ROOTFS:-ext4}" "${SCRIPT_DIR}/scripts/qcow2.sh"
+# Its suite does not update the OS, so the disk does not need the image layers.
+OUTPUT_DIR="${QCOW2_OUTPUT_DIR}" ROOTFS="${ROOTFS:-ext4}" STORE_LAYERS=false "${SCRIPT_DIR}/scripts/qcow2.sh"
 
 # 3) Move the disk to the shared path every suite boots from and record the flavor.
 QCOW_SRC="${QCOW2_OUTPUT_DIR}/qcow2/disk.qcow2"

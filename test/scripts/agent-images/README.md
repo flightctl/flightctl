@@ -162,6 +162,8 @@ Where `<name>` is `base`, `v2`, `v3`, …, or `package`.
 | v3      | N/A                              | `v3`, `v3-${OS_ID}`, `v3-${TAG}`, `v3-${OS_ID}-${TAG}` |
 | package | N/A                              | `package`, `package-${OS_ID}`, `package-${TAG}`, `package-${OS_ID}-${TAG}` |
 
+> **Note:** The container storage of the disk image already has the layers that all images share, as `localhost/flightctl-e2e-layers`. The agent pulls every OS image with podman before it switches to it, and would otherwise download the complete image for each update.
+
 > **Note:** `qcow2.sh` writes the disk image to `bin/output/agent-qcow2-${OS_ID}/qcow2/disk.qcow2`.
 > When using `create_agent_images.sh` for bootc flavors, the image is moved to `bin/output/qcow2/disk.qcow2`.
 > The `package` variant is included in `bin/agent-artifacts/agent-images-bundle-${AGENT_OS_ID}.tar`.
