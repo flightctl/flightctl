@@ -95,6 +95,9 @@ if [[ -z "$MIRROR_REGISTRY" ]] && command -v oc &>/dev/null; then
     jsonpath='{range .items[*].spec.imageTagMirrors[*]}{.source}{" "}{.mirrors[0]}{"\n"}{end}' 2>/dev/null \
     | awk '$1 == "quay.io" || index($1, "quay.io/") == 1 {print $2; exit}') || true
 fi
+# Otherwise the auxiliary registry, which has a copy of the external images that
+# the tests use.
+MIRROR_REGISTRY="${MIRROR_REGISTRY:-$REG_TLS_HOSTPORT}"
 
 log "QCOW=$QCOW"
 log "AGENT_DIR=$AGENT_DIR"
@@ -296,35 +299,21 @@ EOF
 
 write_mirror_registry() {
   local base="$1"
-  if [[ -z "${MIRROR_REGISTRY:-}" ]]; then
-    log "No mirror registry configured - skipping"
-    return
-  fi
   local config_dir="$base/containers/registries.conf.d"
   local mirror_file="$config_dir/100-mirror-registry.conf"
   log "Configuring mirror registry remap: quay.io -> $MIRROR_REGISTRY"
   sudo install -d "$config_dir"
-  sudo tee "$mirror_file" >/dev/null <<EOF
-[[registry]]
-prefix = "quay.io:443"
-location = "${MIRROR_REGISTRY}"
-insecure = true
-
-[[registry]]
-prefix = "quay.io"
-location = "${MIRROR_REGISTRY}"
-insecure = true
-
-[[registry]]
-prefix = "registry.redhat.io"
-location = "${MIRROR_REGISTRY}"
-insecure = true
-
-[[registry]]
-prefix = "registry.access.redhat.com"
-location = "${MIRROR_REGISTRY}"
-insecure = true
-EOF
+  local prefix
+  for prefix in quay.io:443 quay.io registry.redhat.io registry.access.redhat.com ghcr.io docker.io; do
+    # The auxiliary registry only has the images that tests use, and a mirror of
+    # an OpenShift cluster may not have those from ghcr.io and docker.io.
+    if [[ "$MIRROR_REGISTRY" == "$REG_TLS_HOSTPORT" || "$prefix" == ghcr.io || "$prefix" == docker.io ]]; then
+      printf '[[registry]]\nprefix = "%s"\nlocation = "%s"\n\n[[registry.mirror]]\nlocation = "%s"\ninsecure = true\n\n' \
+        "$prefix" "$prefix" "$MIRROR_REGISTRY"
+    else
+      printf '[[registry]]\nprefix = "%s"\nlocation = "%s"\ninsecure = true\n\n' "$prefix" "$MIRROR_REGISTRY"
+    fi
+  done | sudo tee "$mirror_file" >/dev/null
   sudo chown root:root "$mirror_file"
 
   local policy_file="$base/containers/policy.json"

@@ -75,7 +75,7 @@ func StartPackageModeAgent(ctx context.Context, agentConfigDir, registryHost, re
 		return nil, fmt.Errorf("agent certs dir not found at %s: %w", agentCertsDir, err)
 	}
 	var enrollmentHostMapping string
-	if containers.IsPodman() && isK8sEnvironment() {
+	if containers.IsPodman() {
 		enrollmentServer, err := enrollmentServerFromConfig(agentConfigPath)
 		if err != nil {
 			return nil, fmt.Errorf("read package-mode enrollment server: %w", err)
@@ -85,6 +85,13 @@ func StartPackageModeAgent(ctx context.Context, agentConfigDir, registryHost, re
 			return nil, fmt.Errorf("resolve package-mode enrollment host: %w", err)
 		}
 		enrollmentHostMapping = resolvedHostMapping
+		if !isK8sEnvironment() {
+			hostAddrs, err := net.InterfaceAddrs()
+			if err != nil {
+				return nil, fmt.Errorf("list host addresses: %w", err)
+			}
+			enrollmentHostMapping = hostGatewayMapping(resolvedHostMapping, hostAddrs)
+		}
 	}
 
 	files := []testcontainers.ContainerFile{
@@ -216,6 +223,21 @@ func enrollmentHostMappingFromServer(ctx context.Context, server string, lookupI
 		}
 	}
 	return "", fmt.Errorf("enrollment hostname %q has no IPv4 address", hostname)
+}
+
+// hostGatewayMapping maps the enrollment hostname to the Podman host gateway
+// when mapping points to one of hostAddrs, and returns "" otherwise. In a
+// rootless bridge network, the addresses of the host lead back to the network
+// namespace of the containers, so services on the host need the gateway.
+func hostGatewayMapping(mapping string, hostAddrs []net.Addr) string {
+	hostname, address, _ := strings.Cut(mapping, ":")
+	ip := net.ParseIP(address)
+	for _, addr := range hostAddrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ip != nil && ipNet.IP.Equal(ip) {
+			return hostname + ":host-gateway"
+		}
+	}
+	return ""
 }
 
 // setupContainerEnvironment prepares the package-mode helper container to run the agent and nested podman workloads.

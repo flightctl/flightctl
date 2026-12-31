@@ -115,8 +115,8 @@ func markRegistrySeeded(instance string) error {
 	return os.WriteFile(path, []byte(instance+"\n"), 0o600)
 }
 
-// seedRegistry populates the registry once per run. It is called under the
-// seed lock when E2E_AUX_SEED_MARKER is set so concurrent suite processes do
+// seedRegistry populates the registry once per run. StartServices
+// holds a lock when E2E_AUX_SEED_MARKER is set so concurrent suite processes do
 // not duplicate uploads.
 func (s *Services) seedRegistry(ctx context.Context) error {
 	instance := s.Registry.instanceID()
@@ -135,11 +135,11 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 		if err := s.UploadQuadlets(ctx); err != nil {
 			return fmt.Errorf("failed to upload quadlets: %w", err)
 		}
-		if err := s.MirrorExternalTestImages(ctx); err != nil {
-			return fmt.Errorf("failed to mirror external test images: %w", err)
-		}
-	} else {
-		logrus.Info("Skipping quadlet/external upload (registry container was reused)")
+	}
+	// Also check the external images when the registry is reused: it may predate
+	// an image that was added to the list. Images it already has are not copied.
+	if err := s.MirrorExternalTestImages(ctx); err != nil {
+		return fmt.Errorf("failed to mirror external test images: %w", err)
 	}
 	if !uploaded {
 		// CI starts the services while the image bundles are still being built.
@@ -156,7 +156,23 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 // Image bundles and charts are uploaded once per run when E2E_AUX_SEED_MARKER
 // is set; without it they are uploaded on every call so fixtures match the
 // current checkout even when the registry was populated by an earlier run.
+// With the marker, parallel suite processes also take turns, so only the first
+// one creates the containers and the others reuse them.
 func StartServices(ctx context.Context, services []Service) (*Services, error) {
+	path := seedMarkerPath()
+	if path == "" {
+		return startServices(ctx, services)
+	}
+	var s *Services
+	err := withFileLock(path+".start.lock", func() error {
+		var err error
+		s, err = startServices(ctx, services)
+		return err
+	})
+	return s, err
+}
+
+func startServices(ctx context.Context, services []Service) (*Services, error) {
 	network := GetDockerNetwork()
 	reuse := true
 	s := &Services{reuse: reuse}
@@ -167,13 +183,7 @@ func StartServices(ctx context.Context, services []Service) (*Services, error) {
 			if err := s.Registry.Start(ctx, network, reuse); err != nil {
 				return nil, fmt.Errorf("failed to start registry: %w", err)
 			}
-			if seedMarkerPath() == "" {
-				if err := s.seedRegistry(ctx); err != nil {
-					return nil, err
-				}
-			} else if err := withFileLock(seedMarkerPath()+".seed.lock", func() error {
-				return s.seedRegistry(ctx)
-			}); err != nil {
+			if err := s.seedRegistry(ctx); err != nil {
 				return nil, err
 			}
 		case ServiceGitServer:

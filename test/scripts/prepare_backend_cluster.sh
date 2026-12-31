@@ -26,19 +26,6 @@ fetch_cli() {
     mv "artifacts/$1-linux-amd64" "bin/$1"
 }
 
-# The images that do not come from this build. Pulling them now saves the pods
-# from doing it one after the other. This is only an optimization: kubelet pulls
-# whatever is missing.
-pull_external_images() {
-    local node images
-    node="$(kind get nodes)"
-    images="$(helm template flightctl artifacts/flightctl-chart.tgz \
-        --values deploy/helm/flightctl/values.nodeport.yaml \
-        --set "global.baseDomain=${ip}.nip.io" --set ui.enabled=false |
-        sed -nE 's/^ *(- )?image: *"?([^"[:space:]]+)"? *$/\2/p' | grep -v '^quay.io/flightctl/' | sort -u)"
-    xargs -P 5 -I{} docker exec "${node}" crictl pull {} <<<"${images}"
-}
-
 phase "Downloading artifacts and creating the cluster"
 fetch flightctl-images-bundle & images_pid=$!
 fetch helm-chart & chart_pid=$!
@@ -48,12 +35,11 @@ for cli in flightctl flightctl-restore flightctl-backup flightctl-migrate; do
 done
 # The tests build the simulator themselves when it is missing.
 fetch "devicesimulator" & cli_pids+=("$!")
-kind create cluster --config "${kind_config}"
+test/scripts/create_cluster.sh "${kind_config}"
 
 phase "Cluster created"
 test/scripts/setup_local_dns.sh "${ip}" & dns_pid=$!
-wait "${chart_pid}"
-pull_external_images & pull_pid=$!
+test/scripts/test_images.sh fetch kind & fetch_pid=$!
 
 wait "${images_pid}"
 phase "Loading the backend images"
@@ -61,11 +47,12 @@ kind load image-archive artifacts/flightctl-images-bundle.tar
 rm artifacts/flightctl-images-bundle.tar
 
 phase "Backend images loaded"
+wait "${chart_pid}"
 wait "${dns_pid}"
 for pid in "${cli_pids[@]}"; do
     wait "${pid}"
 done
 chmod +x artifacts/devicesimulator
 mv artifacts/devicesimulator bin/devicesimulator
-wait "${pull_pid}" || echo "::warning::Could not pull all external images ahead of the deployment"
+wait "${fetch_pid}"
 phase "Cluster is ready for the deployment"

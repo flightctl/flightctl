@@ -24,6 +24,10 @@ DEFAULT_INITIAL_MAPPINGS_FILE="${SCRIPT_DIR}/../../packaging/flightctl/label-syn
 # Render quadlet files
 bin/flightctl-standalone render quadlets --config "packaging/images/${OS}/local-images.yaml"
 
+# Disable rate limiting for development, as the kind deployment does. E2E tests
+# poll the API from one address and would exceed the production limit.
+sed -i '/^  rateLimit:$/,/enabled:/ s/enabled: true/enabled: false/' "${CONFIG_WRITEABLE_DIR}/service-config.yaml"
+
 source "${SCRIPT_DIR}"/secrets.sh
 ensure_delta_generation_secrets
 

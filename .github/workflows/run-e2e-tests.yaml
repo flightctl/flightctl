@@ -72,6 +72,9 @@ jobs:
       # once per suite process. The shared aux startup writes it; suite
       # processes see it and skip re-uploading the same bundles.
       E2E_AUX_SEED_MARKER: /tmp/flightctl-e2e-aux-seeded-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os_id }}-${{ matrix.ginkgo_node }}
+      # The runner image has an older Go. Everything the shard needs is
+      # prebuilt, so do not let the go command download a newer toolchain.
+      GOTOOLCHAIN: local
       # Keep external snapshot memory images in tmpfs when there is room.
       # Snapshot create/revert is memory-bandwidth bound; /tmp is disk-backed.
       # The namespace is unique per run/OS/shard so concurrent jobs sharing a

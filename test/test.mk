@@ -20,7 +20,7 @@ endif
 # for them. That logic lives in workflow YAML and shell, so nothing else
 # compiles or exercises it; it belongs in a gate that runs on every PR rather
 # than only when e2e itself does.
-GO_UNITTEST_DIRS 		= ./internal/... ./api/... ./pkg/... ./scripts/... ./cmd/flightctl-catalog-collector/... ./updaters/nvidia/... ./test/ci/... ./test/fixtures/firmware-updater ./packaging/images/firmware-updater
+GO_UNITTEST_DIRS 		= ./internal/... ./api/... ./pkg/... ./scripts/... ./cmd/flightctl-catalog-collector/... ./updaters/nvidia/... ./test/ci/... ./test/fixtures/firmware-updater ./packaging/images/firmware-updater ./test/harness/containers
 GO_INTEGRATIONTEST_DIRS ?= ./test/integration/...
 GO_E2E_DIRS 			= ./test/e2e/...
 
@@ -191,7 +191,7 @@ prepare-e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
 # Note: deploy-e2e-extras and push-e2e-agent-images removed
 # Testcontainers now handle registry/git-server/prometheus AND image uploading at test runtime
 # SSH keys and certs are still needed for git server authentication
-prepare-e2e-test: bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem build-e2e-containers prepare-e2e-qcow-config
+prepare-e2e-test: bin/.ssh/id_rsa.pub bin/e2e-certs/ca.pem build-e2e-containers prepare-e2e-qcow-config fetch-test-images
 	./test/scripts/prepare_cli.sh
 
 # Build E2E containers with Docker caching
@@ -245,7 +245,7 @@ in-cluster-e2e-test: prepare-e2e-test
 	$(MAKE) _e2e_test
 
 e2e-test: RPM_MOCK_ROOT=centos-stream+epel-next-9-x86_64
-e2e-test: deploy prepare-e2e-qcow-config
+e2e-test: deploy prepare-e2e-qcow-config fetch-test-images
 	$(MAKE) _e2e_test
 
 # Run e2e tests with optional parallel execution

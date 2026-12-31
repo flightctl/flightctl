@@ -38,7 +38,6 @@ function get_ext_ip() {
 #   * then load it into kind
 kind_load_image() {
   local image=$1
-  local keep_tar=${2:-"do-not-keep-tar"}
   local tar_filename=$(echo $image.tar | sed 's/[:\/]/_/g')
 
   # First, try to load the image directly
@@ -48,31 +47,25 @@ kind_load_image() {
   fi
 
   # If that fails, we have the workaround in place
-  if [ -f "${tar_filename}" ] && [ "${keep_tar}" == "keep-tar" ]; then
-    echo "File ${tar_filename} already exists. Skipping save."
+  echo "Saving ${image} to ${tar_filename}..."
+
+  # If the image is not local we may need to pull it first
+  if [[ "${image}" != localhost* ]]; then
+    podman pull "${image}"
+  fi
+
+  # Save to tar file
+  rm -f "${tar_filename}"
+  podman save "${image}" -o "${tar_filename}"
+  if [ $? -eq 0 ]; then
+    echo "Image saved successfully to ${tar_filename}."
   else
-    echo "Saving ${image} to ${tar_filename}..."
-
-    # If the image is not local we may need to pull it first
-    if [[ "${image}" != localhost* ]]; then
-      podman pull "${image}"
-    fi
-
-    # Save to tar file
-    rm -f "${tar_filename}"
-    podman save "${image}" -o "${tar_filename}"
-    if [ $? -eq 0 ]; then
-      echo "Image saved successfully to ${tar_filename}."
-    else
-      echo "Failed to save image to ${tar_filename}."
-      exit 1
-    fi
+    echo "Failed to save image to ${tar_filename}."
+    exit 1
   fi
 
   kind load image-archive "${tar_filename}"
-  if [ "${keep_tar}" != "keep-tar" ]; then
-    rm -f "${tar_filename}"
-  fi
+  rm -f "${tar_filename}"
 }
 
 function registry_address() {

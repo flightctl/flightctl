@@ -3,6 +3,7 @@ package auxiliary
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flightctl/flightctl/test/harness/containers"
 	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 )
@@ -35,14 +37,8 @@ const (
 	// this budget.
 	perCopyTimeout = 5 * time.Minute
 
-	// externalCopyRetries bounds retries for copyExternalImage only: unlike the
-	// bundle copies (copyImageFromBundle), it pulls from the real quay.io over the
-	// internet, so it's exposed to transient upstream blips (seen in CI: a one-off
-	// EOF reading a config blob from quay's CDN). A single such blip previously
-	// failed the whole aux-service startup (see MirrorExternalTestImages), taking
-	// down every e2e shard sharing it.
-	externalCopyRetries   = 3
-	externalCopyRetryWait = 5 * time.Second
+	// registryCheckTimeout bounds the short requests that only involve the local registry.
+	registryCheckTimeout = 30 * time.Second
 
 	// bundleCopyRetries bounds retries for copying images out of the local app/agent
 	// bundles into the local registry. CI has seen one-off local-registry 500s while
@@ -55,7 +51,8 @@ const (
 // externalTestImages are external images used by e2e infrastructure or specs
 // that are not built locally, so they do not appear in an app/agent bundle (see
 // UploadImages). Mirroring them into the local registry avoids runtime pulls
-// from external registries, which is required for disconnected profiles.
+// from external registries, which is required for disconnected profiles. List them in
+// test/harness/containers/images.lock too.
 var externalTestImages = []string{
 	"quay.io/flightctl-tests/alpine:v1",
 	"quay.io/flightctl-tests/nginx:v1",
@@ -67,13 +64,32 @@ var externalTestImages = []string{
 	"quay.io/flightctl-tests/quadlet-test/quadlet-app-artifact:with-image-ref",
 	"quay.io/flightctl-tests/model-artifact:latest",
 	"quay.io/flightctl-tests/busybox-dummy-artifact:latest",
+	"quay.io/containerdisks/fedora:40",
+	"quay.io/containerdisks/fedora:41",
+	"quay.io/rh_ee_camadorg/oci-app-ko:latest",
+	"ghcr.io/homebrew/core/sqlite:3.50.2",
 	"registry.access.redhat.com/ubi9/python-312:latest",
+	// Microshift payload images. They are pulled by digest, so the copy keeps
+	// the manifest list and the local registry serves them by that digest.
+	"docker.io/kindest/kindnetd@sha256:7a9c9fa59dd517cdc2c82eef1e51392524dd285e9cf7cb5a851c49f294d6cd11",
+	"ghcr.io/topolvm/topolvm-with-sidecar:0.36.2",
+	"quay.io/okd/scos-content@sha256:15f7c73f9dc18306517efbe262185db61897fe61677d8e3d20b9944217d6c915",
+	"quay.io/okd/scos-content@sha256:353c0d285cf299d838db5ca9e7220d03c984c92d791d9c20ca4bbc7ecd6dfa6d",
+	"quay.io/okd/scos-content@sha256:459c4a1cef26ce99a3e0ac6706f6dc4ae74077520ca5913142f1879252fc54e0",
+	"quay.io/okd/scos-content@sha256:54079c187b09c1c2b7c4d02be9d439fa3d81ceef5a7de589e82bccc6b2c06737",
+	"quay.io/okd/scos-content@sha256:6840ef0af4ff577e791b513218e3bb7ab2c11b88511c03f54f14463205dfd536",
+	"quay.io/okd/scos-content@sha256:90eb67d5e93e014b8da68330a4b10d044f9c44645c4b77e9e88a7a0bec91f606",
+	"quay.io/okd/scos-content@sha256:aa36c472584a0c689573eda62e425ebb25452b2a33c5254287950407d4f67f69",
+	"quay.io/okd/scos-content@sha256:b30af9c33bd2e2ff2a6adc7cabbbd7dbc4d0550a8c0fee1ed1d979898311fcb3",
+	"quay.io/okd/scos-content@sha256:c71d447bde99e4c6fa8bc2c485e5343f2ba5292c17051c512db4a1a0b97b0df8",
+	"quay.io/okd/scos-content@sha256:e720c586aada1b5ef44c5fee27aa84f7279205108689ea2942d3eabfda7e831c",
+	"quay.io/okd/scos-content@sha256:f1ca9a58e0ebd6ede8f22c9695a0c492ae8798f2caf156e5b0a81359d7fca9ad",
 }
 
-// MirrorExternalTestImages copies each image in externalTestImages from the real
-// quay.io straight into the local registry, in parallel across images. Only called
-// when the registry container was just created (see StartServices) - a reused
-// registry already has these from a previous run.
+// MirrorExternalTestImages copies each image in externalTestImages straight
+// into the local registry, in parallel across images. Images that a reused
+// registry already has with their locked content are skipped, so later suites and
+// runs need no external registry.
 func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
 	logrus.Infof("Mirroring %d external test image(s) into registry %s", len(externalTestImages), s.Registry.URL)
 
@@ -101,45 +117,106 @@ func (s *Services) MirrorExternalTestImages(ctx context.Context) error {
 	return nil
 }
 
-// copyExternalImage copies a single image reference directly from quay.io to the
-// registry, retrying on transient failures since it depends on the real, external
-// quay.io rather than resources local to the CI run. Bounded by perCopyTimeout per
-// attempt so a hung skopeo process can't block the uploadConcurrency semaphore
-// indefinitely.
-func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
-	path := ref
+// externalImageTarget returns where the local registry keeps an external image. The
+// specs use the reference in path. The one in marker names the locked content: a copy
+// can have another digest than the original, because only one platform of a manifest
+// list is copied, so the digest alone does not show whether an image is current. Both
+// are the same for images that are pulled by digest.
+func externalImageTarget(ref, digest string) (path, marker string) {
+	path = ref
 	if idx := strings.Index(ref, "/"); idx != -1 {
 		path = ref[idx+1:]
 	}
-	src := fmt.Sprintf("docker://%s", ref)
-	dst := fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)
+	short := strings.TrimPrefix(digest, "sha256:")
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	if at := strings.Index(path, "@"); at != -1 {
+		path = path[:at] + ":payload-" + short
+		return path, path
+	}
+	repository := path
+	if colon := strings.LastIndex(path, ":"); colon > strings.LastIndex(path, "/") {
+		repository = path[:colon]
+	}
+	return path, repository + ":locked-" + short
+}
 
-	var lastErr error
-	for attempt := 1; attempt <= externalCopyRetries; attempt++ {
-		copyCtx, cancel := context.WithTimeout(ctx, perCopyTimeout)
-		copyCmd := exec.CommandContext(copyCtx, "skopeo", "copy", "--dest-tls-verify=false", src, dst)
-		output, err := copyCmd.CombinedOutput()
-		timedOut := copyCtx.Err() != nil
-		cancel()
+// lockedImageDigest returns the digest that images.lock has for ref, or "".
+func lockedImageDigest(ref string) string {
+	sources := containers.ImageSources(ref)
+	if len(sources) == 0 {
+		return ""
+	}
+	_, digest, _ := strings.Cut(sources[0], "@")
+	return digest
+}
 
-		if timedOut {
-			lastErr = fmt.Errorf("skopeo copy for %s did not complete within %s: %w", ref, perCopyTimeout, copyCtx.Err())
-		} else if err != nil {
-			lastErr = fmt.Errorf("skopeo copy failed for %s: %w, output: %s", ref, err, string(output))
-		} else {
+// registryHasSame reports whether both references exist in the local registry and have
+// the same manifest. Any error means no: the image is then copied again.
+func (s *Services) registryHasSame(ctx context.Context, path, marker string) bool {
+	ctx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+	defer cancel()
+	manifest := func(path string) []byte {
+		//nolint:gosec // G204: the URL is the test registry and path comes from externalTestImages.
+		output, err := exec.CommandContext(ctx, "skopeo", "inspect", "--raw", "--tls-verify=false",
+			fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)).Output()
+		if err != nil {
 			return nil
 		}
-
-		if attempt < externalCopyRetries {
-			logrus.Warnf("Retrying external image mirror for %s (attempt %d/%d): %v", ref, attempt, externalCopyRetries, lastErr)
-			select {
-			case <-ctx.Done():
-				return lastErr
-			case <-time.After(externalCopyRetryWait):
-			}
-		}
+		return output
 	}
-	return lastErr
+	want := manifest(marker)
+	if len(want) == 0 {
+		return false
+	}
+	return path == marker || bytes.Equal(manifest(path), want)
+}
+
+// copyExternalImage copies a single image to the registry, from the mirror of the test
+// images or else from the registry it comes from. Both are external, so transient
+// failures are retried. Every attempt has a timeout, so a hung skopeo process can't
+// block the uploadConcurrency semaphore indefinitely.
+func (s *Services) copyExternalImage(ctx context.Context, ref string) error {
+	digest := lockedImageDigest(ref)
+	path, marker := externalImageTarget(ref, digest)
+	if digest != "" && s.registryHasSame(ctx, path, marker) {
+		logrus.Debugf("%s is already in the registry", ref)
+		return nil
+	}
+
+	// Recent skopeo versions fail to copy the signatures of Red Hat images, unless the
+	// host is configured to store them. The content is pinned by its digest anyway.
+	args := []string{"copy", "--remove-signatures", "--dest-tls-verify=false"}
+	if strings.Contains(ref, "@") {
+		// A digest reference is pulled by digest. Push the whole manifest list
+		// under a tag, so the registry also serves it by that digest.
+		args = append(args, "--all", "--preserve-digests")
+	}
+	dst := fmt.Sprintf("docker://%s/%s", s.Registry.URL, path)
+
+	err := containers.FromImageSources(ctx, ref, func(ctx context.Context, source string) error {
+		//nolint:gosec // G204: source comes from images.lock and dst is the test registry.
+		output, err := exec.CommandContext(ctx, "skopeo", append(args, "docker://"+source, dst)...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("skopeo copy: %w, output: %s", err, string(output))
+		}
+		return nil
+	})
+	if err != nil || digest == "" || path == marker {
+		return err
+	}
+
+	// The image itself is in place. Without the marker, the next run copies it again.
+	markCtx, cancel := context.WithTimeout(ctx, registryCheckTimeout)
+	defer cancel()
+	//nolint:gosec // G204: both references are in the test registry.
+	output, err := exec.CommandContext(markCtx, "skopeo", "copy", "--src-tls-verify=false", "--dest-tls-verify=false",
+		dst, fmt.Sprintf("docker://%s/%s", s.Registry.URL, marker)).CombinedOutput()
+	if err != nil {
+		logrus.Warnf("Could not mark %s as current in the registry: %v, output: %s", ref, err, string(output))
+	}
+	return nil
 }
 
 // UploadImages uploads all image bundles to the registry. It reports false when

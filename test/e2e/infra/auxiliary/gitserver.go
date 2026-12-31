@@ -44,23 +44,29 @@ func (g *GitServer) Start(ctx context.Context, network string, reuse bool) error
 	if err != nil {
 		return fmt.Errorf("failed to get project root: %w", err)
 	}
-	buildContext := filepath.Join(projectRoot, "test", "scripts")
-	contextArchive, err := gitServerContextArchive(buildContext)
-	if err != nil {
-		return fmt.Errorf("failed to prepare git server build context: %w", err)
-	}
 	req := testcontainers.ContainerRequest{
-		FromDockerfile: testcontainers.FromDockerfile{
+		Name:         gitServerContainerName,
+		ExposedPorts: []string{gitServerPort},
+		WaitingFor:   wait.ForListeningPort("2222"),
+		SkipReaper:   reuse,
+	}
+	if os.Getenv("E2E_PREBUILT") == "true" {
+		// The e2e binaries carry this image, so the shard does not build it
+		// from a public base image.
+		req.Image = gitServerImageRepo + ":" + gitServerImageTag
+	} else {
+		buildContext := filepath.Join(projectRoot, "test", "scripts")
+		contextArchive, err := gitServerContextArchive(buildContext)
+		if err != nil {
+			return fmt.Errorf("failed to prepare git server build context: %w", err)
+		}
+		req.FromDockerfile = testcontainers.FromDockerfile{
 			ContextArchive: contextArchive,
 			Dockerfile:     "Containerfile.gitserver",
 			Repo:           gitServerImageRepo,
 			Tag:            gitServerImageTag,
 			KeepImage:      true,
-		},
-		Name:         gitServerContainerName,
-		ExposedPorts: []string{gitServerPort},
-		WaitingFor:   wait.ForListeningPort("2222"),
-		SkipReaper:   reuse,
+		}
 	}
 	container, err := CreateContainer(ctx, req, reuse, WithNetwork(network), WithHostAccess())
 	if err != nil {

@@ -85,6 +85,9 @@ help:
 	@echo "    integration-test: run integration tests (starts testcontainers, stops them on exit)"
 	@echo "    start-integration-services: start Postgres/Redis/Alertmanager for integration tests"
 	@echo "    stop-integration-services: stop those containers and remove the env file"
+	@echo "    fetch-test-images: get the public images that e2e tests and the kind deployment use"
+	@echo "    update-test-images: pin the public images that tests use to their current content"
+	@echo "    publish-test-images: copy the pinned images to the mirror (main does this, needs a registry login)"
 	@echo "    unit-test:       run unit tests"
 	@echo "    test:            run all tests"
 	@echo "    deploy:          deploy flightctl-server and db as pods in kind"
@@ -635,10 +638,26 @@ check-rpmlint:
 verify-rpm-install: bin/.rpm
 	go test -v -count=1 -timeout 15m ./test/packaging/...
 
+# These need an entry in test/harness/containers/images.lock.
+SPECTRAL_IMAGE := docker.io/stoplight/spectral:6.14.2
+MARKDOWNLINT_IMAGE := docker.io/davidanson/markdownlint-cli2:v0.19.0
+SPELLCHECK_IMAGE := docker.io/tmaier/markdown-spellcheck:latest
+
+.PHONY: fetch-test-images update-test-images publish-test-images
+fetch-test-images:
+	test/scripts/test_images.sh fetch
+
+update-test-images:
+	test/scripts/test_images.sh update
+
+publish-test-images:
+	test/scripts/test_images.sh publish
+
 .output/stamps/lint-openapi: api/core/v1beta1/openapi.yaml api/core/v1alpha1/openapi.yaml api/imagebuilder/v1alpha1/openapi.yaml .spectral.yaml
 	@mkdir -p .output/stamps
 	@echo "Linting OpenAPI specs"
-	podman run --rm -it --security-opt label=disable -v $(shell pwd):/workdir docker.io/stoplight/spectral:6.14.2 lint --ruleset=/workdir/.spectral.yaml --fail-severity=warn \
+	test/scripts/test_images.sh pull podman $(SPECTRAL_IMAGE)
+	podman run --rm -it --security-opt label=disable -v $(shell pwd):/workdir $(SPECTRAL_IMAGE) lint --ruleset=/workdir/.spectral.yaml --fail-severity=warn \
 		/workdir/api/core/v1beta1/openapi.yaml \
 		/workdir/api/core/v1alpha1/openapi.yaml \
 		/workdir/api/imagebuilder/v1alpha1/openapi.yaml
@@ -665,7 +684,8 @@ test-helm-catalog-collector:
 .output/stamps/lint-docs: $(wildcard docs/user/*.md)
 	@mkdir -p .output/stamps
 	@echo "Linting user documentation markdown files"
-	podman run --rm --security-opt label=disable -v $(shell pwd):/workdir docker.io/davidanson/markdownlint-cli2:v0.19.0 "docs/user/**/*.md"
+	test/scripts/test_images.sh pull podman $(MARKDOWNLINT_IMAGE)
+	podman run --rm --security-opt label=disable -v $(shell pwd):/workdir $(MARKDOWNLINT_IMAGE) "docs/user/**/*.md"
 	@touch .output/stamps/lint-docs
 
 .PHONY: lint-docs
@@ -688,7 +708,8 @@ lint-diagrams:
 .output/stamps/spellcheck-docs: $(wildcard docs/user/*.md)
 	@mkdir -p .output/stamps
 	@echo "Checking user documentation for spelling issues"
-	podman run --rm --security-opt label=disable -v $(shell pwd):/workdir docker.io/tmaier/markdown-spellcheck:latest --en-us --ignore-numbers --report "docs/user/**/*.md"
+	test/scripts/test_images.sh pull podman $(SPELLCHECK_IMAGE)
+	podman run --rm --security-opt label=disable -v $(shell pwd):/workdir $(SPELLCHECK_IMAGE) --en-us --ignore-numbers --report "docs/user/**/*.md"
 	@touch .output/stamps/spellcheck-docs
 
 .PHONY: spellcheck-docs
@@ -697,7 +718,8 @@ spellcheck-docs: .output/stamps/spellcheck-docs
 .PHONY: fix-spelling
 fix-spelling:
 	@echo "Running markdown-spellcheck interactively to allow fixing spelling issues"
-	podman run --rm -it --security-opt label=disable -v $(shell pwd):/workdir docker.io/tmaier/markdown-spellcheck:latest --en-us --ignore-numbers "docs/user/**/*.md"
+	test/scripts/test_images.sh pull podman $(SPELLCHECK_IMAGE)
+	podman run --rm -it --security-opt label=disable -v $(shell pwd):/workdir $(SPELLCHECK_IMAGE) --en-us --ignore-numbers "docs/user/**/*.md"
 
 # include the deployment targets
 include deploy/deploy.mk
