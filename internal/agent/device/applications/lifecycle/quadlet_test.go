@@ -226,6 +226,261 @@ func TestQuadlet_Execute(t *testing.T) {
 	}
 }
 
+func TestQuadletExecuteRequestsNetworkOnlineOncePerRootlessUser(t *testing.T) {
+	require := require.New(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockRW := fileio.NewMockReadWriter(ctrl)
+	mockUserSystemd := systemd.NewMockManager(ctrl)
+	mockSystemSystemd := systemd.NewMockManager(ctrl)
+	mockExec := executer.NewMockExecuter(ctrl)
+
+	actions := Actions{
+		{Type: ActionAdd, Name: "app-one", Path: "/test/path", ID: "app-one", User: "flightctl"},
+		{Type: ActionAdd, Name: "app-two", Path: "/test/path", ID: "app-two", User: "flightctl"},
+	}
+
+	// The host target is checked and requested once for the whole batch.
+	mockSystemSystemd.EXPECT().IsActive(gomock.Any(), "network-online.target").Return(false, nil)
+	mockSystemSystemd.EXPECT().RequestStart(gomock.Any(), "network-online.target").Return(nil)
+
+	mockUserSystemd.EXPECT().DaemonReload(gomock.Any()).Return(nil)
+	mockUserSystemd.EXPECT().AddExclusions(gomock.Any()).AnyTimes()
+	for _, id := range []string{"app-one", "app-two"} {
+		target := id + "-flightctl-quadlet-app.target"
+		service := id + "-app.service"
+		mockUserSystemd.EXPECT().ListDependencies(gomock.Any(), target).Return([]string{service}, nil)
+		mockUserSystemd.EXPECT().ListUnitsByMatchPattern(gomock.Any(), []string{service}).
+			Return([]client.SystemDUnitListEntry{{Unit: service, LoadState: string(api.SystemdLoadStateLoaded)}}, nil)
+		mockUserSystemd.EXPECT().Start(gomock.Any(), target).Return(nil)
+	}
+
+	podman := client.NewPodman(log.NewPrefixLogger("test"), mockExec, mockRW, testutil.NewPollConfig())
+	systemdFactory := func(user api.Username) (systemd.Manager, error) {
+		switch user {
+		case api.RootUsername:
+			return mockSystemSystemd, nil
+		case "flightctl":
+			return mockUserSystemd, nil
+		default:
+			return nil, fmt.Errorf("unexpected user %q", user)
+		}
+	}
+	podmanFactory := func(user api.Username) (*client.Podman, error) {
+		return podman, nil
+	}
+	rwFactory := func(username api.Username) (fileio.ReadWriter, error) {
+		return mockRW, nil
+	}
+
+	q := NewQuadlet(log.NewPrefixLogger("test"), rwFactory, systemdFactory, podmanFactory)
+	require.NoError(q.Execute(context.Background(), actions))
+}
+
+func TestQuadletExecuteNetworkOnlineRequestScope(t *testing.T) {
+	const id = "test-id"
+	target := id + "-flightctl-quadlet-app.target"
+	service := id + "-app.service"
+
+	for _, tc := range []struct {
+		name         string
+		action       Action
+		expectSystem bool
+		setupUser    func(*systemd.MockManager)
+	}{
+		{
+			name:         "When an update starts a rootless app it should request the host target",
+			action:       Action{Type: ActionUpdate, Name: "test-app", Path: "/test/path", ID: id, User: "flightctl"},
+			expectSystem: true,
+			setupUser: func(m *systemd.MockManager) {
+				expectLoadedTarget(m, target)
+				m.EXPECT().ListDependencies(gomock.Any(), target).Return([]string{service}, nil).Times(2)
+				m.EXPECT().Stop(gomock.Any(), target).Return(nil)
+				m.EXPECT().Stop(gomock.Any(), service).Return(nil)
+				m.EXPECT().ListUnitsByMatchPattern(gomock.Any(), []string{service}).
+					Return([]client.SystemDUnitListEntry{{Unit: service, ActiveState: string(api.SystemdActiveStateInactive), LoadState: string(api.SystemdLoadStateLoaded)}}, nil).Times(2)
+				m.EXPECT().ResetFailed(gomock.Any(), service).Return(nil)
+				m.EXPECT().DaemonReload(gomock.Any()).Return(nil)
+				m.EXPECT().Start(gomock.Any(), target).Return(nil)
+			},
+		},
+		{
+			name:         "When a batch only removes a rootless app it should not touch the host target",
+			action:       Action{Type: ActionRemove, Name: "test-app", ID: id, User: "flightctl"},
+			expectSystem: false,
+			setupUser: func(m *systemd.MockManager) {
+				expectLoadedTarget(m, target)
+				m.EXPECT().ListDependencies(gomock.Any(), target).Return([]string{service}, nil)
+				m.EXPECT().Stop(gomock.Any(), target).Return(nil)
+				m.EXPECT().Stop(gomock.Any(), service).Return(nil)
+				m.EXPECT().ListUnitsByMatchPattern(gomock.Any(), []string{service}).
+					Return([]client.SystemDUnitListEntry{{Unit: service, ActiveState: string(api.SystemdActiveStateInactive), LoadState: string(api.SystemdLoadStateLoaded)}}, nil)
+				m.EXPECT().ResetFailed(gomock.Any(), service).Return(nil)
+				m.EXPECT().DaemonReload(gomock.Any()).Return(nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockRW := fileio.NewMockReadWriter(ctrl)
+			mockUserSystemd := systemd.NewMockManager(ctrl)
+			mockSystemSystemd := systemd.NewMockManager(ctrl)
+			mockExec := executer.NewMockExecuter(ctrl)
+			tc.setupUser(mockUserSystemd)
+			mockUserSystemd.EXPECT().AddExclusions(gomock.Any()).AnyTimes()
+			mockUserSystemd.EXPECT().RemoveExclusions(gomock.Any()).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("volume")).Return("[]", "", 0).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("stop")).Return("", "", 0).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("rm")).Return("", "", 0).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("ps")).Return("", "", 0).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("network")).Return("", "", 0).AnyTimes()
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", newMatcher("pod")).Return("", "", 0).AnyTimes()
+			if tc.expectSystem {
+				mockSystemSystemd.EXPECT().IsActive(gomock.Any(), "network-online.target").Return(false, nil)
+				mockSystemSystemd.EXPECT().RequestStart(gomock.Any(), "network-online.target").Return(nil)
+			}
+
+			podman := client.NewPodman(log.NewPrefixLogger("test"), mockExec, mockRW, testutil.NewPollConfig())
+			systemdFactory := func(user api.Username) (systemd.Manager, error) {
+				switch user {
+				case api.RootUsername:
+					return mockSystemSystemd, nil
+				case "flightctl":
+					return mockUserSystemd, nil
+				default:
+					return nil, fmt.Errorf("unexpected user %q", user)
+				}
+			}
+			podmanFactory := func(user api.Username) (*client.Podman, error) {
+				return podman, nil
+			}
+			rwFactory := func(username api.Username) (fileio.ReadWriter, error) {
+				return mockRW, nil
+			}
+
+			q := NewQuadlet(log.NewPrefixLogger("test"), rwFactory, systemdFactory, podmanFactory)
+			require.NoError(t, q.Execute(context.Background(), Actions{tc.action}))
+		})
+	}
+}
+
+func TestQuadletStartAndRestartRequestNetworkOnlineForRootlessUser(t *testing.T) {
+	const target = "test-id-flightctl-quadlet-app.target"
+
+	for _, tc := range []struct {
+		name           string
+		operate        func(*Quadlet, Action) error
+		expectUserCall func(*systemd.MockManager)
+	}{
+		{
+			name:    "start",
+			operate: func(q *Quadlet, a Action) error { return q.Start(context.Background(), a) },
+			expectUserCall: func(m *systemd.MockManager) {
+				m.EXPECT().Start(gomock.Any(), target).Return(nil)
+			},
+		},
+		{
+			name:    "restart",
+			operate: func(q *Quadlet, a Action) error { return q.Restart(context.Background(), a) },
+			expectUserCall: func(m *systemd.MockManager) {
+				m.EXPECT().Restart(gomock.Any(), target).Return(nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockUserSystemd := systemd.NewMockManager(ctrl)
+			mockSystemSystemd := systemd.NewMockManager(ctrl)
+			mockSystemSystemd.EXPECT().IsActive(gomock.Any(), "network-online.target").Return(false, nil)
+			mockSystemSystemd.EXPECT().RequestStart(gomock.Any(), "network-online.target").Return(nil)
+			tc.expectUserCall(mockUserSystemd)
+
+			systemdFactory := func(user api.Username) (systemd.Manager, error) {
+				switch user {
+				case api.RootUsername:
+					return mockSystemSystemd, nil
+				case "flightctl":
+					return mockUserSystemd, nil
+				default:
+					return nil, fmt.Errorf("unexpected user %q", user)
+				}
+			}
+
+			q := NewQuadlet(log.NewPrefixLogger("test"), nil, systemdFactory, nil)
+			require.NoError(t, tc.operate(q, Action{ID: "test-id", Name: "test-app", User: "flightctl"}))
+		})
+	}
+}
+
+func TestQuadletNetworkOnlineRequestIsBestEffort(t *testing.T) {
+	const target = "test-id-flightctl-quadlet-app.target"
+
+	for _, tc := range []struct {
+		name             string
+		isActive         bool
+		isActiveErr      error
+		requestErr       error
+		systemFactoryErr error
+	}{
+		{name: "When the target is already active it should not request it again", isActive: true},
+		{name: "When the target state cannot be read it should still start the application", isActiveErr: fmt.Errorf("dbus unavailable")},
+		{name: "When the target cannot be requested it should still start the application", requestErr: fmt.Errorf("start rejected")},
+		{name: "When the system manager cannot be created it should still start the application", systemFactoryErr: fmt.Errorf("system bus unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockUserSystemd := systemd.NewMockManager(ctrl)
+			mockSystemSystemd := systemd.NewMockManager(ctrl)
+			if tc.systemFactoryErr == nil {
+				mockSystemSystemd.EXPECT().IsActive(gomock.Any(), "network-online.target").Return(tc.isActive, tc.isActiveErr)
+				if !tc.isActive && tc.isActiveErr == nil {
+					mockSystemSystemd.EXPECT().RequestStart(gomock.Any(), "network-online.target").Return(tc.requestErr)
+				}
+			}
+			mockUserSystemd.EXPECT().Start(gomock.Any(), target).Return(nil)
+
+			systemdFactory := func(user api.Username) (systemd.Manager, error) {
+				switch user {
+				case api.RootUsername:
+					if tc.systemFactoryErr != nil {
+						return nil, tc.systemFactoryErr
+					}
+					return mockSystemSystemd, nil
+				case "flightctl":
+					return mockUserSystemd, nil
+				default:
+					return nil, fmt.Errorf("unexpected user %q", user)
+				}
+			}
+
+			q := NewQuadlet(log.NewPrefixLogger("test"), nil, systemdFactory, nil)
+			require.NoError(t, q.Start(context.Background(), Action{ID: "test-id", Name: "test-app", User: "flightctl"}))
+		})
+	}
+}
+
+func TestQuadletRootUserSkipsNetworkOnlineRequest(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockSystemd := systemd.NewMockManager(ctrl)
+	mockSystemd.EXPECT().Start(gomock.Any(), "test-id-flightctl-quadlet-app.target").Return(nil)
+
+	systemdFactory := func(user api.Username) (systemd.Manager, error) {
+		return mockSystemd, nil
+	}
+
+	q := NewQuadlet(log.NewPrefixLogger("test"), nil, systemdFactory, nil)
+	require.NoError(t, q.Start(context.Background(), Action{ID: "test-id", Name: "test-app", User: api.RootUsername}))
+}
+
 func TestWhenQuadletAddsTheSameArtifactVolumeItShouldPreserveItsContents(t *testing.T) {
 	const (
 		application = "test-app"

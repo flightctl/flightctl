@@ -34,6 +34,38 @@ command -v newuidmap newgidmap
 
 The `flightctl-agent` package creates the `flightctl` user, its home directory, and enables lingering. Verify the configuration after installation. If you use a different user, create the account and configure its home directory, lingering, and subordinate ID ranges before deploying the application.
 
+## Network readiness for rootless applications
+
+Rootless Podman user units wait for the host's `network-online.target`. A user manager cannot activate that system target.
+
+For applications that Flight Control starts, the agent requests `network-online.target` from the system manager before starting the application. If the request fails, the agent logs a warning and starts the application. Podman's own network wait then applies.
+
+For rootless Quadlet applications that you manage outside Flight Control, configure the host to activate `network-online.target`, for example by enabling `NetworkManager-wait-online.service`.
+
+### Starting applications at boot
+
+Applications with an `[Install]` section are also started by the user manager at boot, independently of the agent. On hosts where `network-online.target` is not active at boot, those applications can wait for the same network timeout.
+
+To start user managers only after the network is online, create a systemd drop-in for `user@.service`:
+
+```console
+sudo mkdir -p /etc/systemd/system/user@.service.d
+```
+
+```console
+sudo tee /etc/systemd/system/user@.service.d/network-online.conf > /dev/null <<'EOF'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+EOF
+```
+
+```console
+sudo systemctl daemon-reload
+```
+
+Reboot the device to apply the change. This delays all user managers until `network-online.target` is active, so use it only when a service such as `NetworkManager-wait-online.service` activates that target. Ordering only `flightctl-agent.service` after the network does not affect user managers.
+
 ## Registry authentication for non-root applications
 
 When a matching OCI Repository has device delivery enabled, the agent resolves the `runAs` user's home directory and writes `.config/containers/auth.json` there with mode `0600`. The user must exist on the device and have a writable home directory. No manually placed auth file is required for supported container, Compose, Quadlet, and VM pulls.

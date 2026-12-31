@@ -30,6 +30,31 @@ func TestSystemdRequestReload(t *testing.T) {
 	}
 }
 
+func TestSystemdRequestStart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		units []string
+		exit  int
+	}{
+		{name: "When a start can be queued it should return after submitting it", units: []string{"network-online.target"}},
+		{name: "When submission is rejected it should report the request failure", units: []string{"network-online.target"}, exit: 1},
+		{name: "When no units are supplied it should report the missing units"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockExec := executer.NewMockExecuter(gomock.NewController(t))
+			if len(tc.units) > 0 {
+				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "/usr/bin/systemctl", "--no-block", "start", "network-online.target").Return("", "", tc.exit)
+			}
+			err := NewSystemd(mockExec, v1beta1.RootUsername).RequestStart(t.Context(), tc.units...)
+			if tc.exit != 0 || len(tc.units) == 0 {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestSystemdUserClient(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()

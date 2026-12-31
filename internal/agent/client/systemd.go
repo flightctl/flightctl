@@ -68,6 +68,19 @@ func (s *Systemd) RequestReload(ctx context.Context, name string) error {
 	return nil
 }
 
+// RequestStart queues a unit start without waiting for completion.
+func (s *Systemd) RequestStart(ctx context.Context, units ...string) error {
+	if len(units) == 0 {
+		return ErrNoSystemDUnits
+	}
+	command, args := s.createArgs(append([]string{"--no-block", "start"}, units...)...)
+	_, stderr, exitCode := s.exec.ExecuteWithContext(ctx, command, args...)
+	if exitCode != 0 {
+		return fmt.Errorf("request start for systemd unit(s) %q: %w", strings.Join(units, ","), errors.FromStderr(stderr, exitCode))
+	}
+	return nil
+}
+
 func (s *Systemd) Start(ctx context.Context, units ...string) error {
 	if len(units) == 0 {
 		return ErrNoSystemDUnits

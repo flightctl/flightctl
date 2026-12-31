@@ -24,6 +24,7 @@ const (
 	EmbeddedQuadletAppPath   = "/usr/local/etc/containers/systemd"
 	RootfulQuadletTargetPath = "/etc/systemd/system/"
 	QuadletTargetName        = "flightctl-quadlet-app.target"
+	networkOnlineTarget      = "network-online.target"
 
 	podmanImageVolumeDriver = "image"
 	podmanLocalVolumeDriver = "local"
@@ -302,6 +303,32 @@ func removeEphemeralVolumes(ctx context.Context, log *log.PrefixLogger, podman *
 	return nil
 }
 
+// ensureRootlessNetworkOnline requests the host's network-online.target before
+// starting rootless application units. Podman's generated user units wait for
+// this system target, which the user manager cannot activate itself. Failures
+// are non-fatal: the application start proceeds and Podman's own wait applies.
+func (q *Quadlet) ensureRootlessNetworkOnline(ctx context.Context, user v1beta1.Username) {
+	if user.IsRootUser() || user.IsCurrentProcessUser() {
+		return
+	}
+	systemSystemd, err := q.systemdFactory(v1beta1.RootUsername)
+	if err != nil {
+		q.log.Warnf("Failed to create system systemd client for rootless network readiness: %v", err)
+		return
+	}
+	active, err := systemSystemd.IsActive(ctx, networkOnlineTarget)
+	if err != nil {
+		q.log.Warnf("Failed to check %s for rootless application startup: %v", networkOnlineTarget, err)
+		return
+	}
+	if active {
+		return
+	}
+	if err := systemSystemd.RequestStart(ctx, networkOnlineTarget); err != nil {
+		q.log.Warnf("Failed to request %s for rootless application startup: %v", networkOnlineTarget, err)
+	}
+}
+
 // resolveTarget resolves the systemd client and target name for the action's user/app.
 func (q *Quadlet) resolveTarget(action Action) (systemd.Manager, string, error) {
 	systemctl, err := q.systemdFactory(action.User)
@@ -335,6 +362,7 @@ func (q *Quadlet) Start(ctx context.Context, action Action) error {
 	if err != nil {
 		return err
 	}
+	q.ensureRootlessNetworkOnline(ctx, action.User)
 	return systemctl.Start(ctx, target)
 }
 
@@ -346,6 +374,7 @@ func (q *Quadlet) Restart(ctx context.Context, action Action) error {
 	if err != nil {
 		return err
 	}
+	q.ensureRootlessNetworkOnline(ctx, action.User)
 	return systemctl.Restart(ctx, target)
 }
 
@@ -358,6 +387,10 @@ func (q *Quadlet) Execute(ctx context.Context, actions Actions) error {
 
 		if len(byType.Unknown) > 0 {
 			return fmt.Errorf("unknown action type %s", byType.Unknown[0].Type)
+		}
+
+		if len(byType.Adds) > 0 || len(byType.Updates) > 0 {
+			q.ensureRootlessNetworkOnline(ctx, user)
 		}
 
 		for _, a := range slices.Concat(byType.Removes, byType.Updates) {

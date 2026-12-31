@@ -31,6 +31,10 @@ type Manager interface {
 	DaemonReload(ctx context.Context) error
 	// RequestReload queues a service reload without waiting for completion.
 	RequestReload(ctx context.Context, unit string) error
+	// RequestStart queues a unit start without waiting for completion.
+	RequestStart(ctx context.Context, units ...string) error
+	// IsActive checks if a systemd unit is currently active.
+	IsActive(ctx context.Context, unit string) (bool, error)
 	// Start starts one or more systemd units.
 	Start(ctx context.Context, units ...string) error
 	// Stop stops one or more systemd units.
@@ -108,6 +112,14 @@ func (m *manager) DaemonReload(ctx context.Context) error {
 
 func (m *manager) RequestReload(ctx context.Context, unit string) error {
 	return m.client.RequestReload(ctx, unit)
+}
+
+func (m *manager) RequestStart(ctx context.Context, units ...string) error {
+	return m.client.RequestStart(ctx, units...)
+}
+
+func (m *manager) IsActive(ctx context.Context, unit string) (bool, error) {
+	return m.client.IsActive(ctx, unit)
 }
 
 func (m *manager) Start(ctx context.Context, units ...string) error {

@@ -86,6 +86,21 @@ func (mr *MockManagerMockRecorder) EnsurePatterns(arg0 any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnsurePatterns", reflect.TypeOf((*MockManager)(nil).EnsurePatterns), arg0)
 }
 
+// IsActive mocks base method.
+func (m *MockManager) IsActive(ctx context.Context, unit string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsActive", ctx, unit)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IsActive indicates an expected call of IsActive.
+func (mr *MockManagerMockRecorder) IsActive(ctx, unit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsActive", reflect.TypeOf((*MockManager)(nil).IsActive), ctx, unit)
+}
+
 // ListDependencies mocks base method.
 func (m *MockManager) ListDependencies(ctx context.Context, unit string) ([]string, error) {
 	m.ctrl.T.Helper()
@@ -164,6 +179,25 @@ func (m *MockManager) RequestReload(ctx context.Context, unit string) error {
 func (mr *MockManagerMockRecorder) RequestReload(ctx, unit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestReload", reflect.TypeOf((*MockManager)(nil).RequestReload), ctx, unit)
+}
+
+// RequestStart mocks base method.
+func (m *MockManager) RequestStart(ctx context.Context, units ...string) error {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx}
+	for _, a := range units {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "RequestStart", varargs...)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequestStart indicates an expected call of RequestStart.
+func (mr *MockManagerMockRecorder) RequestStart(ctx any, units ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx}, units...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestStart", reflect.TypeOf((*MockManager)(nil).RequestStart), varargs...)
 }
 
 // ResetFailed mocks base method.

@@ -559,3 +559,27 @@ func TestNormalizeActiveStateValue(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerRequestStartAndIsActive(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	execMock := executer.NewMockExecuter(ctrl)
+	m := &manager{
+		log:    log.NewPrefixLogger("test"),
+		client: client.NewSystemd(execMock, v1beta1.RootUsername),
+	}
+
+	execMock.EXPECT().ExecuteWithContext(gomock.Any(), "/usr/bin/systemctl", "--no-block", "start", "network-online.target").Return("", "", 0)
+	require.NoError(t, m.RequestStart(context.Background(), "network-online.target"))
+
+	execMock.EXPECT().ExecuteWithContext(gomock.Any(), "/usr/bin/systemctl", "is-active", "network-online.target").Return("active", "", 0)
+	active, err := m.IsActive(context.Background(), "network-online.target")
+	require.NoError(t, err)
+	require.True(t, active)
+
+	execMock.EXPECT().ExecuteWithContext(gomock.Any(), "/usr/bin/systemctl", "is-active", "network-online.target").Return("inactive", "", 3)
+	active, err = m.IsActive(context.Background(), "network-online.target")
+	require.NoError(t, err)
+	require.False(t, active)
+}
