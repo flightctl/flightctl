@@ -44,7 +44,7 @@ For rootless Quadlet applications that you manage outside Flight Control, config
 
 ### Starting applications at boot
 
-Applications with an `[Install]` section are also started by the user manager at boot, independently of the agent. On hosts where `network-online.target` is not active at boot, those applications can wait for the same network timeout.
+Applications with an `[Install]` section that enables them, such as `WantedBy=default.target`, are also started by the user manager at boot, independently of the agent. An `[Install]` section with only `Alias=` gives the unit another name but does not make it start. On hosts where `network-online.target` is not active at boot, those applications can wait for the same network timeout.
 
 To order user managers after `network-online.target` is active, create a systemd drop-in for `user@.service`:
 

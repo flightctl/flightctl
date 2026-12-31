@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strconv"
 
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -84,6 +85,32 @@ func mergeDropins(reader fileio.Reader, baseDir string, filename string, unit *q
 	}
 
 	return nil
+}
+
+// QuadletDefaultDependencies reports whether the Quadlet file enables Quadlet's
+// implicit network dependencies. Drop-ins are merged before the lookup. Missing
+// or unparseable values default to true, matching Quadlet's default.
+func QuadletDefaultDependencies(reader fileio.Reader, dir, filename string) (bool, error) {
+	content, err := reader.ReadFile(filepath.Join(dir, filename))
+	if err != nil {
+		return true, fmt.Errorf("reading quadlet file %q: %w", filename, err)
+	}
+	unit, err := quadlet.NewUnit(content)
+	if err != nil {
+		return true, fmt.Errorf("deserializing quadlet file %q: %w", filename, err)
+	}
+	if err := mergeDropins(reader, dir, filename, unit); err != nil {
+		return true, fmt.Errorf("merging drop-ins for %q: %w", filename, err)
+	}
+	value, err := unit.Lookup("Quadlet", "DefaultDependencies")
+	if err != nil {
+		return true, nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return true, nil
+	}
+	return enabled, nil
 }
 
 // ParseQuadletReferencesFromDir reads quadlet specs from the given directory.

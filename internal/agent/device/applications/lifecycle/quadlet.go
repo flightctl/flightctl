@@ -303,12 +303,61 @@ func removeEphemeralVolumes(ctx context.Context, log *log.PrefixLogger, podman *
 	return nil
 }
 
+// actionNeedsNetworkOnline reports whether any Quadlet unit in the action's
+// directory keeps Quadlet's implicit network dependencies.
+func (q *Quadlet) actionNeedsNetworkOnline(action Action) (bool, error) {
+	if action.Path == "" {
+		return true, nil
+	}
+	rw, err := q.rwFactory(action.User)
+	if err != nil {
+		return true, fmt.Errorf("creating read/writer: %w", err)
+	}
+	entries, err := rw.ReadDir(action.Path)
+	if err != nil {
+		return true, fmt.Errorf("reading application directory: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !quadlet.IsQuadletFile(entry.Name()) {
+			continue
+		}
+		enabled, err := client.QuadletDefaultDependencies(rw, action.Path, entry.Name())
+		if err != nil {
+			return true, err
+		}
+		if enabled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ensureRootlessNetworkOnline requests the host's network-online.target before
-// starting rootless application units. Podman's generated user units wait for
-// this system target, which the user manager cannot activate itself. Failures
-// are non-fatal: the application start proceeds and Podman's own wait applies.
-func (q *Quadlet) ensureRootlessNetworkOnline(ctx context.Context, user v1beta1.Username) {
+// starting rootless application units that use Podman's implicit network
+// dependencies. Failures are non-fatal: the application start proceeds and
+// Podman's own wait applies.
+func (q *Quadlet) ensureRootlessNetworkOnline(ctx context.Context, actions ...Action) {
+	if len(actions) == 0 {
+		return
+	}
+	user := actions[0].User
 	if user.IsRootUser() || user.IsCurrentProcessUser() {
+		return
+	}
+	needsNetwork := false
+	for _, action := range actions {
+		needs, err := q.actionNeedsNetworkOnline(action)
+		if err != nil {
+			q.log.Warnf("Failed to inspect application %s for network dependencies: %v", action.Name, err)
+			needsNetwork = true
+			break
+		}
+		if needs {
+			needsNetwork = true
+			break
+		}
+	}
+	if !needsNetwork {
 		return
 	}
 	systemSystemd, err := q.systemdFactory(v1beta1.RootUsername)
@@ -362,7 +411,7 @@ func (q *Quadlet) Start(ctx context.Context, action Action) error {
 	if err != nil {
 		return err
 	}
-	q.ensureRootlessNetworkOnline(ctx, action.User)
+	q.ensureRootlessNetworkOnline(ctx, action)
 	return systemctl.Start(ctx, target)
 }
 
@@ -374,7 +423,7 @@ func (q *Quadlet) Restart(ctx context.Context, action Action) error {
 	if err != nil {
 		return err
 	}
-	q.ensureRootlessNetworkOnline(ctx, action.User)
+	q.ensureRootlessNetworkOnline(ctx, action)
 	return systemctl.Restart(ctx, target)
 }
 
@@ -390,7 +439,7 @@ func (q *Quadlet) Execute(ctx context.Context, actions Actions) error {
 		}
 
 		if len(byType.Adds) > 0 || len(byType.Updates) > 0 {
-			q.ensureRootlessNetworkOnline(ctx, user)
+			q.ensureRootlessNetworkOnline(ctx, slices.Concat(byType.Adds, byType.Updates)...)
 		}
 
 		for _, a := range slices.Concat(byType.Removes, byType.Updates) {
