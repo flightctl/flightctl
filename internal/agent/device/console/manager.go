@@ -102,7 +102,7 @@ func (c *Manager) inactivate(s *session) {
 }
 
 func (c *Manager) close(s *session) {
-	c.log.Debugf("closing session %s", s.id)
+	c.log.Debug("closing console session")
 	_ = s.close()
 	c.inactivate(s)
 }
@@ -208,8 +208,10 @@ func (c *Manager) sync(ctx context.Context, desired *v1beta1.DeviceSpec) {
 	}
 	c.mu.Unlock()
 
+	if len(removed) > 0 {
+		c.log.Debugf("stopping %d console session(s) removed from desired spec", len(removed))
+	}
 	for _, s := range removed {
-		c.log.Debugf("stopping console session %s removed from desired spec", s.id)
 		s.stop()
 	}
 

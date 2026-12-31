@@ -16,7 +16,7 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestConsoleSessionManager_CloseSession_AnnotationFailure_DoesNotUnregister(t *testing.T) {
+func TestConsoleSessionManager_CloseSession_AnnotationFailure_ReleasesRegistration(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
@@ -43,9 +43,10 @@ func TestConsoleSessionManager_CloseSession_AnnotationFailure_DoesNotUnregister(
 	status := manager.CloseSession(ctx, session)
 
 	assert.NotEqual(t, http.StatusOK, int(status.Code))
-	// The session must stay registered while the device still advertises it,
-	// and no console notification should be emitted for a failed cleanup.
-	mockRegistration.AssertNotCalled(t, "CloseSession", mock.Anything)
+	// Registration is released even when annotation cleanup fails, so the
+	// server does not retain the ended session indefinitely.
+	mockRegistration.AssertCalled(t, "CloseSession", session)
+	// No notification is emitted because the annotation still advertises the session.
 	mockNotifier.AssertNotCalled(t, "NotifyConsole", mock.Anything, mock.Anything, mock.Anything)
 }
 

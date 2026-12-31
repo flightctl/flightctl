@@ -33,6 +33,11 @@ func readPidFile(path string) int {
 	return pid
 }
 
+// killProcess is best-effort test cleanup; the process may already have exited.
+func killProcess(pid int) {
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
 func processGone(pid int) bool {
 	if pid == 0 {
 		return false
@@ -74,7 +79,7 @@ func TestConsoleSessionCleanup(t *testing.T) {
 		t.Cleanup(func() {
 			v.closeRecv()
 			if directPid != 0 {
-				_ = syscall.Kill(directPid, syscall.SIGKILL)
+				killProcess(directPid)
 			}
 		})
 
@@ -128,10 +133,10 @@ func TestConsoleSessionCleanup(t *testing.T) {
 		t.Cleanup(func() {
 			v.closeRecv()
 			if childPid != 0 {
-				_ = syscall.Kill(childPid, syscall.SIGKILL)
+				killProcess(childPid)
 			}
 			if directPid != 0 {
-				_ = syscall.Kill(directPid, syscall.SIGKILL)
+				killProcess(directPid)
 			}
 		})
 
@@ -177,10 +182,10 @@ func TestConsoleSessionCleanup(t *testing.T) {
 		t.Cleanup(func() {
 			v.closeRecv()
 			if childPid != 0 {
-				_ = syscall.Kill(childPid, syscall.SIGKILL)
+				killProcess(childPid)
 			}
 			if directPid != 0 {
-				_ = syscall.Kill(directPid, syscall.SIGKILL)
+				killProcess(directPid)
 			}
 		})
 
@@ -268,10 +273,10 @@ func TestConsoleSessionCleanup(t *testing.T) {
 			closeA()
 			closeB()
 			if pidA != 0 {
-				_ = syscall.Kill(pidA, syscall.SIGKILL)
+				killProcess(pidA)
 			}
 			if pidB != 0 {
-				_ = syscall.Kill(pidB, syscall.SIGKILL)
+				killProcess(pidB)
 			}
 		})
 

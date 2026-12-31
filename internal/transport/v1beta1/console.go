@@ -74,7 +74,7 @@ func (h *WebsocketHandler) HandleDeviceConsole(w http.ResponseWriter, r *http.Re
 		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 		defer closeCancel()
 		if closeStatus := h.consoleSessionManager.CloseSession(closeCtx, consoleSession); closeStatus.Code != http.StatusOK {
-			h.log.Errorf("Error closing console session %s for device %s: %v", consoleSession.UUID, deviceName, closeStatus.Message)
+			h.log.Errorf("Error closing console session for device %s: %v", deviceName, closeStatus.Message)
 		}
 		sessionStarted = false
 	}

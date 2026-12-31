@@ -210,11 +210,18 @@ func (m *ConsoleSessionManager) CloseSession(ctx context.Context, session *Conso
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	if status := m.modifyAnnotations(cleanupCtx, session.OrgId, session.DeviceName, false, removeSession(session.UUID)); status.Code != http.StatusOK {
-		return status
-	}
+	annotationStatus := m.modifyAnnotations(cleanupCtx, session.OrgId, session.DeviceName, false, removeSession(session.UUID))
 
+	// Always release the registration, even when annotation cleanup fails, so
+	// the server does not retain the ended session indefinitely.
 	registrationErr := m.sessionRegistration.CloseSession(session)
+
+	if annotationStatus.Code != http.StatusOK {
+		if registrationErr != nil {
+			m.log.Errorf("CloseSession: failed to unregister console session for device %s: %v", session.DeviceName, registrationErr)
+		}
+		return annotationStatus
+	}
 
 	// Wake the agent's console watcher so it reconciles the removed session.
 	// Notification is best-effort, matching StartSession: the annotation is
