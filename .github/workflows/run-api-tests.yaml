@@ -7,6 +7,14 @@ on:
         description: "Image tag"
         required: true
         type: string
+      suites:
+        description: "Comma-separated Schemathesis suites to run"
+        required: true
+        type: string
+      suite_name:
+        description: "Short name for artifact paths"
+        required: true
+        type: string
 
 jobs:
   api-test:
@@ -54,6 +62,8 @@ jobs:
         uses: ./.github/actions/wait-for-api-readiness
         with:
           base-domain: ${{ steps.base-domain.outputs.base_domain }}
+          # This starts right after the Helm install, which does not wait.
+          retries: '300'
 
       # ========== PREPARE API TEST ENVIRONMENT ==========
       - name: Login to FlightCtl
@@ -87,6 +97,8 @@ jobs:
 
       # ========== RUN API TESTS ==========
       - name: Run API tests
+        env:
+          SCHEMATHESIS_SUITES: ${{ inputs.suites }}
         run: make test-api
 
       - name: Generate test summary
@@ -98,7 +110,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: api-test-results-${{ inputs.tag }}
+          name: api-test-results-${{ inputs.suite_name }}-${{ inputs.tag }}
           path: reports/schemathesis/
           if-no-files-found: warn
 
@@ -109,4 +121,4 @@ jobs:
         with:
           namespace-external: 'flightctl-external'
           namespace-internal: 'flightctl-internal'
-          log-directory: 'api-test-logs'
+          log-directory: 'api-test-logs-${{ inputs.suite_name }}'

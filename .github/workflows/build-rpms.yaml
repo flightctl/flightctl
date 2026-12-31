@@ -16,8 +16,28 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # make rpm uses podman; pin crun so ubuntu-24.04 doesn't hit
-      # "unknown version specified" (apt ships crun 1.14.1).
+
+      # The builder image takes a minute to pull, so do it while the caches are
+      # restored. The build pulls it itself when this fails.
+      #
+      # The runner's crun 1.14.1 rejects the containers of Podman 4.9 with
+      # "unknown version specified". Same version as in setup-dependencies, whose
+      # other tools are not needed here: the RPMs are built inside the image.
+      - name: Update crun and start pulling the builder image
+        env:
+          RPM_MOCK_ROOT: ${{ inputs.root }}
+          CRUN_VERSION: 1.14.3
+          CRUN_SHA256: 80c5ab9422d4672f650f2bad3da933568349b64117d055486abc3534517be2af
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o "${RUNNER_TEMP}/crun" \
+            "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-amd64"
+          echo "${CRUN_SHA256}  ${RUNNER_TEMP}/crun" | sha256sum -c -
+          sudo install -m 0755 "${RUNNER_TEMP}/crun" /usr/bin/crun
+
+          test/scripts/background_step.sh start builder-image \
+            sudo hack/build_rpms.sh --pull-only --root "${RPM_MOCK_ROOT}"
+
       - name: Restore Go modules cache
         id: cache-go-restore
         uses: actions/cache/restore@v4
@@ -39,16 +59,21 @@ jobs:
           key: ${{ runner.os }}-gobuild-rpm-${{ hashFiles('**/go.sum', 'hack/Containerfile.packit_builder') }}
           restore-keys: |
             ${{ runner.os }}-gobuild-rpm-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-dependencies
+      - name: Wait for the builder image
+        run: |
+          test/scripts/background_step.sh wait builder-image ||
+            echo "::warning::The builder image was not pulled ahead of the build"
       - name: Build RPMs
         env:
           RPM_MOCK_ROOT: ${{ inputs.root }}
           # These RPMs are only installed into test images of the same run.
           RPM_FAST_COMPRESSION: "true"
+          # The Makefile only asks the Go of the runner for paths. Do not fetch
+          # the toolchain that go.mod names for that.
+          GOTOOLCHAIN: local
         run: |
           export GOCACHE="${HOME}/.cache/go-build-rpm"
-          mkdir -p "${GOCACHE}"
+          mkdir -p "${GOCACHE}" ~/go/pkg/mod
           # Go deletes objects that were not used for five days, at most once a
           # day. The first go command would empty an older copy of this cache.
           date +%s > "${GOCACHE}/trim.txt"

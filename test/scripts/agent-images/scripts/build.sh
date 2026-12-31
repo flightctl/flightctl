@@ -110,7 +110,7 @@ done
 
 PODMAN_BUILD_FLAGS=(--jobs "${JOBS}" --log-level "${PODMAN_LOG_LEVEL}" --pull=missing --layers=true --network=host)
 
-# cache flags for base + variants
+# registry cache flags for the prebase stage
 CACHE_FLAGS=()
 case "${CACHE_MODE}" in
   use)
@@ -213,7 +213,11 @@ echo "  Variants to build: ${variants_list:-none}"
 
   # The prebase stage does not use the flightctl RPMs, so CI can fill the layer
   # cache with it while they are still being built.
-  if [ "${BUILD_PREBASE}" = "true" ]; then
+  #
+  # Only this stage uses the registry cache. All later layers contain the RPMs
+  # and version of one commit: the registry never has them, and asking for each
+  # of them takes a second.
+  if [ "${BUILD_PREBASE}" = "true" ] || [ "${BUILD_BASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building the RPM-independent base layers\033[m"
     "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
@@ -232,7 +236,6 @@ echo "  Variants to build: ${variants_list:-none}"
     fi
 
     "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
-      "${CACHE_FLAGS[@]}" \
       "${BASE_BUILD_FLAGS[@]}" \
       --label "io.flightctl.e2e.component=device" \
       -t "${base_img_canonical}" \
@@ -260,16 +263,9 @@ echo "  Variants to build: ${variants_list:-none}"
       done
     fi
 
-    CACHE_FLAGS_JOINED=""
-    if [ "${#CACHE_FLAGS[@]}" -gt 0 ]; then
-      for f in "${CACHE_FLAGS[@]}"; do
-        CACHE_FLAGS_JOINED+=" ${f}"
-      done
-    fi
-
     EXTRA_FLAGS="${PODMAN_BUILD_EXTRA_FLAGS:-}"
 
-    export IMAGE_REPO TAG OS_ID BASE_DIR ROOT_DIR base_img_canonical PODMAN_BUILD_FLAGS_JOINED EXTRA_FLAGS CACHE_FLAGS_JOINED BUILD_ARG_FILE
+    export IMAGE_REPO TAG OS_ID BASE_DIR ROOT_DIR base_img_canonical PODMAN_BUILD_FLAGS_JOINED EXTRA_FLAGS BUILD_ARG_FILE
     printf '%s\n' ${variants_list} | xargs -n1 -P "${JOBS}" -I {} bash -lc '\
       set -euo pipefail; \
       v_img_canonical="${IMAGE_REPO}:{}-'"${OS_ID}"'-'"${TAG}"'"; \
@@ -278,7 +274,7 @@ echo "  Variants to build: ${variants_list:-none}"
       v_img_ver="${IMAGE_REPO}:{}-'"${TAG}"'"; \
       prefix() { while IFS= read -r line; do printf "[%s]\t%s\n" "$v_img_canonical" "$line"; done; }; \
       printf "\033[32m['"${OS_ID}"'] Building variant %s\033[m\n" "$v_img_canonical" | prefix; \
-      "${ROOT_DIR}/hack/retry_transient_build.sh" podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' '"${CACHE_FLAGS_JOINED}"' \
+      "${ROOT_DIR}/hack/retry_transient_build.sh" podman build '"${PODMAN_BUILD_FLAGS_JOINED}"' --pull=never '"${EXTRA_FLAGS}"' \
         --build-context "project-root='"${ROOT_DIR}"'" \
         --build-context "variant-context='"${BASE_DIR}"'/variants/{}" \
         --build-context "common='"${BASE_DIR}"'/common" \

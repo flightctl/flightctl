@@ -7,7 +7,7 @@ This script builds RPMs using packit inside a Podman container. Supports both
 local builds and mock chroot builds for different distributions.
 
 Usage:
-  sudo ./hack/build_rpms.sh [--root MOCK_ROOT] [--rebuild-image] [--pull] [--help]
+  sudo ./hack/build_rpms.sh [--root MOCK_ROOT] [--rebuild-image] [--pull] [--pull-only] [--help]
 
 Options:
   --root MOCK_ROOT    Use specific mock chroot (enables in-mock build with logs)
@@ -15,6 +15,8 @@ Options:
                       (with --root only that root's cache image is rebuilt)
                       Does not build RPMs - exits after rebuilding images
   --pull              Force pull images from registry even if they exist locally
+  --pull-only         Only pull the images that are missing locally, for callers
+                      that can do so ahead of the build
   --help              Show this help message
 
 Examples:
@@ -39,6 +41,7 @@ MOCK_ROOTS_CONFIG="${SCRIPT_DIR}/mock-roots.conf"
 ROOT=""
 REBUILD_IMAGE=false
 PULL_IMAGES=false
+PULL_ONLY=false
 ROOT_OPTS=()
 
 # Array to track built images for summary
@@ -143,7 +146,7 @@ ensure_version_env() {
 }
 
 usage() {
-  echo "Usage: $0 [--root MOCK_ROOT] [--rebuild-image] [--pull] [--help]" >&2
+  echo "Usage: $0 [--root MOCK_ROOT] [--rebuild-image] [--pull] [--pull-only] [--help]" >&2
   echo "Use --help for detailed information and examples." >&2
   exit 1
 }
@@ -182,6 +185,10 @@ parse_args() {
         ;;
       --pull)
         PULL_IMAGES=true
+        shift
+        ;;
+      --pull-only)
+        PULL_ONLY=true
         shift
         ;;
       --help|-h)
@@ -515,6 +522,8 @@ main() {
     rebuild_images
     echo "Image rebuild completed."
     exit 0
+  elif [[ "${PULL_ONLY}" == true ]]; then
+    pull_images_if_needed
   else
     pull_images_if_needed
     ensure_current_builder

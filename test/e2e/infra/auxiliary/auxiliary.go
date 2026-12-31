@@ -161,25 +161,43 @@ func (s *Services) seedRegistry(ctx context.Context) error {
 func StartServices(ctx context.Context, services []Service) (*Services, error) {
 	path := seedMarkerPath()
 	if path == "" {
-		return startServices(ctx, services)
+		return startServices(ctx, services, false)
 	}
 	var s *Services
 	err := withFileLock(path+".start.lock", func() error {
 		var err error
-		s, err = startServices(ctx, services)
+		s, err = startServices(ctx, services, false)
 		return err
 	})
 	return s, err
 }
 
-func startServices(ctx context.Context, services []Service) (*Services, error) {
+// PrepareServices is StartServices for the time before Flight Control is
+// deployed: it does everything except configuring the deployment to use the
+// registry. Call StartServices once the deployment is up to do that.
+func PrepareServices(ctx context.Context, services []Service) (*Services, error) {
+	return startServices(ctx, services, true)
+}
+
+// ConnectRegistry configures the deployment to use the registry, and leaves the
+// content of the registry alone. After PrepareServices this does not have to
+// wait until the images are there.
+func ConnectRegistry(ctx context.Context) (*Registry, error) {
+	registry := &Registry{}
+	if err := registry.Start(ctx, GetDockerNetwork(), true); err != nil {
+		return nil, fmt.Errorf("failed to start registry: %w", err)
+	}
+	return registry, nil
+}
+
+func startServices(ctx context.Context, services []Service, beforeDeployment bool) (*Services, error) {
 	network := GetDockerNetwork()
 	reuse := true
 	s := &Services{reuse: reuse}
 	for _, svc := range services {
 		switch svc {
 		case ServiceRegistry:
-			s.Registry = &Registry{}
+			s.Registry = &Registry{deferRemap: beforeDeployment}
 			if err := s.Registry.Start(ctx, network, reuse); err != nil {
 				return nil, fmt.Errorf("failed to start registry: %w", err)
 			}

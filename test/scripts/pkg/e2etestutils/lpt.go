@@ -14,6 +14,8 @@ import (
 type SpecInfo struct {
 	Name  string
 	Suite string
+	// Labels are the Ginkgo labels on the spec, including inherited ones.
+	Labels []string
 	// OrderedGroup keeps specs together on one shard.
 	OrderedGroup string
 	// OrderedContainer identifies the Ordered container the spec belongs to.

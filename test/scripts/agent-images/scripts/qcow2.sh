@@ -6,8 +6,9 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 BIB_IMAGE="ghcr.io/osbuild/bootc-image-builder:v93.0.0"
 
 # Only fetch the image builder, for callers that can do so ahead of the build.
+# It comes from the test image mirror when it is in images.lock.
 if [ "${1:-}" = "--pull" ]; then
-    sudo podman pull "${BIB_IMAGE}"
+    sudo -E "${ROOT_DIR}/test/scripts/test_images.sh" pull podman "${BIB_IMAGE}"
     exit 0
 fi
 
@@ -34,10 +35,18 @@ if [ -n "${ROOTFS:-}" ]; then
     BIB_EXTRA_ARGS+=(--rootfs "${ROOTFS}")
 fi
 
+# BIB's qcow2 writer spends about 35 seconds compressing with zlib. Let it
+# write raw instead and compress once with zstd, which is much faster and
+# produces a same-size image that QEMU reads natively.
+BIB_TYPE=qcow2
+if [ "${QCOW2_COMPRESSION_TYPE:-zstd}" = "zstd" ]; then
+    BIB_TYPE=raw
+fi
+
 sudo podman run --rm \
                 -it \
                 --privileged \
-                --pull=newer \
+                --pull=missing \
                 --security-opt label=type:unconfined_t \
                 -v "${OUTPUT_DIR}":/output \
                 -v "${ROOT_DIR}"/dnf-cache:/var/cache/dnf:Z \
@@ -45,9 +54,20 @@ sudo podman run --rm \
                 -v /var/lib/containers/storage:/var/lib/containers/storage \
                 "${BIB_IMAGE}" \
                 build \
-                --type qcow2 \
+                --type "${BIB_TYPE}" \
                 "${BIB_EXTRA_ARGS[@]}" \
                 "${BASE_IMAGE}"
+
+if [ "${BIB_TYPE}" = "raw" ]; then
+    mkdir -p "${OUTPUT_DIR}/qcow2"
+    sudo podman run --rm \
+        --entrypoint qemu-img \
+        -v "${OUTPUT_DIR}:/output:Z" \
+        "${BIB_IMAGE}" \
+        convert -f raw -O qcow2 -c -o compression_type=zstd \
+        /output/image/disk.raw /output/qcow2/disk.qcow2
+    sudo rm -f "${OUTPUT_DIR}/image/disk.raw"
+fi
 
 sudo chown -R "${USER}:$(id -gn ${USER})" "${OUTPUT_DIR}"
 

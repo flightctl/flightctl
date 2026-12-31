@@ -30,10 +30,16 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Relax disk writes
+        run: test/scripts/relax_disk_writes.sh
+
       # make e2e-agent-images uses podman; pin crun so ubuntu-24.04 doesn't hit
       # "unknown version specified" (apt ships crun 1.14.1).
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
+        with:
+          # The rest is only for compiling and for pushing charts and quadlets.
+          minimal: 'true'
 
       # With redirect_dir enabled, the default of this kernel, podman cannot use
       # the overlay upper directory as the layer diff and compares the whole
@@ -120,6 +126,19 @@ jobs:
           ls -la bin/rpm
           make e2e-agent-images
 
+      # First of all, because the shards boot their VMs from it while the image
+      # bundle is still on its way.
+      - name: Upload qcow2 image (per flavor)
+        uses: actions/upload-artifact@v4
+        with:
+          # The image is already compact: level 1 saved about 1% and took longer
+          # than the upload itself.
+          compression-level: 0
+          name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/output/qcow2/disk.qcow2
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Print parallel build logs (per flavor)
         if: always()
         env:
@@ -185,17 +204,6 @@ jobs:
           name: app-images-bundle-${{ inputs.os_id }}-${{ inputs.tag }}
           path: bin/app-images-bundle.tar
           compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload qcow2 image (per flavor)
-        uses: actions/upload-artifact@v4
-        with:
-          # The image is already compact: level 1 saved about 1% and took longer
-          # than the upload itself.
-          compression-level: 0
-          name: agent-qcow2-image-${{ inputs.os_id }}-${{ inputs.tag }}
-          path: bin/output/qcow2/disk.qcow2
           if-no-files-found: error
           retention-days: 1
 

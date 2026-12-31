@@ -133,7 +133,10 @@ type Registry struct {
 	Reused        bool
 	Authenticated AuthenticatedEndpoint
 
-	container testcontainers.Container
+	// deferRemap leaves the workers of the deployment alone, for a registry that
+	// starts before Flight Control is deployed. A later start applies the remap.
+	deferRemap bool
+	container  testcontainers.Container
 }
 
 // instanceID returns the ID of the running registry container, or "" when the
@@ -243,40 +246,10 @@ func (r *Registry) Start(ctx context.Context, network string, reuse bool) error 
 	if err := configureInsecureRegistry(r.URL); err != nil {
 		logrus.Warnf("Failed to configure insecure registry: %v", err)
 	}
-	if ApplyDeltaWorkerRegistryRemap == nil {
-		return fmt.Errorf("delta worker registry remap: infra hook not registered")
-	}
-	// The seed marker is written only after a successful remap, so a reused
-	// registry with a marker has already configured the workers for this run.
-	// With GINKGO_PROCS>1, coordinate the first remap across suite processes so
-	// worker/delta-worker are not restarted concurrently.
-	remapMarker := ""
-	if seedPath := seedMarkerPath(); seedPath != "" {
-		remapMarker = seedPath + ".remap"
-	}
-	if remapMarker == "" {
-		if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
-			return fmt.Errorf("configure registry remap: %w", err)
-		}
-	} else {
-		err := withFileLock(remapMarker+".lock", func() error {
-			if r.Reused {
-				if _, err := os.Stat(remapMarker); err == nil {
-					logrus.Info("Skipping delta worker registry remap (already applied for this run)")
-					return nil
-				}
-			}
-			if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
-				return fmt.Errorf("configure registry remap: %w", err)
-			}
-			if err := writeFileAtomic(remapMarker, []byte("remapped\n"), 0o600); err != nil {
-				logrus.Warnf("Failed to write registry remap marker %s: %v", remapMarker, err)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
+	if r.deferRemap {
+		logrus.Info("Deferring the delta worker registry remap until Flight Control is deployed")
+	} else if err := r.applyRemapOnce(ctx); err != nil {
+		return err
 	}
 	logrus.Infof("Registry container started: %s (TLS enabled)", r.URL)
 
@@ -284,6 +257,41 @@ func (r *Registry) Start(ctx context.Context, network string, reuse bool) error 
 		return fmt.Errorf("failed to start authenticated registry endpoint: %w", err)
 	}
 	return nil
+}
+
+// applyRemapOnce points the workers of the deployment to this registry. It does
+// so once per run when E2E_AUX_SEED_MARKER is set.
+func (r *Registry) applyRemapOnce(ctx context.Context) error {
+	if ApplyDeltaWorkerRegistryRemap == nil {
+		return fmt.Errorf("delta worker registry remap: infra hook not registered")
+	}
+	seedPath := seedMarkerPath()
+	if seedPath == "" {
+		if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
+			return fmt.Errorf("configure registry remap: %w", err)
+		}
+		return nil
+	}
+	// The marker is written only after a successful remap, so a reused registry
+	// with a marker has already configured the workers for this run. With
+	// GINKGO_PROCS>1, coordinate the first remap across suite processes so
+	// worker/delta-worker are not restarted concurrently.
+	remapMarker := seedPath + ".remap"
+	return withFileLock(remapMarker+".lock", func() error {
+		if r.Reused {
+			if _, err := os.Stat(remapMarker); err == nil {
+				logrus.Info("Skipping delta worker registry remap (already applied for this run)")
+				return nil
+			}
+		}
+		if err := ApplyDeltaWorkerRegistryRemap(ctx, r.URL); err != nil {
+			return fmt.Errorf("configure registry remap: %w", err)
+		}
+		if err := writeFileAtomic(remapMarker, []byte("remapped\n"), 0o600); err != nil {
+			logrus.Warnf("Failed to write registry remap marker %s: %v", remapMarker, err)
+		}
+		return nil
+	})
 }
 
 func registryStorageDeleteEnabled(env []string) bool {

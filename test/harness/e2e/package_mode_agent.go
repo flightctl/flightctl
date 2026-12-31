@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,7 @@ const (
 	PackageModeFlightctlUser      = "flightctl"
 	PackageModeRejectMessage      = "package-mode device cannot satisfy spec with os.image"
 	packageModeAgentImageEnv      = "E2E_PACKAGE_MODE_IMAGE"
+	packageModeImageStatusEnv     = "E2E_PACKAGE_MODE_IMAGE_STATUS"
 	packageModeRegistriesConfPath = "/etc/containers/registries.conf.d/flightctl-e2e.conf"
 	packageModeRegistryCAPath     = "/etc/pki/ca-trust/source/anchors/flightctl-e2e-registry.crt"
 
@@ -45,6 +47,10 @@ mount_program = "/usr/bin/fuse-overlayfs"
 
 var (
 	packageModeRegistryHostPattern = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+
+	// The image comes from the registry or the bundle on the same host.
+	packageModeImageTimeout      = 10 * time.Minute
+	packageModeImagePollInterval = 250 * time.Millisecond
 )
 
 // GetPackageModeAgentImage returns the package-mode OCI image reference used by the e2e helper container.
@@ -55,6 +61,35 @@ func GetPackageModeAgentImage() string {
 	return testutil.NewDeviceImageReference(testutil.DeviceTags.Package).String()
 }
 
+// waitForPackageModeImage waits until run_e2e_tests.sh, which loads the image
+// while the first suites run, has written the exit status of that. Without a
+// status file the image is expected to be there already.
+func waitForPackageModeImage(ctx context.Context) error {
+	path := strings.TrimSpace(os.Getenv(packageModeImageStatusEnv))
+	if path == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, packageModeImageTimeout)
+	defer cancel()
+	for {
+		status, err := os.ReadFile(path)
+		if err == nil {
+			if code := strings.TrimSpace(string(status)); code != "0" {
+				return fmt.Errorf("preloading the package-mode image failed with status %s; see the output of run_e2e_tests.sh", code)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read package-mode image status: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("package-mode image was not preloaded: %w", ctx.Err())
+		case <-time.After(packageModeImagePollInterval):
+		}
+	}
+}
+
 // PackageModeAgent represents the package-mode helper container used by the e2e suite.
 type PackageModeAgent struct {
 	Container testcontainers.Container
@@ -62,6 +97,9 @@ type PackageModeAgent struct {
 
 // StartPackageModeAgent boots the helper container and prepares it to enroll as a package-mode device.
 func StartPackageModeAgent(ctx context.Context, agentConfigDir, registryHost, registryPort string) (*PackageModeAgent, error) {
+	if err := waitForPackageModeImage(ctx); err != nil {
+		return nil, err
+	}
 	containers.ConfigureDockerHost()
 	network := containers.GetDockerNetwork()
 

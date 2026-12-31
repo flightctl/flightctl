@@ -142,8 +142,8 @@ Requires Podman (or Docker) to be available.
 
 ## Images from public registries
 
-`test/harness/containers/images.lock` lists the images that tests, lint and development
-deployments take from public registries, with the digest of each. CI keeps a copy of all of them in
+`test/harness/containers/images.lock` lists the images that tests, lint, image builds and
+development deployments take from public registries, with the digest of each. CI keeps a copy of all of them in
 `ghcr.io/flightctl/ci-images`, so a failing registry does not fail the tests.
 
 - **Pulling:** the test harness and `test/scripts/test_images.sh` try the copy first, then the
@@ -153,7 +153,7 @@ deployments take from public registries, with the digest of each. CI keeps a cop
 - **Adding or changing an image:** put it in `images.lock` with any digest and run
   `make update-test-images`. An image without an entry still works, but has no copy. A unit test
   fails if one is missing for the auxiliary services, the integration tests, the Helm chart, the
-  quadlets or the linters.
+  quadlets, the linters or the image builds.
 - **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs
   `make update-test-images`, which updates every entry. This also applies to the images in
   `quay.io/flightctl-tests`.
