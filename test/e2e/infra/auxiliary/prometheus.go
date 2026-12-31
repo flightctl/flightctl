@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	prometheusImage         = "prom/prometheus:latest"
+	prometheusImage         = "docker.io/prom/prometheus:latest"
 	prometheusContainerName = "e2e-prometheus"
 	prometheusPort          = "9090/tcp"
 )

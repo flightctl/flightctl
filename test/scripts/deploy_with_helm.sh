@@ -120,7 +120,6 @@ if [ -z "$ONLY_DB" ]; then
     kind_load_image "${image}:latest"
   done
 
-  kind_load_image "${KV_IMAGE}:${KV_VERSION}" keep-tar
 else
   # Clear service image args when only deploying database
   SERVICE_IMAGE_ARGS=""
@@ -139,7 +138,7 @@ if [ ! -z "$IMAGE_PULL_SECRET_PATH" ]; then
   kubectl apply -f "$IMAGE_PULL_SECRET_PATH"
 fi
 
-kind_load_image "${SQL_IMAGE}:${SQL_VERSION}" keep-tar
+"${SCRIPT_DIR}/test_images.sh" fetch kind
 
 API_PORT=3443
 GATEWAY_ARGS=""

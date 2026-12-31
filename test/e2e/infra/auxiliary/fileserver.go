@@ -51,7 +51,8 @@ func (f *FileServer) Start(ctx context.Context, network string, reuse bool) erro
 		ExposedPorts: []string{fileServerPort},
 		Cmd:          []string{"httpd", "-f", "-p", fileServerPortNum, "-h", "/data"},
 		HostConfigModifier: func(hc *container.HostConfig) {
-			hc.Binds = append(hc.Binds, dataDir+":/data:rw")
+			// Without the relabeling, SELinux hosts deny access and every file is a 404.
+			hc.Binds = append(hc.Binds, dataDir+":/data:rw,z")
 		},
 		WaitingFor: wait.ForHTTP("/").WithPort(fileServerPortNum).WithStatusCodeMatcher(
 			func(status int) bool { return status == 200 || status == 404 },

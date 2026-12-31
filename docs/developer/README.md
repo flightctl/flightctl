@@ -3,7 +3,7 @@
 ## Building
 
 Prerequisites:
-* `git`, `make`, and `go` (>= 1.27.3), `openssl`, `openssl-devel`, `buildah`, `pam-devel`, `podman`, `podman-compose`, `container-selinux` (>= 2.241), `go-rpm-macros` (in case one needs to build RPM's), `python3`, and `python3-pyyaml` (or install PyYAML via pip)
+* `git`, `make`, and `go` (>= 1.27.5), `openssl`, `openssl-devel`, `buildah`, `pam-devel`, `podman`, `podman-compose`, `container-selinux` (>= 2.241), `go-rpm-macros` (in case one needs to build RPM's), `python3`, and `python3-pyyaml` (or install PyYAML via pip)
 
 Flightctl agent reports the status of running rootless containers. Ensure the podman socket is enabled:
 
@@ -21,7 +21,7 @@ To run unit tests, use `make unit-test`.  This requires installing gotestsum:
 
 ### Native Go FIPS builds
 
-Release builds use Red Hat Go Toolset 1.27.3 and the certified Go Cryptographic
+Release builds use Red Hat Go Toolset 1.27.5 and the certified Go Cryptographic
 Module v1.0.0. `make` selects `GOFIPS140=v1.0.0` and
 `GOEXPERIMENT=strictfipsruntime` when the compiler identifies itself as Red Hat.
 The build records Red Hat's resolved snapshot identifier

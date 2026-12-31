@@ -561,6 +561,37 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 		}
 	}
 
+	var rollbackSpec *v1beta1.DeviceSpec
+	if needsOSRollback {
+		rollbackDevice, err := a.specManager.Read(spec.Rollback)
+		if err != nil {
+			if !errors.Is(err, errors.ErrMissingRenderedSpec) {
+				return false, fmt.Errorf("reading rollback spec for OS rollback: %w", err)
+			}
+			rollbackDevice = &v1beta1.Device{}
+		}
+		hasOSImage := rollbackDevice.Spec != nil && rollbackDevice.Spec.Os != nil && rollbackDevice.Spec.Os.Image != ""
+		if hasOSImage {
+			// A valid OS-bearing target remains usable even when its metadata
+			// was written by a newer agent, so don't validate the outcome here.
+			rollbackSpec = rollbackDevice.Spec
+		} else {
+			rollbackInfo, err := a.specManager.GetRollbackInfo()
+			if err != nil {
+				return false, fmt.Errorf("reading rollback info: %w", err)
+			}
+			if rollbackInfo.Version == "" {
+				// The desired OS can already be booted without this reconciliation
+				// staging an OS update. In that case no rollback target was prepared,
+				// so use the normal spec rollback instead of rebooting.
+				a.log.Warnf("OS rollback indicated but no rollback target was prepared; using spec rollback")
+				needsOSRollback = false
+			} else {
+				return false, fmt.Errorf("rollback target for rendered version %s has no OS image", rollbackInfo.Version)
+			}
+		}
+	}
+
 	if needsOSRollback {
 		rollbackSyncErr := syncFn(ctx, desired, current)
 		if rollbackSyncErr != nil {
@@ -578,11 +609,7 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 			a.log.Errorf("Failed to persist rollback error: %v", err)
 		}
 
-		rollbackDevice, err := a.specManager.Read(spec.Rollback)
-		if err != nil {
-			return false, fmt.Errorf("reading rollback spec for OS rollback: %w", err)
-		}
-		if err := a.rebootIntoRollbackOS(ctx, rollbackDevice.Spec, syncMsg); err != nil {
+		if err := a.rebootIntoRollbackOS(ctx, rollbackSpec, syncMsg); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -615,6 +642,10 @@ func (a *Agent) reportRollingBack(ctx context.Context, current *v1beta1.Device) 
 }
 
 func (a *Agent) rebootIntoRollbackOS(ctx context.Context, rollbackSpec *v1beta1.DeviceSpec, syncMsg string) error {
+	if rollbackSpec == nil || rollbackSpec.Os == nil || rollbackSpec.Os.Image == "" {
+		return stderrors.New("rollback spec has no OS image")
+	}
+
 	if err := a.hookManager.OnBeforeRebooting(ctx); err != nil {
 		a.log.Errorf("Error executing BeforeRebooting hook: %v", err)
 		return err

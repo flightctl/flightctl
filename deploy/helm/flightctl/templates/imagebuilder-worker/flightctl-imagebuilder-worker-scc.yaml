@@ -4,7 +4,7 @@
 apiVersion: security.openshift.io/v1
 kind: SecurityContextConstraints
 metadata:
-  name: flightctl-imagebuilder-worker
+  name: flightctl-imagebuilder-worker-{{ .Release.Namespace }}
   labels:
     flightctl.service: flightctl-imagebuilder-worker
     {{- include "flightctl.standardLabels" . | nindent 4 }}

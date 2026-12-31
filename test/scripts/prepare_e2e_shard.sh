@@ -26,6 +26,7 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 background=test/scripts/background_step.sh
 fetch=test/scripts/fetch_run_artifact.sh
 downloads=test-artifacts
+export E2E_PREBUILT=true
 
 # A shard starts together with the builds, so its inputs can take a long time.
 export BACKGROUND_STEP_TIMEOUT_SECONDS=3600
@@ -66,6 +67,16 @@ services)
     # shellcheck disable=SC2016
     "${background}" start aux-services bash -euc '
         "$0" wait e2e-binaries
+        # Load the git server image that the e2e binaries carry, so starting the
+        # auxiliary services does not build it from a public base image.
+        if [[ -f bin/git-server-image.tar ]]; then
+            if [[ -n "${DOCKER_HOST:-}" ]]; then
+                podman --url "${DOCKER_HOST}" load -i bin/git-server-image.tar
+            else
+                podman load -i bin/git-server-image.tar
+            fi
+        fi
+        test/scripts/test_images.sh fetch aux
         bin/aux-service prepare all
     ' "${background}"
     # Both bundles have to be there together: the registry counts as complete

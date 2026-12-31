@@ -15,7 +15,7 @@ assignments="${3:?assignments file is required}"
 shift 3
 
 cd "$(dirname "$(readlink -f "$0")")/../.."
-helpers=(bin/ginkgo bin/aux-service bin/prewarm-e2e-vm)
+helpers=(bin/ginkgo bin/aux-service bin/prewarm-e2e-vm bin/flightctl-test-editor bin/git-server-image.tar)
 
 # suites <node>: the binaries of the suites with specs for the node, or for any
 # node when it is empty. Same suite selection as run_e2e_tests.sh.
@@ -33,7 +33,12 @@ suites() {
 case "${action}" in
 pack)
     directory="${1:?directory is required}"
-    go build -ldflags="-s -w" -o bin/ github.com/onsi/ginkgo/v2/ginkgo ./cmd/aux-service ./test/cmd/prewarm-e2e-vm
+    go build -ldflags="-s -w" -o bin/ github.com/onsi/ginkgo/v2/ginkgo ./cmd/aux-service ./test/cmd/prewarm-e2e-vm ./test/cmd/flightctl-test-editor
+
+    # The shards load this image instead of building it from a public base image.
+    podman build -q -f test/scripts/Containerfile.gitserver -t localhost/git-server:latest test/scripts
+    podman save --format oci-archive -o bin/git-server-image.tar localhost/git-server:latest
+
     list="$(suites "")"
     mapfile -t files <<< "${list}"
     for file in "${helpers[@]}" "${files[@]}"; do

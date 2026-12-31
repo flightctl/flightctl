@@ -140,6 +140,42 @@ Some suites also obtain external tool images. See
 for the pinned VM conversion image, local build option, and image-download troubleshooting.
 Requires Podman (or Docker) to be available.
 
+## Images from public registries
+
+`test/harness/containers/images.lock` lists the images that tests, lint and development
+deployments take from public registries, with the digest of each. CI keeps a copy of all of them in
+`ghcr.io/flightctl/ci-images`, so a failing registry does not fail the tests.
+
+- **Pulling:** the test harness and `test/scripts/test_images.sh` try the copy first, then the
+  registry the image comes from, and repeat that up to three times.
+- **Publishing:** only `main` adds images to the copy, when `images.lock` changes. A pull request that
+  adds or changes an image gets it from its own registry until it is merged.
+- **Adding or changing an image:** put it in `images.lock` with any digest and run
+  `make update-test-images`. An image without an entry still works, but has no copy. A unit test
+  fails if one is missing for the auxiliary services, the integration tests, the Helm chart, the
+  quadlets or the linters.
+- **Updating:** a moved tag, such as a new `latest`, has no effect until someone runs
+  `make update-test-images`, which updates every entry. This also applies to the images in
+  `quay.io/flightctl-tests`.
+
+Set `TEST_IMAGE_MIRROR` to use another repository for the copies. To fill it, log in to its registry
+with `skopeo login` and run `make publish-test-images`, which copies the images it does not have yet.
+
+### Fetching images in advance
+
+`make fetch-test-images` gets the images of the e2e auxiliary services and, when there is a kind
+cluster, the images that Flight Control needs in it. Images that are already there are skipped.
+You normally do not have to run it: these commands do the same for what they need, in CI and locally.
+
+| Command | Images | Destination |
+|---------|--------|-------------|
+| `make deploy` | kind node image, third-party images of the Helm chart | Docker or Podman, then the kind node |
+| `make deploy-quadlets` | third-party images of the quadlets | Podman of root |
+| `make in-cluster-e2e-test`, `make e2e-test` | auxiliary services, and the Helm chart with kind | your Podman, the kind node |
+
+A failure is only a warning, because whatever needs the image pulls it later. The e2e VMs get
+external images from the auxiliary registry, and from the public registry if they are not there.
+
 ## E2E testing
 
 This type of testing verifies the interaction of our software components with

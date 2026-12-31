@@ -193,3 +193,26 @@ func TestWaitForPackageModeImage(t *testing.T) {
 		})
 	}
 }
+
+// TestHostGatewayMapping checks that only services on this host use the Podman host gateway.
+func TestHostGatewayMapping(t *testing.T) {
+	hostAddrs := []net.Addr{
+		&net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)},
+		&net.IPNet{IP: net.IPv4(192, 0, 2, 10), Mask: net.CIDRMask(24, 32)},
+	}
+	tests := []struct {
+		name    string
+		mapping string
+		want    string
+	}{
+		{name: "When the server is on this host it should use the gateway", mapping: "fedora:192.0.2.10", want: "fedora:host-gateway"},
+		{name: "When the name resolves to loopback it should use the gateway", mapping: "fedora:127.0.0.1", want: "fedora:host-gateway"},
+		{name: "When the server is another host in the same network it should not be mapped", mapping: "remote:192.0.2.11", want: ""},
+		{name: "When there is no address it should not be mapped", mapping: "", want: ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, hostGatewayMapping(test.mapping, hostAddrs))
+		})
+	}
+}

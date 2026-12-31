@@ -25,6 +25,7 @@ cleanup_e2e_runtime() {
         rm -rf "${PACKAGE_MODE_PRELOAD_DIR}"
     fi
     stop_testcontainers_podman_service
+    [[ -z "${AUX_SEED_DIR:-}" ]] || rm -rf "${AUX_SEED_DIR}"
 }
 trap cleanup_e2e_runtime EXIT
 
@@ -595,6 +596,14 @@ echo "Output interceptor mode: ${GINKGO_OUTPUT_INTERCEPTOR_MODE} (dup=show all o
 echo "Reports will be saved to: ${REPORTS}"
 
 start_package_mode_image_preload
+
+# Parallel suite processes use this marker to set up the shared registry once per
+# run. Without it, each one restarts the workers on its own, and they fail when
+# they see each other's restarts. CI sets it for the whole job.
+if [[ -z "${E2E_AUX_SEED_MARKER:-}" ]]; then
+    AUX_SEED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/flightctl-e2e-aux-seed.XXXXXX")"
+    export E2E_AUX_SEED_MARKER="${AUX_SEED_DIR}/seeded"
+fi
 
 # Step 1: Run startup
 echo "🔄 [Test Execution] Step 1: Running startup..."

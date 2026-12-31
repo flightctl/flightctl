@@ -11,9 +11,10 @@ ifeq ($(SPEC_FETCH_INTERVAL),)
 endif
 
 # Create kind cluster if it doesn't exist (idempotent)
+# "kind get clusters" of the pinned kind version fails with recent Podman versions.
 cluster: bin/e2e-certs/ca.pem
 	test/scripts/install_kind.sh
-	kind get clusters | grep kind || test/scripts/create_cluster.sh
+	kind get nodes 2>/dev/null | grep -q . || test/scripts/create_cluster.sh
 
 clean-cluster:
 	kind delete cluster
@@ -102,6 +103,7 @@ ifndef SKIP_BUILD
 	podman save flightctl-remote-access-$(OS):latest | sudo podman load
 endif
 	$(MAKE) build-standalone
+	sudo -E OS="$(OS)" test/scripts/test_images.sh fetch quadlets
 	sudo -E OS="$(OS)" deploy/scripts/deploy_quadlets.sh
 
 kill-db:

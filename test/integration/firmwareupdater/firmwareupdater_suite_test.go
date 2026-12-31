@@ -153,15 +153,18 @@ var _ = SynchronizedAfterSuite(func() {}, func(ctx SpecContext) {
 
 // storage describes isolated container storage for one podman environment.
 type storage struct {
-	conf, graphRoot string
+	conf, graphRoot, runtimeDir string
 }
 
+// newStorage creates storage that shares nothing with other storage. Rootless podman 4
+// ignores graphroot and runroot. It takes the image store from rootless_storage_path and
+// the run directory, which records what is mounted, from XDG_RUNTIME_DIR. See podmanEnv.
 func newStorage(dir string) storage {
-	s := storage{conf: filepath.Join(dir, "storage.conf"), graphRoot: filepath.Join(dir, "graph")}
-	run := filepath.Join(dir, "run")
+	s := storage{conf: filepath.Join(dir, "storage.conf"), graphRoot: filepath.Join(dir, "graph"), runtimeDir: filepath.Join(dir, "run")}
 	Expect(os.MkdirAll(s.graphRoot, 0o700)).To(Succeed())
-	Expect(os.MkdirAll(run, 0o700)).To(Succeed())
-	conf := fmt.Sprintf("[storage]\ndriver = \"overlay\"\ngraphroot = %q\nrunroot = %q\n", s.graphRoot, run)
+	Expect(os.MkdirAll(s.runtimeDir, 0o700)).To(Succeed())
+	conf := fmt.Sprintf("[storage]\ndriver = \"overlay\"\ngraphroot = %q\nrunroot = %q\nrootless_storage_path = %q\n",
+		s.graphRoot, filepath.Join(s.runtimeDir, "containers"), s.graphRoot)
 	Expect(os.WriteFile(s.conf, []byte(conf), 0o600)).To(Succeed())
 	return s
 }
@@ -169,10 +172,12 @@ func newStorage(dir string) storage {
 // podmanEnv returns the environment for podman commands using s and the test
 // configuration directories beneath home.
 func podmanEnv(s storage, home string) []string {
+	replaced := []string{"HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CONTAINERS_STORAGE_CONF", "CONTAINERS_REGISTRIES_CONF"}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") || strings.HasPrefix(kv, "CONTAINERS_STORAGE_CONF=") || strings.HasPrefix(kv, "CONTAINERS_REGISTRIES_CONF=")
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(replaced, name)
 	})
-	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "CONTAINERS_STORAGE_CONF="+s.conf)
+	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_RUNTIME_DIR="+s.runtimeDir, "CONTAINERS_STORAGE_CONF="+s.conf)
 	if state.RegistriesConf != "" {
 		env = append(env, "CONTAINERS_REGISTRIES_CONF="+state.RegistriesConf)
 	}
@@ -237,6 +242,13 @@ func preflightImageMount(ctx context.Context, work string) error {
 	dir := filepath.Join(work, "preflight")
 	s := newStorage(filepath.Join(dir, "storage"))
 	env := podmanEnv(s, work)
+	used, err := runPodman(ctx, env, "info", "--format", "{{.Store.GraphRoot}} {{.Store.RunRoot}}")
+	if err != nil {
+		return err
+	}
+	if want := s.graphRoot + " " + filepath.Join(s.runtimeDir, "containers"); used != want {
+		return fmt.Errorf("podman uses the storage %q instead of %q, so tests would share images and containers", used, want)
+	}
 	buildContext(filepath.Join(dir, "context"), map[string]string{"updater/manifest.json": `{"preflight":true}`}, nil)
 	if _, err := runPodman(ctx, env, "build", "-q", "-t", "localhost/firmware-updater-preflight:1", filepath.Join(dir, "context")); err != nil {
 		return err
