@@ -23,6 +23,12 @@ This directory contains the API definitions and generated code for Flight Contro
 - **Codegen config:** Each API version has one or more `*.gen.cfg` (e.g. `types.gen.cfg`) used by oapi-codegen; `//go:generate` in `docs.go` points to the right config and OpenAPI file.
 - **gRPC:** Edit `.proto` under `api/grpc/`, then run `make generate-proto`.
 
+## Device capability detection
+
+- Expose agent/device feature support as an explicit optional capability in `DeviceSystemInfo` (`status.systemInfo`), following fields such as `configResourcesSupported`, `oneTimeWindowsEligible`, and `rebootDirectionSupported`.
+- Consumers must treat only a present `true` value as supported; omitted or `false` values mean unsupported.
+- Never infer feature support by parsing or comparing `status.systemInfo.agentVersion`. Add a dedicated systemInfo capability instead.
+
 ## Serving the spec at runtime
 
 Each API package embeds its own `openapi.yaml` with `//go:embed` from a
