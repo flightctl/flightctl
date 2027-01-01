@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -1069,6 +1072,97 @@ func TestUpdaterAccessPolicyDecodingNeverFails(t *testing.T) {
 			require.Equal(tc.want.Prepare, p.Prepare)
 			require.Equal(tc.want.Apply, p.Apply)
 			require.Equal(tc.want.Verify, p.Verify)
+		})
+	}
+}
+
+func TestConnectTimeout(t *testing.T) {
+	const baseConfig = `enrollment-service:
+  service:
+    server: http://enrollment.invalid
+  authentication:
+    client-certificate-data: efgh
+    client-key-data: ijkl
+`
+
+	tests := []struct {
+		name            string
+		mainConfig      string
+		dropin          string
+		expectedTimeout time.Duration
+		expectedErr     string
+	}{
+		{
+			name: "When connect-timeout is absent it should set no limit",
+		},
+		{
+			name:       "When connect-timeout is zero it should set no limit",
+			mainConfig: "connect-timeout: 0s\n",
+		},
+		{
+			name:            "When connect-timeout is set it should limit connections to both services",
+			mainConfig:      "connect-timeout: 10s\n",
+			expectedTimeout: 10 * time.Second,
+		},
+		{
+			name:            "When a drop-in sets connect-timeout it should override the main config",
+			mainConfig:      "connect-timeout: 10s\n",
+			dropin:          "connect-timeout: 20s\n",
+			expectedTimeout: 20 * time.Second,
+		},
+		{
+			name:       "When a drop-in sets connect-timeout to zero it should remove the limit",
+			mainConfig: "connect-timeout: 10s\n",
+			dropin:     "connect-timeout: 0s\n",
+		},
+		{
+			name:            "When a drop-in leaves connect-timeout out it should keep the main config",
+			mainConfig:      "connect-timeout: 10s\n",
+			dropin:          "log-level: debug\n",
+			expectedTimeout: 10 * time.Second,
+		},
+		{
+			name:        "When connect-timeout is negative it should fail validation",
+			mainConfig:  "connect-timeout: -1s\n",
+			expectedErr: "connect timeout must be >= 0 have -1s",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			configDir := t.TempDir()
+			configFile := filepath.Join(configDir, "config.yaml")
+			require.NoError(os.WriteFile(configFile, []byte(baseConfig+tt.mainConfig), 0o600))
+			if tt.dropin != "" {
+				require.NoError(os.MkdirAll(filepath.Join(configDir, "conf.d"), 0o755))
+				require.NoError(os.WriteFile(filepath.Join(configDir, "conf.d", "timeout.yaml"), []byte(tt.dropin), 0o600))
+			}
+
+			cfg := NewDefault()
+			cfg.ConfigDir = configDir
+			cfg.DataDir = t.TempDir()
+			err := cfg.LoadWithOverrides(configFile)
+			if tt.expectedErr != "" {
+				require.ErrorContains(err, tt.expectedErr)
+				return
+			}
+			require.NoError(err)
+			require.Equal(tt.expectedTimeout, time.Duration(lo.FromPtr(cfg.ConnectTimeout)))
+
+			for _, options := range [][]baseclient.HTTPClientOption{
+				cfg.EnrollmentService.Config.HTTPOptions,
+				cfg.ManagementService.Config.HTTPOptions,
+			} {
+				transport := &http.Transport{}
+				httpClient := &http.Client{Transport: transport}
+				for _, option := range options {
+					require.NoError(option(httpClient))
+				}
+				applied, ok := httpClient.Transport.(*http.Transport)
+				require.True(ok)
+				require.Equal(tt.expectedTimeout > 0, applied.DialContext != nil)
+			}
 		})
 	}
 }
