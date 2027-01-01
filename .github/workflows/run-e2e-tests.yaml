@@ -216,8 +216,9 @@ jobs:
         env:
           AGENT_OS_ID: ${{ inputs.os_id }}
           GINKGO_PROCS: ${{ inputs.ginkgo_procs }}
+          GINKGO_NODE: ${{ matrix.ginkgo_node }}
           E2E_LEGACY_AGENT_BASE_DISK: ${{ github.workspace }}/bin/output/qcow2/disk.qcow2
-        run: test/scripts/prepare_e2e_shard.sh vm
+        run: test/scripts/prepare_e2e_shard.sh vm "${GINKGO_NODE}"
 
       # The services start before the backend exists, so only now can it be told
       # to use their registry.

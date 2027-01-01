@@ -15,6 +15,8 @@ const usage = `Usage: aux-service <command> <service>...
   commands: start, stop,
             prepare (start before Flight Control is deployed; run start or connect afterwards),
             connect (make Flight Control use a registry that prepare started; only for registry)
+       aux-service preload <bundle>
+            (add the layers of an OCI bundle to the registry before the bundle with the images arrives)
   services: all, registry, git-server, prometheus, tracing, keycloak, trustify, model-registry`
 
 func main() {
@@ -24,6 +26,12 @@ func main() {
 	}
 
 	command := os.Args[1]
+	if command == "preload" {
+		if err := auxiliary.PreloadRegistry(context.Background(), os.Args[2]); err != nil {
+			logrus.Fatalf("Failed to preload the registry: %v", err)
+		}
+		return
+	}
 	services, err := parseServices(os.Args[2:])
 	if err != nil {
 		logrus.Fatal(err)

@@ -44,7 +44,7 @@ func newCatalogRefAppSpec(catalogName, itemName, version string) v1beta1.Applica
 	return appSpec
 }
 
-var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-refs", "sanity"), func() {
+var _ = Describe("Catalog item references", Label("EDM-4813", "catalog-refs", "sanity"), func() {
 	var (
 		harness *e2e.Harness
 
@@ -54,7 +54,7 @@ var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-
 		osVersions  []e2e.CatalogVersionRef
 	)
 
-	BeforeAll(func() {
+	BeforeEach(func() {
 		harness = e2e.GetWorkerHarness()
 		testID := harness.GetTestIDFromContext()
 		catalogName = fmt.Sprintf("e2e-catalog-refs-%s", testID)
@@ -232,10 +232,6 @@ var _ = Describe("Catalog item references", Ordered, Label("EDM-4813", "catalog-
 
 		By("Verifying API rejects deletion (non-2xx status)")
 		if resp.StatusCode() >= 200 && resp.StatusCode() < 300 {
-			// Restore item for subsequent ordered tests before skipping
-			osSpec := e2e.NewOSCatalogItemSpecMultiVersion(osImageURI, osVersions, channel)
-			_, restoreErr := harness.CreateCatalogItem(catalogName, osItemName, osSpec)
-			Expect(restoreErr).ToNot(HaveOccurred())
 			Skip("AC-7: delete protection not yet implemented")
 		}
 		Expect(resp.StatusCode()).To(SatisfyAny(

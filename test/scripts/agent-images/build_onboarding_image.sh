@@ -90,19 +90,18 @@ fi
 echo "Building Fedora onboarding base image (${IMAGE_REPO}:base-${OS_ID}-${TAG})"
 sudo -E "${SCRIPT_DIR}/scripts/build.sh" --base
 
-# 2) Produce the qcow2 from the base image. Fedora bootc images do not carry a
-#    default root filesystem type, so bootc-image-builder aborts without an
-#    explicit --rootfs ("missing required info: DefaultRootFs").
+# 2) Produce the qcow2 from the base image.
 #
-#    Use ext4, NOT xfs: the BIB container's mkfs.xfs formats the root with modern
+#    Use ext4, NOT xfs: mkfs.xfs of the image formats the root with modern
 #    on-disk features (nrext64, exchange) that the CI test-vm's CentOS Stream 9
-#    host kernel (5.14) cannot mount. Because BIB runs privileged and shares the
-#    host kernel, osbuild's install-to-filesystem stage then fails with
+#    host kernel (5.14) cannot mount. Because the image installs itself with the
+#    kernel of the host, qcow2.sh then fails with
 #    "mount: wrong fs type, bad option, bad superblock". ext4 has no equivalent
 #    kernel-version-gated features and mounts fine under 5.14.
 QCOW2_OUTPUT_DIR="${ROOT_DIR}/bin/output/agent-qcow2-${OS_ID}"
 echo "Producing qcow2 for ${OS_ID}"
-OUTPUT_DIR="${QCOW2_OUTPUT_DIR}" ROOTFS="${ROOTFS:-ext4}" "${SCRIPT_DIR}/scripts/qcow2.sh"
+# Its suite does not update the OS, so the disk does not need the image layers.
+OUTPUT_DIR="${QCOW2_OUTPUT_DIR}" ROOTFS="${ROOTFS:-ext4}" STORE_LAYERS=false "${SCRIPT_DIR}/scripts/qcow2.sh"
 
 # 3) Move the disk to the shared path every suite boots from and record the flavor.
 QCOW_SRC="${QCOW2_OUTPUT_DIR}/qcow2/disk.qcow2"

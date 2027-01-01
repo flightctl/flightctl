@@ -83,6 +83,7 @@ func ensureMicroshiftSnapshot(harness *e2e.Harness, workerID int) error {
 		return err
 	}
 	GinkgoWriter.Printf("Microshift was healthy %s after the reboot\n", time.Since(start).Round(time.Second))
+	harness.PrintMicroshiftPodRestarts()
 	// Verify the booted image before capturing it; a failed switch must not
 	// produce a snapshot that later tests silently reuse.
 	statusOut, err := harness.VM.RunSSH([]string{"sudo", "bootc", "status", "--json"}, nil)

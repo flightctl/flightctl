@@ -23,6 +23,11 @@ on:
 jobs:
   build-agent-images:
     runs-on: ubuntu-24.04
+    env:
+      # Ship the parts of the disk and of the image bundle that do not depend on
+      # the RPMs separately, while the RPMs are still being built. See
+      # test/scripts/combine_agent_artifacts.sh.
+      E2E_SPLIT_ARTIFACTS: ${{ inputs.start_before_rpms }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -54,20 +59,6 @@ jobs:
             echo "::warning::Podman does not use native overlay diffs; image commits will be slow"
           fi
 
-      - name: Restore bootc-image-builder cache
-        id: cache-bootc-restore
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            bin/dnf-cache
-            bin/osbuild-cache
-            dnf-cache
-            osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}
-          restore-keys: |
-            ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-
-            ${{ runner.os }}-bootc-cache-e2e-unified-
-
       - name: Download RPM artifacts
         if: ${{ !inputs.start_before_rpms }}
         uses: actions/download-artifact@v4
@@ -93,22 +84,87 @@ jobs:
           echo "${QUAY_PASSWORD}" | sudo podman login -u "${QUAY_USER}" --password-stdin quay.io
           echo "cache_mode=populate" >> "$GITHUB_OUTPUT"
 
+      # From here on, everything that is ready goes to the shards while the rest is
+      # still being built: first the two parts that do not need the RPMs, then
+      # the disk, because the shards boot their VMs from it, and then the images.
       - name: Build everything that does not need the RPMs
         if: ${{ inputs.start_before_rpms }}
         env:
           TAG: ${{ inputs.tag }}
           AGENT_OS_ID: ${{ inputs.os_id }}
           CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
-        run: make e2e-agent-images-prepare
+        run: make -j3 --output-sync=target e2e-agent-images-prepare
 
-      - name: Wait for RPM artifacts
+      - name: Start building the artifacts
         if: ${{ inputs.start_before_rpms }}
         env:
+          TAG: ${{ inputs.tag }}
+          OS_ID: ${{ inputs.os_id }}
+          AGENT_OS_ID: ${{ inputs.os_id }}
+          AGENT_IMAGE_OUTPUT: bundle
+          CACHE_MODE: ${{ steps.quay-login.outputs.cache_mode || 'use' }}
           GH_TOKEN: ${{ github.token }}
           RPM_SUFFIX: ${{ inputs.rpm_suffix }}
-        run: test/scripts/fetch_run_artifact.sh "rpms-${RPM_SUFFIX}" "build-rpms (${RPM_SUFFIX})" bin/rpm
+        run: |
+          set -euo pipefail
+          background=test/scripts/background_step.sh
+          scripts=test/scripts/agent-images/scripts
+          "${background}" start agent-prebase-disk "${scripts}/qcow2.sh" --prepare
+          "${background}" start agent-prebase-layers "${scripts}/export_prebase_layers.sh"
+          "${background}" start agent-variant-packages nice -n 10 sudo -E "${scripts}/build.sh" --warm-variants
+          # bin/.rpm marks the RPMs as provided, so make does not build them.
+          # shellcheck disable=SC2016
+          "${background}" start agent-images bash -euc '
+            test/scripts/fetch_run_artifact.sh "rpms-${RPM_SUFFIX}" "build-rpms (${RPM_SUFFIX})" bin/rpm
+            ls -la bin/rpm/flightctl-agent-*.rpm bin/rpm/flightctl-selinux-*.rpm
+            touch bin/.rpm
+            make e2e-agent-images
+          '
+
+      - name: Wait for the RPM-independent part of the agent images bundle
+        if: ${{ inputs.start_before_rpms }}
+        run: test/scripts/background_step.sh wait agent-prebase-layers
+
+      - name: Upload the RPM-independent part of the agent images bundle
+        if: ${{ inputs.start_before_rpms }}
+        uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: agent-prebase-layers-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/agent-artifacts/agent-prebase-layers-${{ inputs.os_id }}.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Wait for the RPM-independent part of the qcow2 image
+        if: ${{ inputs.start_before_rpms }}
+        run: test/scripts/background_step.sh wait agent-prebase-disk
+
+      - name: Upload the RPM-independent part of the qcow2 image
+        if: ${{ inputs.start_before_rpms }}
+        uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: agent-prebase-disk-${{ inputs.os_id }}-${{ inputs.tag }}
+          path: bin/output/qcow2/prebase.qcow2
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Wait for the qcow2 image
+        if: ${{ inputs.start_before_rpms }}
+        # The RPMs may still be on their way.
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          until [[ -f bin/output/qcow2/disk.qcow2 ]]; do
+            if test/scripts/background_step.sh finished agent-images; then
+              # The disk comes before the end of a build that works.
+              exec test/scripts/background_step.sh wait agent-images
+            fi
+            sleep 1
+          done
 
       - name: Build agent images for flavor
+        if: ${{ !inputs.start_before_rpms }}
         env:
           TAG: ${{ inputs.tag }}
           AGENT_IMAGE_OUTPUT: bundle
@@ -126,8 +182,6 @@ jobs:
           ls -la bin/rpm
           make e2e-agent-images
 
-      # First of all, because the shards boot their VMs from it while the image
-      # bundle is still on its way.
       - name: Upload qcow2 image (per flavor)
         uses: actions/upload-artifact@v4
         with:
@@ -138,6 +192,10 @@ jobs:
           path: bin/output/qcow2/disk.qcow2
           if-no-files-found: error
           retention-days: 1
+
+      - name: Wait for the agent images
+        if: ${{ inputs.start_before_rpms }}
+        run: test/scripts/background_step.sh wait agent-images
 
       - name: Print parallel build logs (per flavor)
         if: always()
@@ -237,10 +295,19 @@ jobs:
             echo ""
             echo '```bash'
             echo "# Download artifacts"
-            echo "mkdir -p bin/agent-artifacts bin/output/qcow2"
-            echo "gh run download ${RUN_ID} -n agent-images-bundle-${OS_ID}-${TAG} -D bin/agent-artifacts"
-            echo "zstd -d --rm bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar.zst"
-            echo "gh run download ${RUN_ID} -n agent-qcow2-image-${OS_ID}-${TAG} -D bin/output/qcow2"
+            if [ "${E2E_SPLIT_ARTIFACTS}" = "true" ]; then
+              for artifact in agent-prebase-layers agent-images-bundle agent-prebase-disk agent-qcow2-image; do
+                echo "gh run download ${RUN_ID} -n ${artifact}-${OS_ID}-${TAG} -D bin/ci-artifacts"
+              done
+              echo "zstd -d --rm bin/ci-artifacts/*.tar.zst"
+              echo "test/scripts/combine_agent_artifacts.sh bundle bin/ci-artifacts ${OS_ID}"
+              echo "test/scripts/combine_agent_artifacts.sh disk bin/ci-artifacts"
+            else
+              echo "mkdir -p bin/agent-artifacts bin/output/qcow2"
+              echo "gh run download ${RUN_ID} -n agent-images-bundle-${OS_ID}-${TAG} -D bin/agent-artifacts"
+              echo "zstd -d --rm bin/agent-artifacts/agent-images-bundle-${OS_ID}.tar.zst"
+              echo "gh run download ${RUN_ID} -n agent-qcow2-image-${OS_ID}-${TAG} -D bin/output/qcow2"
+            fi
             echo ""
             echo "# Run e2e tests"
             echo "AGENT_OS_ID=${OS_ID} make prepare-e2e-test run-e2e-test"
@@ -248,18 +315,3 @@ jobs:
             echo ""
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Save caches
-        # always(): populated during "Build agent images for flavor" above, so still worth
-        # saving even if a later step fails. main-only + cache-hit skip: see the "Save Go
-        # modules cache" step in pr-smoke-testing.yaml for why (restrict writes to main,
-        # avoid re-archiving on a hit).
-        if: always() && github.ref == 'refs/heads/main' && steps.cache-bootc-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            bin/dnf-cache
-            bin/osbuild-cache
-            dnf-cache
-            osbuild-cache
-          key: ${{ runner.os }}-bootc-cache-e2e-${{ inputs.os_id }}-${{ hashFiles(format('test/scripts/agent-images/containerfiles/{0}/Containerfile', inputs.os_id), 'test/scripts/agent-images/scripts/qcow2.sh') }}

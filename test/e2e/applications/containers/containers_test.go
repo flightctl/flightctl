@@ -38,7 +38,7 @@ const (
 	errDeviceIDEmpty = "device ID is empty"
 )
 
-var _ = Describe("Single Container Applications", Ordered, func() {
+var _ = Describe("Single Container Applications", func() {
 	var (
 		deviceId string
 		harness  *e2e.Harness
@@ -50,7 +50,7 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 		samePortSecondAppSpec v1beta1.ApplicationProviderSpec
 	)
 
-	BeforeAll(func() {
+	BeforeEach(func() {
 		defaultPorts := []v1beta1.ApplicationPort{getPortMapping()}
 		secondPorts := []v1beta1.ApplicationPort{v1beta1.ApplicationPort(secondHostPort + ":" + containerPort)}
 
@@ -92,6 +92,8 @@ var _ = Describe("Single Container Applications", Ordered, func() {
 	})
 
 	It("fails on image update to nonexistent reference and recovers when fixed", Label("88860", "sanity"), func() {
+		Expect(harness.LimitImagePullRetries()).To(Succeed())
+
 		By("Deploying a container application with valid image, ports, and resource limits")
 		GinkgoWriter.Printf("Updating device %s with container application %s\n", deviceId, containerAppName)
 		err := harness.UpdateDeviceAndWaitForVersion(deviceId, func(device *v1beta1.Device) {

@@ -4,8 +4,10 @@
 
 ARG BASE_IMAGE=quay.io/flightctl/flightctl-device:base
 
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS microshift
 
+# Only fill the package cache, see "build.sh --warm-variants".
+ARG DOWNLOAD_ONLY=
 ARG MICROSHIFT_TAG=4.21.0_g29f429c21_4.21.0_okd_scos.ec.15
 
 # Upstream microshift contains scripts for installing microshift on a machine that is currently running. The following
@@ -26,8 +28,9 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
         -o /tmp/create_repos.sh && chmod +x /tmp/create_repos.sh && \
     /tmp/create_repos.sh -create /tmp/microshift-rpms && \
     # Install packages (disable weak deps to avoid microshift-networking)
-    dnf install -y --setopt=install_weak_deps=False \
-        microshift microshift-kindnet microshift-topolvm helm && \
+    dnf install -y ${DOWNLOAD_ONLY:+--downloadonly} --setopt=install_weak_deps=False \
+        microshift microshift-release-info microshift-kindnet microshift-topolvm helm && \
+    { [ -z "${DOWNLOAD_ONLY}" ] || exit 0; } && \
     # Download and run postinstall.sh (firewall config + systemctl enable)
     curl -fSsL --retry 5 \
         "https://github.com/microshift-io/microshift/raw/${MICROSHIFT_TAG}/src/rpm/postinstall.sh" \
@@ -36,6 +39,8 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
     # Clean up repos and temp files
     /tmp/create_repos.sh -delete && \
     rm -rf /tmp/microshift-rpms /tmp/*.sh
+
+FROM microshift
 
 # Create the required directory structure in /var/crio instead of /opt/crio
 RUN mkdir -p /var/crio && \
@@ -55,6 +60,49 @@ RUN mkdir -p /etc/systemd/system/microshift.service.d && \
         "ExecStartPre=/bin/bash -c 'losetup -j /var/lib/microshift-okd/lvmdisk.image | grep -q . || losetup --find --show --nooverlap /var/lib/microshift-okd/lvmdisk.image'" \
         "ExecStartPre=/bin/bash -c 'vgs myvg1 2>/dev/null && vgchange -ay myvg1 || vgcreate -f -y myvg1 \"\$(losetup -j /var/lib/microshift-okd/lvmdisk.image | cut -d: -f1)\"'" \
         > /etc/systemd/system/microshift.service.d/99-lvm-config.conf
+
+# MicroShift is only healthy after these pods are ready, and it waits for them one
+# after the other:
+#   - kindnet looks for the API server at its service address, but kube-proxy only
+#     serves that later, and a lost connection costs 30 seconds. Use the local
+#     address of the API server first.
+#   - topolvm-controller is probed once a minute. Probe it more often, and keep
+#     the upstream limit of 3 minutes for its start.
+RUN set -ex; \
+    cd /usr/lib/microshift/manifests.d; \
+    printf '%s\n' '' 'patches:' \
+        '  - target: {kind: DaemonSet, name: kube-kindnet-ds}' \
+        '    patch: |-' \
+        '      - {op: add, path: /spec/template/spec/containers/0/env/-, value: {name: CONTROL_PLANE_ENDPOINT, value: "localhost:6443"}}' \
+        >> 000-microshift-kindnet/kustomization.yaml; \
+    printf '%s\n' '' \
+        '  - target: {kind: Deployment, name: topolvm-controller}' \
+        '    patch: |-' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/startupProbe/periodSeconds, value: 2}' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/startupProbe/failureThreshold, value: 90}' \
+        '      - {op: replace, path: /spec/template/spec/containers/0/readinessProbe/periodSeconds, value: 2}' \
+        >> 001-microshift-topolvm/kustomization.yaml; \
+    oc kustomize 000-microshift-kindnet | grep CONTROL_PLANE_ENDPOINT; \
+    oc kustomize 001-microshift-topolvm | grep 'failureThreshold: 90'
+
+# Have MicroShift healthy about 50 seconds earlier on its first boot, see the
+# comments in the two files. The list has all images except those of the components
+# that this setup does not use. It starts with the network, which the node needs
+# before it accepts other pods.
+COPY --from=variant-context microshift-pull-images.service /usr/lib/systemd/system/
+COPY --from=variant-context 35_microshift_wait.sh /etc/greenboot/check/required.d/
+RUN set -ex; \
+    for dir in /usr/lib/microshift/manifests.d/*; do oc kustomize "${dir}"; done > /tmp/manifests.yaml; \
+    { \
+        sed -nE 's/^[ -]*image: *"?([^" ]+)"?$/\1/p' /tmp/manifests.yaml; \
+        sed -nE '/ovn-kubernetes|lvms_operator/d; s/.*": "([^"]+@sha256:[^"]+)".*/\1/p' \
+            "/usr/share/microshift/release/release-$(uname -m).json"; \
+    } | awk '!seen[$0]++' > /usr/share/microshift/e2e-images; \
+    rm /tmp/manifests.yaml; \
+    cat /usr/share/microshift/e2e-images; \
+    grep -q kindnet /usr/share/microshift/e2e-images; \
+    grep -q topolvm /usr/share/microshift/e2e-images; \
+    systemctl enable microshift-pull-images.service
 
 # Additional firewall rules for external access
 RUN firewall-offline-cmd --zone=public --add-port=22/tcp && \

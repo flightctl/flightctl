@@ -408,7 +408,7 @@ if [ "$needed" -le 0 ]; then
   exit 0
 fi
 count=$((needed / 1048576 + 1))
-dd if=/dev/zero of=%[1]s bs=1M count="$count" status=none
+fallocate -l "${count}MiB" %[1]s
 sync
 echo "$count"
 `, strconv.Quote(fillPath), strconv.Quote(fsPath), targetPercent)
@@ -607,6 +607,16 @@ func (h *Harness) UpdateAgentConfigWith(mutate func(*agentcfg.Config)) error {
 	}
 
 	return h.RestartFlightCtlAgent()
+}
+
+// LimitImagePullRetries makes the agent of this VM give up on an image after one
+// retry. With the default it retries for more than two minutes before it reports
+// a missing image. Use it only in specs that wait for that report: specs that
+// interrupt the access to the registry need the default.
+func (h *Harness) LimitImagePullRetries() error {
+	return h.UpdateAgentConfigWith(func(cfg *agentcfg.Config) {
+		cfg.PullRetrySteps = 2
+	})
 }
 
 // ReloadFlightCtlAgent reloads the flightctl-agent service

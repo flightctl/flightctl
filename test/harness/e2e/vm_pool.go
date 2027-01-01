@@ -147,6 +147,25 @@ func sharedBaseDiskCurrent(src, dst, metaPath string) bool {
 	return size == srcInfo.Size() && mtime == srcInfo.ModTime().UnixNano()
 }
 
+// placeSharedBaseDisk makes the content of src available at the existing file dst.
+// It copies the disk, because a local rebuild changes src in place while VMs may
+// still use dst. A CI shard with prebuilt artifacts never changes it again after
+// the VMs start, so there a hard link saves copying more than a gigabyte.
+func placeSharedBaseDisk(src, dst string) error {
+	if os.Getenv("E2E_PREBUILT") == "true" {
+		output, err := exec.Command("cp", "--link", "--force", src, dst).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		// For example when both are on different filesystems.
+		fmt.Printf("⚠️ [VMPool] Cannot link the shared base disk, copying it: %s\n", output)
+	}
+	if output, err := exec.Command("cp", "--reflink=auto", "--sparse=always", src, dst).CombinedOutput(); err != nil {
+		return fmt.Errorf("%w, output: %s", err, output)
+	}
+	return nil
+}
+
 // cleanupTempFile removes a temporary file and reports a cleanup failure
 // without hiding the operation's primary error.
 func cleanupTempFile(path string, workerID int) {
@@ -202,9 +221,8 @@ func (p *VMPool) createVMForWorker(workerID int) (vm.TestVMInterface, error) {
 		// cleanup failure without hiding the copy error.
 		defer cleanupTempFile(tmpPath, workerID)
 
-		cmd := exec.Command("cp", "--reflink=auto", "--sparse=always", p.config.BaseDiskPath, tmpPath) //nolint:gosec
-		if output, err := cmd.CombinedOutput(); err != nil {
-			p.sharedDiskError = fmt.Errorf("failed to create shared base disk: %w, output: %s", err, string(output))
+		if err := placeSharedBaseDisk(p.config.BaseDiskPath, tmpPath); err != nil {
+			p.sharedDiskError = fmt.Errorf("failed to create shared base disk: %w", err)
 			return
 		}
 		if err := os.Chmod(tmpPath, 0644); err != nil {

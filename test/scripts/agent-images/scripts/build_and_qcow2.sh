@@ -80,6 +80,11 @@ sudo rm -f "${variants_log}" "${qcow2_log}"
 (
   set -euo pipefail
   echo "Building variants for ${OS_ID}"
+  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+    # Two builds must not use the package cache at the same time.
+    "${ROOT_DIR}/test/scripts/background_step.sh" wait agent-variant-packages > /dev/null ||
+      echo "::warning::Could not download the packages of the variants early, so their build takes longer" >&2
+  fi
   # The disk image takes longer, so let it go first where both need the CPU.
   sudo -E nice -n 10 "${SCRIPT_DIR}/build.sh" --variants 2>&1 | tee "${variants_log}"
   sudo chown -R "$(id -un)":"$(id -gn)" "${ARTIFACTS_OUTPUT_DIR}" || true
@@ -134,9 +139,24 @@ create_bundle() {
     done
   } | tee -a "${variants_log}"
 
-  BUNDLE_STAGING_DIR="$(mktemp -d)"
+  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+    # Next to the prepared layers, to link instead of copy them.
+    BUNDLE_STAGING_DIR="$(mktemp -d "${ARTIFACTS_OUTPUT_DIR}/bundle.XXXXXX")"
+  else
+    BUNDLE_STAGING_DIR="$(mktemp -d)"
+  fi
   local staging="${BUNDLE_STAGING_DIR}"
   mkdir -p "${staging}/oci"
+  # Leave out the layers that export_prebase_layers.sh already shipped. skopeo
+  # does not copy layers that the layout has.
+  local prebase="${ARTIFACTS_OUTPUT_DIR}/prebase-${OS_ID}"
+  local -a exclude=()
+  if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+    "${ROOT_DIR}/test/scripts/background_step.sh" wait agent-prebase-layers
+    (cd "${prebase}" && find oci/blobs -type f) > "${staging}/shipped"
+    exclude=(--exclude-from="${staging}/shipped")
+    cp -al "${prebase}/oci/blobs" "${staging}/oci/blobs"
+  fi
   : > "${staging}/e2e-refs.tsv"
   for ref in "${refs[@]}"; do
     tag="${ref##*:}"
@@ -146,7 +166,8 @@ create_bundle() {
   done
   rm -f "${bundle_tar}"
   sudo chown -R "$(id -un)":"$(id -gn)" "${staging}"
-  tar -C "${staging}" -cf "${bundle_tar}" e2e-refs.tsv oci
+  tar -C "${staging}" ${exclude[@]+"${exclude[@]}"} -cf "${bundle_tar}" e2e-refs.tsv oci
+  ls -lh "${bundle_tar}"
   rm -rf "${staging}"
   BUNDLE_STAGING_DIR=""
   sudo chown -R "$(id -un)":"$(id -gn)" "${ARTIFACTS_OUTPUT_DIR}" || true

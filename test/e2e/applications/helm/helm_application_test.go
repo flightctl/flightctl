@@ -275,6 +275,8 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			GinkgoWriter.Printf("Application %s is degraded with 1/2 pods running\n", helmAppName)
 
 			By("Update to all delayed-fail deployments")
+			// The agent reports the error once both pods are in CrashLoopBackOff. Kubernetes
+			// shows that only from the third crash on, so every second here counts three times.
 			allFailingValues := map[string]interface{}{
 				"deployments": []interface{}{
 					map[string]interface{}{
@@ -282,7 +284,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 						"replicaCount":    1,
 						"message":         "failing pod 1",
 						"failOnStart":     true,
-						"delayBeforeFail": 20,
+						"delayBeforeFail": 10,
 						"resources":       map[string]interface{}{},
 					},
 					map[string]interface{}{
@@ -290,7 +292,7 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 						"replicaCount":    1,
 						"message":         "failing pod 2",
 						"failOnStart":     true,
-						"delayBeforeFail": 20,
+						"delayBeforeFail": 10,
 						"resources":       map[string]interface{}{},
 					},
 				},

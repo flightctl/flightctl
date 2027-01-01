@@ -61,6 +61,7 @@ BUILD_PREBASE=false
 BUILD_BASE=false
 BUILD_VARIANTS=false
 BUILD_APPS=false
+WARM_VARIANTS=false
 
 # If no options specified, default to building base only
 if [ $# -eq 0 ]; then
@@ -85,6 +86,10 @@ while [[ $# -gt 0 ]]; do
       BUILD_APPS=true
       shift
       ;;
+    --warm-variants)
+      WARM_VARIANTS=true
+      shift
+      ;;
     --jobs)
       JOBS="$2"
       shift 2
@@ -102,7 +107,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--prebase] [--base] [--variants] [--apps] [--jobs N] [--cache use|disable|populate]" >&2
+      echo "Usage: $0 [--prebase] [--base] [--variants] [--apps] [--warm-variants] [--jobs N] [--cache use|disable|populate]" >&2
       exit 1
       ;;
   esac
@@ -219,11 +224,31 @@ echo "  Variants to build: ${variants_list:-none}"
   # of them takes a second.
   if [ "${BUILD_PREBASE}" = "true" ] || [ "${BUILD_BASE}" = "true" ]; then
     echo -e "\033[32m[${OS_ID}] Building the RPM-independent base layers\033[m"
+    # Only CI uses this stage by itself, see export_prebase_layers.sh.
+    PREBASE_TAG_FLAGS=()
+    if [ "${E2E_SPLIT_ARTIFACTS:-false}" = "true" ]; then
+      PREBASE_TAG_FLAGS=(-t "${IMAGE_REPO}:prebase-${OS_ID}")
+    fi
     "${ROOT_DIR}/hack/retry_transient_build.sh" podman build "${PODMAN_BUILD_FLAGS[@]}" ${PODMAN_BUILD_EXTRA_FLAGS} \
       "${CACHE_FLAGS[@]}" \
       "${BASE_BUILD_FLAGS[@]}" \
+      ${PREBASE_TAG_FLAGS[@]+"${PREBASE_TAG_FLAGS[@]}"} \
       --target prebase \
       "${BASE_DIR}"
+  fi
+
+  # Most of the time that v12 takes is for downloading repository metadata and
+  # packages. Put them in the package cache while the RPMs are still being built.
+  # Without them the build still works, so a failure does not matter.
+  if [ "${WARM_VARIANTS}" = "true" ] && [ "${OS_ID}" = "cs9-bootc" ]; then
+    podman build "${PODMAN_BUILD_FLAGS[@]}" --pull=never \
+      --build-context "variant-context=${BASE_DIR}/variants/v12" \
+      --build-context "common=${BASE_DIR}/common" \
+      --build-arg BASE_IMAGE="${IMAGE_REPO}:prebase-${OS_ID}" \
+      --build-arg DOWNLOAD_ONLY=true \
+      --target microshift \
+      -f "${BASE_DIR}/variants/v12/Containerfile" \
+      "${BASE_DIR}" || echo "Could not fill the package cache for v12" >&2
   fi
 
   if [ "${BUILD_BASE}" = "true" ]; then

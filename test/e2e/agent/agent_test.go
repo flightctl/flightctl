@@ -177,6 +177,7 @@ var _ = Describe("VM Agent behavior", func() {
 			harness := e2e.GetWorkerHarness()
 
 			deviceId, device := harness.EnrollAndWaitForOnlineStatus()
+			Expect(harness.LimitImagePullRetries()).To(Succeed())
 			// Get the next expected rendered version
 			newRenderedVersion, err := harness.PrepareNextDeviceVersion(deviceId)
 			Expect(err).ToNot(HaveOccurred())
