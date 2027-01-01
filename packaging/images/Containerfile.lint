@@ -1,4 +1,4 @@
-FROM docker.io/golangci/golangci-lint:v2.14.0
+FROM docker.io/golangci/golangci-lint:v2.16.0
 
 # Install the C headers needed to type-check the cgo dependencies (libvirt, TPM
 # simulator, PAM). Go modules are deliberately not downloaded here: the lint
