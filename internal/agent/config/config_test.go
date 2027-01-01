@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -1110,6 +1111,17 @@ func TestConnectTimeout(t *testing.T) {
 			expectedTimeout: 20 * time.Second,
 		},
 		{
+			name:       "When a drop-in sets connect-timeout to zero it should remove the limit",
+			mainConfig: "connect-timeout: 10s\n",
+			dropin:     "connect-timeout: 0s\n",
+		},
+		{
+			name:            "When a drop-in leaves connect-timeout out it should keep the main config",
+			mainConfig:      "connect-timeout: 10s\n",
+			dropin:          "log-level: debug\n",
+			expectedTimeout: 10 * time.Second,
+		},
+		{
 			name:        "When connect-timeout is negative it should fail validation",
 			mainConfig:  "connect-timeout: -1s\n",
 			expectedErr: "connect timeout must be >= 0 have -1s",
@@ -1136,7 +1148,7 @@ func TestConnectTimeout(t *testing.T) {
 				return
 			}
 			require.NoError(err)
-			require.Equal(tt.expectedTimeout, time.Duration(cfg.ConnectTimeout))
+			require.Equal(tt.expectedTimeout, time.Duration(lo.FromPtr(cfg.ConnectTimeout)))
 
 			for _, options := range [][]baseclient.HTTPClientOption{
 				cfg.EnrollmentService.Config.HTTPOptions,
