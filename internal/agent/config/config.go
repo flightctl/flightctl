@@ -135,6 +135,10 @@ type Config struct {
 	SpecFetchErrorBaseDelay util.Duration `json:"spec-fetch-error-base-delay,omitempty"`
 	// SpecFetchErrorMaxDelay is the maximum delay between /rendered retries after repeated failures.
 	SpecFetchErrorMaxDelay util.Duration `json:"spec-fetch-error-max-delay,omitempty"`
+	// ConnectTimeout is the maximum time to establish a TCP connection to the
+	// enrollment and management services, including the name lookup. Zero sets no
+	// limit, so the operating system decides when to give up.
+	ConnectTimeout util.Duration `json:"connect-timeout,omitempty"`
 	// StatusUpdateInterval is the interval between two status updates
 	StatusUpdateInterval util.Duration `json:"status-update-interval,omitempty"`
 	// StatusUpdateJitter is the maximum random delay before the first status push after
@@ -593,6 +597,11 @@ func (cfg *Config) Complete() error {
 		cfg.RemoteAccessService.Config.AuthInfo = baseclient.AuthInfo{}
 		cfg.RemoteAccessService.Config.Service.Server = remoteAccessServer
 	}
+	if cfg.ConnectTimeout > 0 {
+		dialer := &net.Dialer{Timeout: time.Duration(cfg.ConnectTimeout)}
+		cfg.EnrollmentService.Config.AddHTTPOptions(baseclient.WithDialer(dialer))
+		cfg.ManagementService.Config.AddHTTPOptions(baseclient.WithDialer(dialer))
+	}
 	if cfg.StatusUpdateJitter == nil {
 		jitter := cfg.StatusUpdateInterval
 		cfg.StatusUpdateJitter = &jitter
@@ -772,6 +781,9 @@ func (cfg *Config) validateSyncIntervals() error {
 	if cfg.SpecFetchErrorMaxDelay < cfg.SpecFetchErrorBaseDelay {
 		return fmt.Errorf("spec fetch error max delay %s must be >= base delay %s", cfg.SpecFetchErrorMaxDelay, cfg.SpecFetchErrorBaseDelay)
 	}
+	if cfg.ConnectTimeout < 0 {
+		return fmt.Errorf("connect timeout must be >= 0 have %s", cfg.ConnectTimeout)
+	}
 	if cfg.EnrollmentVerifyInterval < MinAuxiliaryInterval {
 		return fmt.Errorf("minimum enrollment verify interval is %s have %s", MinAuxiliaryInterval, cfg.EnrollmentVerifyInterval)
 	}
@@ -857,6 +869,7 @@ func mergeConfigs(base, override *Config) {
 
 	overrideIfNotEmpty(&base.SpecFetchErrorBaseDelay, override.SpecFetchErrorBaseDelay)
 	overrideIfNotEmpty(&base.SpecFetchErrorMaxDelay, override.SpecFetchErrorMaxDelay)
+	overrideIfNotEmpty(&base.ConnectTimeout, override.ConnectTimeout)
 	if override.StatusUpdateJitter != nil {
 		base.StatusUpdateJitter = override.StatusUpdateJitter
 	}

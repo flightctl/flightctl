@@ -152,6 +152,7 @@ The agent's configuration file `/etc/flightctl/config.yaml` takes the following 
 | `status-update-jitter` | `Duration` | | Maximum random delay before the first status push after agent start. The delay is chosen uniformly in `[0, status-update-jitter)`. Use `0` to disable jitter and push immediately. When omitted, the agent defaults this value to `status-update-interval`. Must be less than or equal to `status-update-interval`. Default: same as `status-update-interval` |
 | `spec-fetch-error-base-delay` | `Duration` | | Initial delay after a failed `/rendered` poll before the agent retries. Repeated failures double this delay up to `spec-fetch-error-max-delay`. Successful polls keep the normal long-poll pacing and reset the backoff. Default: `5s` |
 | `spec-fetch-error-max-delay` | `Duration` | | Maximum delay between `/rendered` retries after repeated failures. Must be greater than or equal to `spec-fetch-error-base-delay`. Default: `5m` |
+| `connect-timeout` | `Duration` | | Maximum time to establish a connection to the Flight Control service, including the name lookup. Use it to reconnect sooner when the service moves to another address while connections are being established. When omitted or `0`, the agent sets no limit and the operating system decides when to give up, which takes about two minutes on Linux. Default: `0` |
 | `default-labels`         | `object` (`string`) | | Labels (`key: value`-pairs) that the agent requests for the device during enrollment. **Important:** Label values must be valid Kubernetes labels (alphanumeric, `-`, `_`, `.`, max 63 chars). Invalid labels are skipped with an error log. Default: `{}` |
 | `label-from-systeminfo`  | `object` (`string`) | | Maps system information fields to device labels at enrollment time. See [Enrollment-time label mapping](#enrollment-time-label-mapping). Default: `{}` |
 | `system-info`            | `array` (`string`) | | System info that the agent shall include in status updates from built-in collectors. See [Built-in system info collectors](#built-in-system-info-collectors) and [Managed system-info collectors](#managed-system-info-collectors). Default: `["hostname", "kernel", "distroName", "distroVersion", "distroId", "productName", "productUuid", "productSerial", "netInterfaceDefault", "netIpDefault", "netMacDefault", "managementCertNotAfter", "managementCertSerial", "tpmVendorInfo"]` |
@@ -169,7 +170,7 @@ The agent's configuration file `/etc/flightctl/config.yaml` takes the following 
 
 > [!NOTE]
 > The `/etc/flightctl/conf.d/` drop-in directory supports only a subset of the agent configuration. Currently supported keys include:
-> `log-level`, `system-info`, `system-info-custom`, `system-info-periodic`, `system-info-timeout`, and `label-from-systeminfo`.
+> `log-level`, `system-info`, `system-info-custom`, `system-info-periodic`, `system-info-timeout`, `label-from-systeminfo`, and `connect-timeout`.
 
 ## Communication Timeouts
 

@@ -55,6 +55,9 @@ status-update-interval: $status_update_interval
 # The base delay has a 2s validation floor; only spec/status polling is 500ms.
 spec-fetch-error-base-delay: 2s
 spec-fetch-error-max-delay: 0m10s
+# A restarted service can leave a connection attempt at an address that no longer
+# answers. Linux only gives up after about 2 minutes, and production keeps that.
+connect-timeout: 10s
 # Keep system-info collection at its historical e2e cadence; only the
 # spec/status polls need to be fast.
 system-info-periodic:
