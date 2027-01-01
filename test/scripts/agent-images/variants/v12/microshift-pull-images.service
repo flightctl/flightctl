@@ -1,0 +1,17 @@
+# MicroShift only starts to pull the images of its pods when it is up itself, about
+# a minute after the boot, and then a few at a time. Pull them in the meantime.
+# Failures do not matter: MicroShift pulls what is missing.
+[Unit]
+Description=Pull the images of MicroShift early
+Wants=network-online.target
+After=network-online.target crio.service
+ConditionPathExists=!/var/lib/microshift-images-pulled
+
+[Service]
+# Not oneshot, because that would delay the targets of the boot.
+Type=exec
+ExecStart=-/usr/bin/xargs -a /usr/share/microshift/e2e-images -P 4 -n 1 crictl pull
+ExecStartPost=/usr/bin/touch /var/lib/microshift-images-pulled
+
+[Install]
+WantedBy=multi-user.target

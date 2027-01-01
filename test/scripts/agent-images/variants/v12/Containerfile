@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/var/cache/dnf,id=v12-dnf-cache \
     /tmp/create_repos.sh -create /tmp/microshift-rpms && \
     # Install packages (disable weak deps to avoid microshift-networking)
     dnf install -y ${DOWNLOAD_ONLY:+--downloadonly} --setopt=install_weak_deps=False \
-        microshift microshift-kindnet microshift-topolvm helm && \
+        microshift microshift-release-info microshift-kindnet microshift-topolvm helm && \
     { [ -z "${DOWNLOAD_ONLY}" ] || exit 0; } && \
     # Download and run postinstall.sh (firewall config + systemctl enable)
     curl -fSsL --retry 5 \
@@ -84,6 +84,25 @@ RUN set -ex; \
         >> 001-microshift-topolvm/kustomization.yaml; \
     oc kustomize 000-microshift-kindnet | grep CONTROL_PLANE_ENDPOINT; \
     oc kustomize 001-microshift-topolvm | grep 'failureThreshold: 90'
+
+# Have MicroShift healthy about 50 seconds earlier on its first boot, see the
+# comments in the two files. The list has all images except those of the components
+# that this setup does not use. It starts with the network, which the node needs
+# before it accepts other pods.
+COPY --from=variant-context microshift-pull-images.service /usr/lib/systemd/system/
+COPY --from=variant-context 35_microshift_wait.sh /etc/greenboot/check/required.d/
+RUN set -ex; \
+    for dir in /usr/lib/microshift/manifests.d/*; do oc kustomize "${dir}"; done > /tmp/manifests.yaml; \
+    { \
+        sed -nE 's/^[ -]*image: *"?([^" ]+)"?$/\1/p' /tmp/manifests.yaml; \
+        sed -nE '/ovn-kubernetes|lvms_operator/d; s/.*": "([^"]+@sha256:[^"]+)".*/\1/p' \
+            "/usr/share/microshift/release/release-$(uname -m).json"; \
+    } | awk '!seen[$0]++' > /usr/share/microshift/e2e-images; \
+    rm /tmp/manifests.yaml; \
+    cat /usr/share/microshift/e2e-images; \
+    grep -q kindnet /usr/share/microshift/e2e-images; \
+    grep -q topolvm /usr/share/microshift/e2e-images; \
+    systemctl enable microshift-pull-images.service
 
 # Additional firewall rules for external access
 RUN firewall-offline-cmd --zone=public --add-port=22/tcp && \
