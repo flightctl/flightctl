@@ -693,13 +693,15 @@ jobs:
       # suite's environment is only exported for runs that can select it.
       catalog_collector_selected: ${{ needs.select-e2e.outputs.collector_selected == 'true' }}
 
+  # Like the shards, these jobs start together with the builds and wait for the
+  # artifacts themselves.
   api-tests:
-    needs:
-      - compute-tag
-      - select-e2e
-      - build-images-and-charts
+    needs: [compute-tag, reuse-e2e, select-e2e]
     if: |
+      !cancelled() &&
+      needs.compute-tag.result == 'success' &&
       needs.compute-tag.outputs.any_changed == 'true' &&
+      needs.reuse-e2e.outputs.reused != 'true' &&
       needs.select-e2e.outputs.enabled == 'true'
     strategy:
       fail-fast: false

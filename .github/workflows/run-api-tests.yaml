@@ -30,6 +30,30 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Compute base domain
+        id: base-domain
+        run: |
+          source test/scripts/functions
+          IP=$(get_ext_ip)
+          echo "ip=${IP}" >> "$GITHUB_OUTPUT"
+          echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
+          echo "Computed base domain: ${IP}.nip.io"
+
+      - name: Relax disk writes
+        run: test/scripts/relax_disk_writes.sh
+
+      # Overlaps with the setup below, and with the builds of the parent
+      # workflow: each artifact is used as soon as its job uploads it. The
+      # deploy step waits for it.
+      - name: Start backend cluster preparation
+        env:
+          TAG: ${{ inputs.tag }}
+          HOST_IP: ${{ steps.base-domain.outputs.ip }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test/scripts/background_step.sh start backend-cluster \
+            test/scripts/prepare_backend_cluster.sh "${TAG}" deploy/kind.yaml "${HOST_IP}"
+
       - name: Free disk space
         run: |
           sudo rm -rf /usr/local/lib/android >/dev/null 2>&1 &
@@ -40,14 +64,6 @@ jobs:
       - name: Setup dependencies
         uses: ./.github/actions/setup-dependencies
 
-      - name: Compute base domain
-        id: base-domain
-        run: |
-          source test/scripts/functions
-          IP=$(get_ext_ip)
-          echo "base_domain=${IP}.nip.io" >> "$GITHUB_OUTPUT"
-          echo "Computed base domain: ${IP}.nip.io"
-
       # ========== DEPLOY BACKEND WITH HELM ==========
       - name: Deploy backend with Helm
         uses: ./.github/actions/deploy-backend-with-helm
@@ -57,6 +73,7 @@ jobs:
           auth-type: k8s
           additional-values-files: test/api/values.api-tests.yaml
           wait: false
+          prepared-by: backend-cluster
 
       - name: Wait for API readiness
         uses: ./.github/actions/wait-for-api-readiness
