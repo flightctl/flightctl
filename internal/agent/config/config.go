@@ -251,7 +251,7 @@ type TPM struct {
 
 type ImagePruning struct {
 	// Enabled controls whether automatic pruning is enabled.
-	// Default: false
+	// Default: true
 	Enabled *bool `json:"enabled,omitempty"`
 }
 
@@ -474,7 +474,7 @@ func NewDefault() *Config {
 		},
 		AuditLog: *audit.NewDefaultAuditConfig(),
 		ImagePruning: ImagePruning{
-			Enabled: lo.ToPtr(false),
+			Enabled: lo.ToPtr(true),
 		},
 	}
 
